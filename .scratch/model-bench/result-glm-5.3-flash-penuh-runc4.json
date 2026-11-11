@@ -1,0 +1,59 @@
+{
+  "model": "glm-5.3-flash",
+  "mode": "penuh",
+  "run": "c4",
+  "total_s": 337.6,
+  "realCalls": 79,
+  "stats": {
+    "CLASSIFY": {
+      "n": 1,
+      "median_s": 3.5,
+      "p90_s": 3.5
+    },
+    "ANALYSIS": {
+      "n": 38,
+      "median_s": 20.3,
+      "p90_s": 38.7
+    },
+    "DOMAIN": {
+      "n": 38,
+      "median_s": 9.3,
+      "p90_s": 21.7
+    },
+    "SUMMARY": {
+      "n": 2,
+      "median_s": 5.9,
+      "p90_s": 5.9
+    }
+  },
+  "domainCompliance_pct": 100,
+  "tokens": {
+    "prompt": 437365,
+    "completion": 84300
+  },
+  "errors": {
+    "http400": 0,
+    "http429": 0,
+    "http5xx": 0,
+    "unavailable": 0
+  },
+  "w5": {
+    "planned": [
+      17.25
+    ],
+    "actual": [
+      8
+    ],
+    "unspecified": [],
+    "n_progress_total": 16,
+    "quality_warnings": [
+      "Source chunks 0-0: A header candidate was excluded because its source IDs were invalid or the label was not present in the cited source.",
+      "Source chunks 5-7: facts[0] was excluded because facts[0].original_value does not numerically match the cited source and cannot be accepted from the excerpt alone..",
+      "Source chunks 5-7: facts[1] was excluded because facts[1].original_value does not numerically match the cited source and cannot be accepted from the excerpt alone..",
+      "Source chunks 5-7: facts[2] was excluded because facts[2].source_id cites formula_result_unavailable and cannot support an extracted fact.; facts[2].original_value does not numerically match the cited source and cannot be accepted from the excerpt alone..",
+      "Source chunks 5-7: facts[3] was excluded because facts[3].source_id cites formula_result_unavailable and cannot support an extracted fact.; facts[3].original_value does not numerically match the cited source and cannot be accepted from the excerpt alone.."
+    ]
+  },
+  "outcome": "ok",
+  "groupsCheckpointed": 26
+}

@@ -1,0 +1,59 @@
+{
+  "model": "glm-5.3-flash",
+  "mode": "penuh",
+  "run": "c3",
+  "total_s": 410.3,
+  "realCalls": 81,
+  "stats": {
+    "CLASSIFY": {
+      "n": 1,
+      "median_s": 3.3,
+      "p90_s": 3.3
+    },
+    "ANALYSIS": {
+      "n": 39,
+      "median_s": 19.4,
+      "p90_s": 34.9
+    },
+    "DOMAIN": {
+      "n": 39,
+      "median_s": 6.5,
+      "p90_s": 20.2
+    },
+    "SUMMARY": {
+      "n": 2,
+      "median_s": 5.4,
+      "p90_s": 5.4
+    }
+  },
+  "domainCompliance_pct": 100,
+  "tokens": {
+    "prompt": 442350,
+    "completion": 83253
+  },
+  "errors": {
+    "http400": 0,
+    "http429": 0,
+    "http5xx": 0,
+    "unavailable": 0
+  },
+  "w5": {
+    "planned": [
+      17.25
+    ],
+    "actual": [
+      8
+    ],
+    "unspecified": [],
+    "n_progress_total": 16,
+    "quality_warnings": [
+      "Source chunks 0-0: A column role was excluded because its column/range or source IDs were invalid.",
+      "Source chunks 5-7: facts[0] was excluded because facts[0].original_value does not numerically match the cited source and cannot be accepted from the excerpt alone..",
+      "Source chunks 5-7: facts[1] was excluded because facts[1].original_value does not numerically match the cited source and cannot be accepted from the excerpt alone..",
+      "Source chunks 5-7: facts[2] was excluded because facts[2].original_value does not numerically match the cited source and cannot be accepted from the excerpt alone..",
+      "Source chunks 5-7: facts[3] was excluded because facts[3].original_value does not numerically match the cited source and cannot be accepted from the excerpt alone.."
+    ]
+  },
+  "outcome": "ok",
+  "groupsCheckpointed": 26
+}

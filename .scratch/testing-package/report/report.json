@@ -1,0 +1,1149 @@
+{
+  "kind": "xassurance-core-testing-package",
+  "phase": "offline",
+  "startedAt": "2026-11-08T08:37:41.945Z",
+  "finishedAt": "2026-11-08T08:37:48.791Z",
+  "counts": {
+    "pass": 31,
+    "fail": 0,
+    "blocked": 1
+  },
+  "allPassed": false,
+  "moduleSummaries": [
+    {
+      "id": "T0-corpus",
+      "status": "ran",
+      "ms": 4997
+    },
+    {
+      "id": "T1-cost",
+      "status": "ran",
+      "ms": 1405
+    },
+    {
+      "id": "T2-risk-mom",
+      "status": "ran",
+      "ms": 179
+    },
+    {
+      "id": "T3-baseline",
+      "status": "ran",
+      "ms": 103
+    },
+    {
+      "id": "T4-honesty",
+      "status": "ran",
+      "ms": 7
+    },
+    {
+      "id": "T5-flow",
+      "status": "ran",
+      "ms": 153
+    }
+  ],
+  "results": [
+    {
+      "status": "pass",
+      "fixable": "test",
+      "layer": "parse",
+      "expected": "all 61 documents parse (OCR-blocked ones may be blocked)",
+      "actual": "61 parsed, 0 OCR-blocked",
+      "details": {
+        "ok": 61,
+        "ocrBlocked": 0,
+        "failed": 0
+      },
+      "id": "T0.1-fixture.parse-ok",
+      "test": "T0-corpus",
+      "domain": "core",
+      "doc": "61/61 documents"
+    },
+    {
+      "status": "pass",
+      "fixable": "test",
+      "layer": "parse",
+      "expected": "all 30 documents parse (OCR-blocked ones may be blocked)",
+      "actual": "30 parsed, 0 OCR-blocked",
+      "details": {
+        "ok": 30,
+        "ocrBlocked": 0,
+        "failed": 0
+      },
+      "id": "T0.2-real.parse-ok",
+      "test": "T0-corpus",
+      "domain": "core",
+      "doc": "30/30 documents"
+    },
+    {
+      "status": "pass",
+      "fixable": "parser",
+      "layer": "parse",
+      "expected": "layout_drift warnings only on verified-genuine rows (Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx)",
+      "actual": "1 flag(s), all verified genuine: Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx",
+      "details": {
+        "warnings": {
+          "DOKUMEN ASLI/Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx": "Sheet \"Master Hardware\" table rows 16 (A16-P16) has layout drift indicators (layout_drift): 1 row no longer matches the declared header columns; their values are kept as raw unattributed evidence without column-role labels and may need a review."
+        }
+      },
+      "id": "T0.3-drift-only-verified",
+      "test": "T0-corpus",
+      "domain": "core",
+      "doc": "all corpora"
+    },
+    {
+      "status": "pass",
+      "fixable": "env",
+      "layer": "parse",
+      "expected": "formats parsed: xlsx, docx, pdf, pptx",
+      "actual": "parsed: docx=2, pdf=3, pptx=1, xlsx=24",
+      "details": {
+        "byExt": {
+          "docx": 2,
+          "pdf": 3,
+          "pptx": 1,
+          "xlsx": 24
+        }
+      },
+      "id": "T0.4-format-coverage",
+      "test": "T0-corpus",
+      "domain": "core",
+      "doc": "DOKUMEN ASLI"
+    },
+    {
+      "status": "pass",
+      "fixable": "test",
+      "layer": "parse",
+      "expected": "all 20 documents parse (OCR-blocked ones may be blocked)",
+      "actual": "20 parsed, 0 OCR-blocked",
+      "details": {
+        "ok": 20,
+        "ocrBlocked": 0,
+        "failed": 0
+      },
+      "id": "T0.5-generality.parse-ok",
+      "test": "T0-corpus",
+      "domain": "core",
+      "doc": "20/20 documents"
+    },
+    {
+      "status": "pass",
+      "fixable": "test",
+      "layer": "parse",
+      "expected": "all 20 subsystem weekly workbooks parse",
+      "actual": "20 parsed, 0 failed",
+      "details": {},
+      "id": "T0.5-generality",
+      "test": "T0-corpus",
+      "domain": "core",
+      "doc": "Pemantau Project/*"
+    },
+    {
+      "status": "pass",
+      "fixable": "test",
+      "layer": "extract",
+      "expected": "at least two real documents carry cost measure role cues (discoverable dynamically)",
+      "actual": "All Minutes of Meeting Smart Building.docx → approved_baseline,actual_to_date,committed; Perhitungan dari Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx → approved_baseline; Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx → approved_baseline",
+      "details": {
+        "dynamic": "rules derived from parsed text, no document hardcoding"
+      },
+      "id": "T1.1-cue-discovery",
+      "test": "T1-cost",
+      "domain": "cost",
+      "doc": "3 documents with role cues"
+    },
+    {
+      "status": "pass",
+      "fixable": "test",
+      "layer": "validate",
+      "expected": "at least 10 validated cost observations with verbatim values and proven measure from cue-bearing real workbooks",
+      "actual": "17 published, 1 normalized; sample: [{\"measure\":\"approved_baseline\",\"value\":\"11950000\",\"normalized\":null,\"currency\":null,\"scope\":\"project\",\"provenanceKinds\":[]},{\"measure\":\"approved_baseline\",\"value\":\"660000000\",\"normalized\":null,\"currency\":null,\"scope\":\"project\",\"provenanceKinds\":[]}]",
+      "details": {
+        "published": [
+          {
+            "measure": "approved_baseline",
+            "value": "11950000",
+            "normalized": null,
+            "currency": null,
+            "scope": "project",
+            "provenanceKinds": []
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "660000000",
+            "normalized": null,
+            "currency": null,
+            "scope": "project",
+            "provenanceKinds": []
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "40336920",
+            "normalized": null,
+            "currency": null,
+            "scope": "project",
+            "provenanceKinds": []
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "45000000",
+            "normalized": null,
+            "currency": null,
+            "scope": "project",
+            "provenanceKinds": []
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "31500000",
+            "normalized": null,
+            "currency": null,
+            "scope": "project",
+            "provenanceKinds": []
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "49500000",
+            "normalized": null,
+            "currency": null,
+            "scope": "project",
+            "provenanceKinds": []
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "51615000",
+            "normalized": null,
+            "currency": null,
+            "scope": "project",
+            "provenanceKinds": []
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "106560000",
+            "normalized": null,
+            "currency": null,
+            "scope": "project",
+            "provenanceKinds": []
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "180272000",
+            "normalized": null,
+            "currency": null,
+            "scope": "project",
+            "provenanceKinds": []
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "21000000",
+            "normalized": null,
+            "currency": null,
+            "scope": "project",
+            "provenanceKinds": []
+          }
+        ]
+      },
+      "id": "T1.2-published",
+      "test": "T1-cost",
+      "domain": "cost",
+      "doc": "DOKUMEN ASLI/Perhitungan dari Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "test",
+      "layer": "validate",
+      "expected": "a work-package cost observation proves scope through cited_row_column provenance end to end",
+      "actual": "sample: {\"measure\":\"approved_baseline\",\"value\":\"2357276\",\"normalized\":2357276,\"currency\":null,\"scope\":\"wbs:Kamera Pengawasan\",\"provenanceKinds\":[\"cited_row_column\"]}",
+      "details": {
+        "published": [
+          {
+            "measure": "approved_baseline",
+            "value": "2357276",
+            "normalized": 2357276,
+            "currency": null,
+            "scope": "wbs:Kamera Pengawasan",
+            "provenanceKinds": [
+              "cited_row_column"
+            ]
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "11950000",
+            "normalized": 11950000,
+            "currency": null,
+            "scope": "wbs:Kamera Pengawasan",
+            "provenanceKinds": [
+              "cited_row_column"
+            ]
+          },
+          {
+            "measure": "approved_baseline",
+            "value": "38000000",
+            "normalized": 38000000,
+            "currency": null,
+            "scope": "wbs:Kontrol Akses",
+            "provenanceKinds": [
+              "cited_row_column"
+            ]
+          }
+        ]
+      },
+      "id": "T1.3-scope-provenance",
+      "test": "T1-cost",
+      "domain": "cost",
+      "doc": "t1-scope.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "values without role wording are refused ('measure does not match its cited source') — ambiguity becomes a gap, not a guess",
+      "actual": "0 published, 8 refusals; measure-refusal present: false",
+      "details": {
+        "warnings": [
+          "Source chunks 0-2: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+          "Source chunks 3-5: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+          "Source chunks 6-8: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned."
+        ]
+      },
+      "id": "T1.4-ambiguity-honest",
+      "test": "T1-cost",
+      "domain": "cost",
+      "doc": "DOKUMEN ASLI/Pengajuan Pembelian Hardware 2 Oktober 2026_bahasan meeting 16oct.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "each original/fixture MoM publishes a cited risk snapshot and action from parser-discovered wording",
+      "actual": "10 risks; 23 actions; cited risk source_id=c2s1; cited action=c1s1",
+      "details": {},
+      "id": "T2.1-mom-01",
+      "test": "T2-risk-mom",
+      "domain": "risk+action",
+      "doc": "DOKUMEN ASLI/All Minutes of Meeting Smart Building.docx",
+      "riskCue": {
+        "term": "kendala",
+        "line": "2.1 Arahan Bu SaniProject Smart Building ditargetkan selesai sebelum pergantian tahun.Project Owner berada di bawah Kazee, dengan Pak Pujo sebagai owner yang akan bertandem dengan Figo.Setiap startup diminta melakukan assessment terhadap kesiapan masing-masing dari 12 komponen, sehingga dapat diketahui persentase kesiapan proyek, terutama di luar aspek kebutuhan hardware.Pekerjaan Indihealth masih akan didiskusikan2.2 Arahan Pak PujoProject Smart Building mengalami keterlambatan sejak awal dan baru mendapatkan perkembangan yang signifikan pada pertengahan tahun.Diperlukan strategi percepatan agar seluruh scope dan deliverable yang tercantum dalam proposal dapat direalisasikan.Karena proyek berada di bawah koordinasi Kazee, setiap kendala harus segera dikomunikasikan dan tidak boleh terjadi communication gap antar-PIC.Akan dilakukan rapat koordinasi mingguan, dengan jadwal menyesuaikan kondisi tim.Aktivitas day-to-day project akan dibantu oleh Pak Samsul.2.3 Arahan Pak SamsulDisepakati perlunya buffer waktu sekitar 1 bulan untuk mengantisipasi kendala pada tahap akhir proyek.Target progres:Oktober 2026: minimal 60% progresNovember 2026: penyelesaian pekerjaan yang tersisaAwal Desember 2026: buffer untuk finalisasi, integrasi, testing, dan penyelesaian outstanding issue.2.4 Arahan Pak SandhiPembagian pekerjaan/PIC masing-masing komponen telah ditetapkan.Hal-hal terkait kelistrikan akan dikoordinasikan dengan Pak Edi.Terdapat rencana bahwa kebutuhan biaya hardware akan ditanggung oleh pihak Kazee sesuai pembahasan dan mekanisme pengadaan yang disepakati.",
+        "chunkIndex": 2
+      },
+      "riskReference": {
+        "source_id": "c2s1",
+        "chunk_index": 2,
+        "source_location": {
+          "kind": "docx",
+          "tableNumber": 3,
+          "rowStart": 2,
+          "rowEnd": 2
+        },
+        "text": "2.1 Arahan Bu SaniProject Smart Building ditargetkan selesai sebelum pergantian tahun.Project Owner berada di bawah Kazee, dengan Pak Pujo sebagai owner yang akan bertandem dengan Figo.Setiap startup diminta melakukan assessment terhadap kesiapan masing-masing dari 12 komponen, sehingga dapat diketahui persentase kesiapan proyek, terutama di luar aspek kebutuhan hardware.Pekerjaan Indihealth masih akan didiskusikan2.2 Arahan Pak PujoProject Smart Building mengalami keterlambatan sejak awal dan baru mendapatkan perkembangan yang signifikan pada pertengahan tahun.Diperlukan strategi percepatan agar seluruh scope dan deliverable yang tercantum dalam proposal dapat direalisasikan.Karena proyek berada di bawah koordinasi Kazee, setiap kendala harus segera dikomunikasikan dan tidak boleh terjadi communication gap antar-PIC.Akan dilakukan rapat koordinasi mingguan, dengan jadwal menyesuaikan kondisi tim.Aktivitas day-to-day project akan dibantu oleh Pak Samsul.2.3 Arahan Pak SamsulDisepakati perlunya buffer waktu sekitar 1 bulan untuk mengantisipasi kendala pada tahap akhir proyek.Target progres:Oktober 2026: minimal 60% progresNovember 2026: penyelesaian pekerjaan yang tersisaAwal Desember 2026: buffer untuk finalisasi, integrasi, testing, dan penyelesaian outstanding issue.2.4 Arahan Pak SandhiPembagian pekerjaan/PIC masing-masing komponen telah ditetapkan.Hal-hal terkait kelistrikan akan dikoordinasikan dengan Pak Edi.Terdapat rencana bahwa kebutuhan biaya hardware akan ditanggung oleh pihak Kazee sesuai pembahasan dan mekanisme pengadaan yang disepakati."
+      },
+      "actionCue": {
+        "term": "PIC",
+        "line": "Rapat dilaksanakan untuk:Menyamakan pemahaman mengenai target penyelesaian Project Smart Building sebelum pergantian tahun.Mengevaluasi kesiapan masing-masing dari 12 komponen Smart Building.Mengidentifikasi kebutuhan software, hardware, instalasi, integrasi, serta kebutuhan pengadaan.Menetapkan tindak lanjut dan prioritas pekerjaan agar keterlambatan proyek dapat dikejar.Memastikan komunikasi dan koordinasi antar-PIC berjalan secara berkelanjutan.",
+        "chunkIndex": 1
+      },
+      "actionReference": {
+        "source_id": "c1s1",
+        "text": "Rapat dilaksanakan untuk:Menyamakan pemahaman mengenai target penyelesaian Project Smart Building sebelum pergantian tahun.Mengevaluasi kesiapan masing-masing dari 12 komponen Smart Building.Mengidentifikasi kebutuhan software, hardware, instalasi, integrasi, serta kebutuhan pengadaan.Menetapkan tindak lanjut dan prioritas pekerjaan agar keterlambatan proyek dapat dikejar.Memastikan komunikasi dan koordinasi antar-PIC berjalan secara berkelanjutan."
+      },
+      "citationResolution": true,
+      "riskSourcesResolvedFromPublishedLocation": [
+        "c2s1",
+        "c5s1",
+        "c43s1",
+        "c44s1",
+        "c61s1",
+        "c70s1",
+        "c71s0",
+        "c72s0",
+        "c73s0",
+        "c74s0"
+      ]
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "each original/fixture MoM publishes a cited risk snapshot and action from parser-discovered wording",
+      "actual": "2 risks; 6 actions; cited risk source_id=c2s1; cited action=c1s1",
+      "details": {},
+      "id": "T2.1-mom-02",
+      "test": "T2-risk-mom",
+      "domain": "risk+action",
+      "doc": "demo-evidence-fixtures/smart-building-itb/mom/MoM_2026-09-18_Pemetaan_Kegiatan_dan_Timeline.docx",
+      "riskCue": {
+        "term": "kendala",
+        "line": "2.1 Arahan Bu SaniProject Smart Building ditargetkan selesai sebelum pergantian tahun.Project Owner berada di bawah Kazee, dengan Pak Pujo sebagai owner yang akan bertandem dengan Figo.Setiap startup diminta melakukan assessment terhadap kesiapan masing-masing dari 12 komponen, sehingga dapat diketahui persentase kesiapan proyek, terutama di luar aspek kebutuhan hardware.Pekerjaan Indihealth masih akan didiskusikan2.2 Arahan Pak PujoProject Smart Building mengalami keterlambatan sejak awal dan baru mendapatkan perkembangan yang signifikan pada pertengahan tahun.Diperlukan strategi percepatan agar seluruh scope dan deliverable yang tercantum dalam proposal dapat direalisasikan.Karena proyek berada di bawah koordinasi Kazee, setiap kendala harus segera dikomunikasikan dan tidak boleh terjadi communication gap antar-PIC.Akan dilakukan rapat koordinasi mingguan, dengan jadwal menyesuaikan kondisi tim.Aktivitas day-to-day project akan dibantu oleh Pak Samsul.2.3 Arahan Pak SamsulDisepakati perlunya buffer waktu sekitar 1 bulan untuk mengantisipasi kendala pada tahap akhir proyek.Target progres:Oktober 2026: minimal 60% progresNovember 2026: penyelesaian pekerjaan yang tersisaAwal Desember 2026: buffer untuk finalisasi, integrasi, testing, dan penyelesaian outstanding issue.2.4 Arahan Pak SandhiPembagian pekerjaan/PIC masing-masing komponen telah ditetapkan.Hal-hal terkait kelistrikan akan dikoordinasikan dengan Pak Edi.Terdapat rencana bahwa kebutuhan biaya hardware akan ditanggung oleh pihak Kazee sesuai pembahasan dan mekanisme pengadaan yang disepakati.",
+        "chunkIndex": 2
+      },
+      "riskReference": {
+        "source_id": "c2s1",
+        "chunk_index": 2,
+        "source_location": {
+          "kind": "docx",
+          "tableNumber": 3,
+          "rowStart": 2,
+          "rowEnd": 2
+        },
+        "text": "2.1 Arahan Bu SaniProject Smart Building ditargetkan selesai sebelum pergantian tahun.Project Owner berada di bawah Kazee, dengan Pak Pujo sebagai owner yang akan bertandem dengan Figo.Setiap startup diminta melakukan assessment terhadap kesiapan masing-masing dari 12 komponen, sehingga dapat diketahui persentase kesiapan proyek, terutama di luar aspek kebutuhan hardware.Pekerjaan Indihealth masih akan didiskusikan2.2 Arahan Pak PujoProject Smart Building mengalami keterlambatan sejak awal dan baru mendapatkan perkembangan yang signifikan pada pertengahan tahun.Diperlukan strategi percepatan agar seluruh scope dan deliverable yang tercantum dalam proposal dapat direalisasikan.Karena proyek berada di bawah koordinasi Kazee, setiap kendala harus segera dikomunikasikan dan tidak boleh terjadi communication gap antar-PIC.Akan dilakukan rapat koordinasi mingguan, dengan jadwal menyesuaikan kondisi tim.Aktivitas day-to-day project akan dibantu oleh Pak Samsul.2.3 Arahan Pak SamsulDisepakati perlunya buffer waktu sekitar 1 bulan untuk mengantisipasi kendala pada tahap akhir proyek.Target progres:Oktober 2026: minimal 60% progresNovember 2026: penyelesaian pekerjaan yang tersisaAwal Desember 2026: buffer untuk finalisasi, integrasi, testing, dan penyelesaian outstanding issue.2.4 Arahan Pak SandhiPembagian pekerjaan/PIC masing-masing komponen telah ditetapkan.Hal-hal terkait kelistrikan akan dikoordinasikan dengan Pak Edi.Terdapat rencana bahwa kebutuhan biaya hardware akan ditanggung oleh pihak Kazee sesuai pembahasan dan mekanisme pengadaan yang disepakati."
+      },
+      "actionCue": {
+        "term": "PIC",
+        "line": "Rapat dilaksanakan untuk:Menyamakan pemahaman mengenai target penyelesaian Project Smart Building sebelum pergantian tahun.Mengevaluasi kesiapan masing-masing dari 12 komponen Smart Building.Mengidentifikasi kebutuhan software, hardware, instalasi, integrasi, serta kebutuhan pengadaan.Menetapkan tindak lanjut dan prioritas pekerjaan agar keterlambatan proyek dapat dikejar.Memastikan komunikasi dan koordinasi antar-PIC berjalan secara berkelanjutan.",
+        "chunkIndex": 1
+      },
+      "actionReference": {
+        "source_id": "c1s1",
+        "text": "Rapat dilaksanakan untuk:Menyamakan pemahaman mengenai target penyelesaian Project Smart Building sebelum pergantian tahun.Mengevaluasi kesiapan masing-masing dari 12 komponen Smart Building.Mengidentifikasi kebutuhan software, hardware, instalasi, integrasi, serta kebutuhan pengadaan.Menetapkan tindak lanjut dan prioritas pekerjaan agar keterlambatan proyek dapat dikejar.Memastikan komunikasi dan koordinasi antar-PIC berjalan secara berkelanjutan."
+      },
+      "citationResolution": true,
+      "riskSourcesResolvedFromPublishedLocation": [
+        "c2s1",
+        "c5s1"
+      ]
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "each original/fixture MoM publishes a cited risk snapshot and action from parser-discovered wording",
+      "actual": "2 risks; 5 actions; cited risk source_id=c3s1; cited action=c1s1",
+      "details": {},
+      "id": "T2.1-mom-03",
+      "test": "T2-risk-mom",
+      "domain": "risk+action",
+      "doc": "demo-evidence-fixtures/smart-building-itb/mom/MoM_2026-09-25_Koordinasi_Teknis_dan_Pengadaan.docx",
+      "riskCue": {
+        "term": "isu",
+        "line": "Perlu dipertimbangkan pembentukan grup komunikasi khusus tim teknis untuk mempercepat koordinasi dan penyelesaian isu teknis.Sebelum masing-masing tim mengembangkan atau mengimplementasikan sistem, perlu dilakukan technical alignment meeting untuk menyeragamkan:Arsitektur sistem.Pola komunikasi/integrasi antar-subsystem.Interface/API atau integration layer.Kebutuhan data dan input-output antar sistem.Peran masing-masing sistem dalam keseluruhan arsitektur.",
+        "chunkIndex": 5
+      },
+      "riskReference": {
+        "source_id": "c3s1",
+        "chunk_index": 3,
+        "source_location": {
+          "kind": "docx",
+          "tableNumber": 4,
+          "rowStart": 2,
+          "rowEnd": 2
+        },
+        "text": "Seluruh barang di luar RAB awal harus dipisahkan menjadi dua kategori:Mandatory – barang yang wajib tersedia untuk mendukung implementasi sistem.Additional/Optional – barang tambahan yang dapat dipenuhi apabila masih tersedia anggaran.Barang mandatory diprioritaskan untuk dibeli terlebih dahulu sesuai harga/ad-cost yang telah disepakati.Apabila terdapat sisa anggaran, dana tersebut dapat dialihkan untuk pengadaan barang tambahan.Daftar barang tambahan beserta estimasi anggarannya perlu disusun terlebih dahulu untuk kemudian didiskusikan dengan Kazee.Pemisahan mandatory dan additional perlu dilakukan sebelum proses pengadaan agar prioritas anggaran dapat dikendalikan."
+      },
+      "actionCue": {
+        "term": "Akan",
+        "line": "Repository dan Koordinasi Project Management Akan dibuat 1 repository bersama yang digunakan oleh seluruh tim untuk menyimpan dokumen, data, progress, dan kebutuhan proyek.PMO memegang koordinasi keseluruhan proyek.Masing-masing tim, yaitu Indismart dan Urbansolv, memiliki PIC/PMO yang bertanggung jawab terhadap koordinasi internal dan progress masing-masing tim.Mekanisme pengelolaan repository dan struktur folder perlu diseragamkan agar memudahkan monitoring dan integrasi pekerjaan.Arsitektur dan Integrasi Sistem Setiap layanan pada masing-masing sub-system perlu didefinisikan pola interaksinya dengan layanan/sub-system lainnya.Perlu ditentukan integration layer/interface yang menjadi penghubung antarlayanan, baik melalui BISMA maupun platform/interface lain yang disepakati.Arsitektur dan pola integrasi perlu diseragamkan sejak awal agar pengembangan masing-masing modul tidak berjalan secara terpisah.Mas Okyza dan Kazee akan berkoordinasi lebih lanjut terkait aspek BISMA dan perannya dalam integrasi sistem.Diperlukan sesi khusus tim teknis pada minggu depan untuk menyelaraskan arsitektur dan sistem.",
+        "chunkIndex": 1
+      },
+      "actionReference": {
+        "source_id": "c1s1",
+        "text": "Repository dan Koordinasi Project Management Akan dibuat 1 repository bersama yang digunakan oleh seluruh tim untuk menyimpan dokumen, data, progress, dan kebutuhan proyek.PMO memegang koordinasi keseluruhan proyek.Masing-masing tim, yaitu Indismart dan Urbansolv, memiliki PIC/PMO yang bertanggung jawab terhadap koordinasi internal dan progress masing-masing tim.Mekanisme pengelolaan repository dan struktur folder perlu diseragamkan agar memudahkan monitoring dan integrasi pekerjaan.Arsitektur dan Integrasi Sistem Setiap layanan pada masing-masing sub-system perlu didefinisikan pola interaksinya dengan layanan/sub-system lainnya.Perlu ditentukan integration layer/interface yang menjadi penghubung antarlayanan, baik melalui BISMA maupun platform/interface lain yang disepakati.Arsitektur dan pola integrasi perlu diseragamkan sejak awal agar pengembangan masing-masing modul tidak berjalan secara terpisah.Mas Okyza dan Kazee akan berkoordinasi lebih lanjut terkait aspek BISMA dan perannya dalam integrasi sistem.Diperlukan sesi khusus tim teknis pada minggu depan untuk menyelaraskan arsitektur dan sistem."
+      },
+      "citationResolution": true,
+      "riskSourcesResolvedFromPublishedLocation": [
+        "c3s1",
+        "c5s1"
+      ]
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "each original/fixture MoM publishes a cited risk snapshot and action from parser-discovered wording",
+      "actual": "1 risks; 4 actions; cited risk source_id=c7s1; cited action=c1s1",
+      "details": {},
+      "id": "T2.1-mom-04",
+      "test": "T2-risk-mom",
+      "domain": "risk+action",
+      "doc": "demo-evidence-fixtures/smart-building-itb/mom/MoM_2026-09-30_Diskusi_Teknis.docx",
+      "riskCue": {
+        "term": "belum tercantum",
+        "line": "Terdapat kemungkinan kebutuhan alat/perangkat tambahan yang belum tercantum dalam KAK awal.Apabila terdapat kebutuhan tersebut:perlu diidentifikasi lebih awal;perlu dicek kemungkinan penggunaan COGS dari masing-masing vendor;mekanisme pembebanan/pemotongan biaya perlu ditentukan;mitigasi perlu dilakukan sedini mungkin agar tidak mengganggu timeline proyek.",
+        "chunkIndex": 7
+      },
+      "riskReference": {
+        "source_id": "c7s1",
+        "chunk_index": 7,
+        "source_location": {
+          "kind": "docx",
+          "tableNumber": 8,
+          "rowStart": 2,
+          "rowEnd": 2
+        },
+        "text": "Terdapat kemungkinan kebutuhan alat/perangkat tambahan yang belum tercantum dalam KAK awal.Apabila terdapat kebutuhan tersebut:perlu diidentifikasi lebih awal;perlu dicek kemungkinan penggunaan COGS dari masing-masing vendor;mekanisme pembebanan/pemotongan biaya perlu ditentukan;mitigasi perlu dilakukan sedini mungkin agar tidak mengganggu timeline proyek."
+      },
+      "actionCue": {
+        "term": "PIC",
+        "line": "Paparan konsep Smart Building Monitoring System.Pembahasan scope prototype.Pembahasan integrasi 12 subsystem.Pembahasan arsitektur dan komunikasi sistem.Pembahasan kebutuhan data dan integration readiness.Pembahasan struktur organisasi dan PIC.Pembahasan procurement, kebutuhan alat, SDM, dan mandays.Pembahasan perizinan pekerjaan di gedung.Pembahasan timeline, governance, dan project control.Persiapan diskusi teknis lanjutan.",
+        "chunkIndex": 1
+      },
+      "actionReference": {
+        "source_id": "c1s1",
+        "text": "Paparan konsep Smart Building Monitoring System.Pembahasan scope prototype.Pembahasan integrasi 12 subsystem.Pembahasan arsitektur dan komunikasi sistem.Pembahasan kebutuhan data dan integration readiness.Pembahasan struktur organisasi dan PIC.Pembahasan procurement, kebutuhan alat, SDM, dan mandays.Pembahasan perizinan pekerjaan di gedung.Pembahasan timeline, governance, dan project control.Persiapan diskusi teknis lanjutan."
+      },
+      "citationResolution": true,
+      "riskSourcesResolvedFromPublishedLocation": [
+        "c7s1"
+      ]
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "each original/fixture MoM publishes a cited risk snapshot and action from parser-discovered wording",
+      "actual": "2 risks; 3 actions; cited risk source_id=c1s1; cited action=c1s1",
+      "details": {},
+      "id": "T2.1-mom-05",
+      "test": "T2-risk-mom",
+      "domain": "risk+action",
+      "doc": "demo-evidence-fixtures/smart-building-itb/mom/MoM_2026-10-09_Diskusi_Teknis.docx",
+      "riskCue": {
+        "term": "perlu dipastikan",
+        "line": "Verifikasi Kesesuaian Spesifikasi Teknis dan Dokumen KontrakPerlunya pemeriksaan ulang terhadap kesesuaian antara dokumen usulan teknis dalam Excel dan spesifikasi pada lampiran kontrak. Seluruh komponen yang diusulkan perlu dipastikan identik atau memiliki dasar klarifikasi dan persetujuan yang jelas sebelum implementasi dilanjutkan.Beberapa hal yang menjadi perhatian adalah: Sistem pengkondisian udara (HVAC) dan pencahayaanTerdapat indikasi kesamaan spesifikasi perangkat lunak antara sistem pengkondisian udara dan pencahayaan.Perlu dipastikan apakah kedua sistem tersebut dapat dikategorikan sebagai dua fitur yang berbeda sesuai dengan ruang lingkup pekerjaan dan dokumen kontrak.Spesifikasi lampu LED dimmablePada dokumen Excel ditemukan spesifikasi tegangan 120 V.Spesifikasi tersebut perlu dikonfirmasi dan disesuaikan dengan kebutuhan instalasi di Indonesia yang menggunakan tegangan nominal 220 V.Kapasitas sistem akses kontrol elevatorDitemukan ketidakkonsistenan spesifikasi kapasitas antara 32 lantai dan 64 lantai.Perlu dilakukan konfirmasi terhadap spesifikasi yang benar serta kesesuaiannya dengan area implementasi Smart Building.Ruang lingkup implementasiPerlu dipastikan apakah seluruh spesifikasi berlaku untuk keseluruhan gedung atau hanya area implementasi yang telah ditentukan, termasuk Gedung 1 Lantai 9.Verifikasi dilakukan untuk menghindari perbedaan antara dokumen usulan, kontrak, dan realisasi pekerjaan.Pemeriksaan ini diperlukan untuk meminimalkan risiko perbedaan saat proses serah terima pekerjaan dan pemeriksaan administrasi maupun audit.B. Pembahasan Sensor Air Bersih dan Air LimbahBerdasarkan hasil koordinasi dengan pihak terkait di lingkungan gedung, terdapat beberapa hal yang perlu diklarifikasi mengenai rencana pemasangan sensor air bersih dan air limbah oleh Urbansolv.Metode instalasi sensorRencana awal menggunakan metode pemasangan melalui pengeboran atau modifikasi pipa untuk mengambil sampel air.Metode tersebut memiliki risiko kebocoran, membutuhkan pekerjaan tambahan, dan berpotensi memerlukan jaminan garansi instalasi selama satu tahun.Sebagai alternatif, diusulkan penggunaan sensor celup (immersible sensor) yang ditempatkan langsung pada tangki penampungan, sepanjang sesuai dengan spesifikasi teknis dan lampiran kontrak.Konfirmasi spesifikasi dan merekPerlu diperiksa apakah dokumen kontrak menetapkan merek, gambar, atau metode instalasi sensor tertentu.Apabila tidak ditentukan secara spesifik, alternatif sensor celup dapat diajukan untuk memperoleh persetujuan pihak terkait.Kebutuhan air limbahInstalasi sensor air limbah juga perlu dikaji karena lokasi penampungan berada di ground tank.Apabila metode pengukuran membutuhkan pengambilan sampel melalui pompa, perlu dianalisis kebutuhan daya listrik, pola operasi, dan pemeliharaan.Alternatif metode pemasangan perlu dibandingkan sebelum keputusan teknis ditetapkan.Proses persetujuanKazee dan Urbansolv perlu menyusun usulan teknis mengenai metode pemasangan sensor, termasuk alternatif sensor celup atau metode lain yang memungkinkan.Usulan tersebut perlu dikoordinasikan",
+        "chunkIndex": 1
+      },
+      "riskReference": {
+        "source_id": "c1s1",
+        "chunk_index": 1,
+        "source_location": {
+          "kind": "docx",
+          "tableNumber": 2,
+          "rowStart": 2,
+          "rowEnd": 2
+        },
+        "text": "Verifikasi Kesesuaian Spesifikasi Teknis dan Dokumen KontrakPerlunya pemeriksaan ulang terhadap kesesuaian antara dokumen usulan teknis dalam Excel dan spesifikasi pada lampiran kontrak. Seluruh komponen yang diusulkan perlu dipastikan identik atau memiliki dasar klarifikasi dan persetujuan yang jelas sebelum implementasi dilanjutkan.Beberapa hal yang menjadi perhatian adalah: Sistem pengkondisian udara (HVAC) dan pencahayaanTerdapat indikasi kesamaan spesifikasi perangkat lunak antara sistem pengkondisian udara dan pencahayaan.Perlu dipastikan apakah kedua sistem tersebut dapat dikategorikan sebagai dua fitur yang berbeda sesuai dengan ruang lingkup pekerjaan dan dokumen kontrak.Spesifikasi lampu LED dimmablePada dokumen Excel ditemukan spesifikasi tegangan 120 V.Spesifikasi tersebut perlu dikonfirmasi dan disesuaikan dengan kebutuhan instalasi di Indonesia yang menggunakan tegangan nominal 220 V.Kapasitas sistem akses kontrol elevatorDitemukan ketidakkonsistenan spesifikasi kapasitas antara 32 lantai dan 64 lantai.Perlu dilakukan konfirmasi terhadap spesifikasi yang benar serta kesesuaiannya dengan area implementasi Smart Building.Ruang lingkup implementasiPerlu dipastikan apakah seluruh spesifikasi berlaku untuk keseluruhan gedung atau hanya area implementasi yang telah ditentukan, termasuk Gedung 1 Lantai 9.Verifikasi dilakukan untuk menghindari perbedaan antara dokumen usulan, kontrak, dan realisasi pekerjaan.Pemeriksaan ini diperlukan untuk meminimalkan risiko perbedaan saat proses serah terima pekerjaan dan pemeriksaan administrasi maupun audit.B. Pembahasan Sensor Air Bersih dan Air LimbahBerdasarkan hasil koordinasi dengan pihak terkait di lingkungan gedung, terdapat beberapa hal yang perlu diklarifikasi mengenai rencana pemasangan sensor air bersih dan air limbah oleh Urbansolv.Metode instalasi sensorRencana awal menggunakan metode pemasangan melalui pengeboran atau modifikasi pipa untuk mengambil sampel air.Metode tersebut memiliki risiko kebocoran, membutuhkan pekerjaan tambahan, dan berpotensi memerlukan jaminan garansi instalasi selama satu tahun.Sebagai alternatif, diusulkan penggunaan sensor celup (immersible sensor) yang ditempatkan langsung pada tangki penampungan, sepanjang sesuai dengan spesifikasi teknis dan lampiran kontrak.Konfirmasi spesifikasi dan merekPerlu diperiksa apakah dokumen kontrak menetapkan merek, gambar, atau metode instalasi sensor tertentu.Apabila tidak ditentukan secara spesifik, alternatif sensor celup dapat diajukan untuk memperoleh persetujuan pihak terkait.Kebutuhan air limbahInstalasi sensor air limbah juga perlu dikaji karena lokasi penampungan berada di ground tank.Apabila metode pengukuran membutuhkan pengambilan sampel melalui pompa, perlu dianalisis kebutuhan daya listrik, pola operasi, dan pemeliharaan.Alternatif metode pemasangan perlu dibandingkan sebelum keputusan teknis ditetapkan.Proses persetujuanKazee dan Urbansolv perlu menyusun usulan teknis mengenai metode pemasangan sensor, termasuk alternatif sensor celup atau metode lain yang memungkinkan.Usulan tersebut perlu dikoordinasikan"
+      },
+      "actionCue": {
+        "term": "akan",
+        "line": "Progress KazeeKazee menyampaikan bahwa pekerjaan berjalan pada dua aspek utama, yaitu pengadaan/logistik dan kesiapan produk.Pengadaan dan logistikKazee sedang melakukan peninjauan terhadap daftar kebutuhan barang yang telah diajukan.Beberapa barang masih memerlukan konfirmasi lebih lanjut kepada SCCIC ITB, terutama yang berkaitan dengan ruang lingkup pekerjaan tambahan, seperti pengeboran pipa dan modifikasi kelistrikan.Perlu diperjelas pembebanan anggaran pekerjaan tambahan, apakah menjadi tanggungan bersama atau termasuk dalam anggaran pengadaan produk.Kesiapan produk dan utilitasPerlu ditindaklanjuti kejelasan pembagian tanggung jawab dan kesiapan komponen utilitas yang akan diserahterimakan kepada SCCIC ITB.Kesepakatan mengenai penanggung jawab, pengembangan, dan implementasi komponen terkait perlu segera dipastikan agar tidak menghambat jadwal proyek.Target pengadaanDaftar kebutuhan barang yang telah siap perlu disampaikan paling lambat Rabu, 14 Oktober 2026.Barang yang telah final dapat diajukan terlebih dahulu tanpa harus menunggu seluruh daftar mencapai 100%.Target pengajuan tersebut diperlukan untuk mendukung proses pencairan yang diupayakan pada 16 Oktober 2026 dan dilanjutkan dengan penerbitan purchase order (PO) kepada vendor.B. Progress IndismartIndismart menyampaikan beberapa perkembangan dan rencana tindak lanjut sebagai berikut.Penentuan titik pemasanganPemetaan awal titik pemasangan setiap elemen telah dilakukan.Diperlukan dokumen yang menjelaskan lokasi dan detail pemasangan masing-masing elemen.Dokumen tersebut akan disampaikan kepada pihak terkait untuk memperoleh pemeriksaan dan persetujuan sebelum instalasi.Dokumen teknisIndismart sedang menyiapkan dokumen teknis internal yang mencakup perangkat keras dan perangkat lunak.Dokumen akan menjelaskan detail input, output, serta proses pada masing-masing komponen.Survei instalasi kelistrikanDirencanakan survei bersama Elisa pada minggu berikutnya untuk memeriksa kondisi kelistrikan gedung.Kegiatan survei tersebut telah memperoleh persetujuan dari pihak terkait.C. Progress UrbansolvUrbansolv menyampaikan perkembangan terkait pengadaan dan metode pemasangan sensor.PencahayaanBerdasarkan peninjauan awal terhadap dokumen yang digunakan, komponen pencahayaan yang ditemukan mencakup light intensity sensor untuk mengukur tingkat pencahayaan dalam satuan lux.Keberadaan dan spesifikasi perangkat dimmer perlu dikonfirmasi kembali dengan merujuk pada dokumen teknis dan lampiran kontrak yang berlaku.Klarifikasi spesifikasiSpesifikasi perangkat lunak HVAC dan pencahayaan perlu diklarifikasi lebih lanjut karena ditemukan indikasi kesamaan.Spesifikasi sistem akses kontrol elevator perlu dipastikan kembali agar konsisten dengan dokumen kontrak dan kebutuhan implementasi.Sensor air bersih dan air limbahUrbansolv menjelaskan bahwa metode awal yang direncanakan adalah menggunakan pipa sampling melalui modifikasi pipa eksisting.Metode tersebut berpotensi menimbulkan risiko kebocoran serta membutuhkan pekerjaan instalasi tambahan.Alternatif penggunaan sensor celup dinilai memungkinkan untuk dikaji,",
+        "chunkIndex": 2
+      },
+      "actionReference": {
+        "source_id": "c1s1",
+        "text": "Verifikasi Kesesuaian Spesifikasi Teknis dan Dokumen KontrakPerlunya pemeriksaan ulang terhadap kesesuaian antara dokumen usulan teknis dalam Excel dan spesifikasi pada lampiran kontrak. Seluruh komponen yang diusulkan perlu dipastikan identik atau memiliki dasar klarifikasi dan persetujuan yang jelas sebelum implementasi dilanjutkan.Beberapa hal yang menjadi perhatian adalah: Sistem pengkondisian udara (HVAC) dan pencahayaanTerdapat indikasi kesamaan spesifikasi perangkat lunak antara sistem pengkondisian udara dan pencahayaan.Perlu dipastikan apakah kedua sistem tersebut dapat dikategorikan sebagai dua fitur yang berbeda sesuai dengan ruang lingkup pekerjaan dan dokumen kontrak.Spesifikasi lampu LED dimmablePada dokumen Excel ditemukan spesifikasi tegangan 120 V.Spesifikasi tersebut perlu dikonfirmasi dan disesuaikan dengan kebutuhan instalasi di Indonesia yang menggunakan tegangan nominal 220 V.Kapasitas sistem akses kontrol elevatorDitemukan ketidakkonsistenan spesifikasi kapasitas antara 32 lantai dan 64 lantai.Perlu dilakukan konfirmasi terhadap spesifikasi yang benar serta kesesuaiannya dengan area implementasi Smart Building.Ruang lingkup implementasiPerlu dipastikan apakah seluruh spesifikasi berlaku untuk keseluruhan gedung atau hanya area implementasi yang telah ditentukan, termasuk Gedung 1 Lantai 9.Verifikasi dilakukan untuk menghindari perbedaan antara dokumen usulan, kontrak, dan realisasi pekerjaan.Pemeriksaan ini diperlukan untuk meminimalkan risiko perbedaan saat proses serah terima pekerjaan dan pemeriksaan administrasi maupun audit.B. Pembahasan Sensor Air Bersih dan Air LimbahBerdasarkan hasil koordinasi dengan pihak terkait di lingkungan gedung, terdapat beberapa hal yang perlu diklarifikasi mengenai rencana pemasangan sensor air bersih dan air limbah oleh Urbansolv.Metode instalasi sensorRencana awal menggunakan metode pemasangan melalui pengeboran atau modifikasi pipa untuk mengambil sampel air.Metode tersebut memiliki risiko kebocoran, membutuhkan pekerjaan tambahan, dan berpotensi memerlukan jaminan garansi instalasi selama satu tahun.Sebagai alternatif, diusulkan penggunaan sensor celup (immersible sensor) yang ditempatkan langsung pada tangki penampungan, sepanjang sesuai dengan spesifikasi teknis dan lampiran kontrak.Konfirmasi spesifikasi dan merekPerlu diperiksa apakah dokumen kontrak menetapkan merek, gambar, atau metode instalasi sensor tertentu.Apabila tidak ditentukan secara spesifik, alternatif sensor celup dapat diajukan untuk memperoleh persetujuan pihak terkait.Kebutuhan air limbahInstalasi sensor air limbah juga perlu dikaji karena lokasi penampungan berada di ground tank.Apabila metode pengukuran membutuhkan pengambilan sampel melalui pompa, perlu dianalisis kebutuhan daya listrik, pola operasi, dan pemeliharaan.Alternatif metode pemasangan perlu dibandingkan sebelum keputusan teknis ditetapkan.Proses persetujuanKazee dan Urbansolv perlu menyusun usulan teknis mengenai metode pemasangan sensor, termasuk alternatif sensor celup atau metode lain yang memungkinkan.Usulan tersebut perlu dikoordinasikan"
+      },
+      "citationResolution": true,
+      "riskSourcesResolvedFromPublishedLocation": [
+        "c1s1",
+        "c2s1"
+      ]
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "each original/fixture MoM publishes a cited risk snapshot and action from parser-discovered wording",
+      "actual": "2 risks; 3 actions; cited risk source_id=c1s1; cited action=c2s1",
+      "details": {},
+      "id": "T2.1-mom-06",
+      "test": "T2-risk-mom",
+      "domain": "risk+action",
+      "doc": "demo-evidence-fixtures/smart-building-itb/mom/MoM_2026-10-16_Diskusi_Teknis.docx",
+      "riskCue": {
+        "term": "kendala",
+        "line": "Pertemuan mingguan ke-5 dilaksanakan untuk mengevaluasi perkembangan pekerjaan masing-masing tim, membahas kesiapan teknis dan pengadaan perangkat (hardware procurement), mengidentifikasi kendala integrasi sistem, serta menyepakati tindak lanjut untuk mendukung penyelesaian proyek Smart Building sesuai dengan target waktu dan ruang lingkup kontrak.",
+        "chunkIndex": 1
+      },
+      "riskReference": {
+        "source_id": "c1s1",
+        "chunk_index": 1,
+        "source_location": {
+          "kind": "docx",
+          "tableNumber": 2,
+          "rowStart": 2,
+          "rowEnd": 2
+        },
+        "text": "Pertemuan mingguan ke-5 dilaksanakan untuk mengevaluasi perkembangan pekerjaan masing-masing tim, membahas kesiapan teknis dan pengadaan perangkat (hardware procurement), mengidentifikasi kendala integrasi sistem, serta menyepakati tindak lanjut untuk mendukung penyelesaian proyek Smart Building sesuai dengan target waktu dan ruang lingkup kontrak."
+      },
+      "actionCue": {
+        "term": "PIC",
+        "line": "A. Kazee – Utilitas dan Koordinasi SistemKazee menyampaikan bahwa pembagian pekerjaan utilitas sedang dikoordinasikan. Namun, progres teknis utilitas belum dapat dilaporkan secara terperinci karena informasi dan kebutuhan pekerjaan baru diterima.Persentase progres pekerjaan utilitas perlu dikonfirmasi kembali setelah pembagian ruang lingkup, kebutuhan teknis, dan rencana pelaksanaan disepakati.Aspek pembiayaan dan pengadaan pekerjaan utilitas perlu diperjelas agar proses pelaksanaan dapat dilakukan berdasarkan kesepakatan tertulis (hitam di atas putih).Update sistem manajemen Smart Building melalui BISMA perlu dikoordinasikan lebih lanjut, termasuk penetapan PIC, kebutuhan integrasi, dan mekanisme pengelolaan sistem.B. Indismart – Integrasi Sistem dan Pengadaan Hardware1. Sistem Kontrol Akses (Access Control)Secara umum, implementasi kontrol akses dinilai dapat dilanjutkan melalui koordinasi dengan vendor.Spesifikasi perangkat perlu diperiksa kembali agar sesuai dengan dokumen kontrak dan kompatibel dengan sistem elevator yang akan diintegrasikan.Terdapat beberapa referensi atau tautan pembelian perangkat yang telah disiapkan. Namun, terdapat kemungkinan perangkat perlu disediakan langsung oleh vendor untuk memastikan kesesuaian teknis.Pembahasan teknis bersama Pak Indra diperlukan untuk memastikan skema integrasi dan kebutuhan perangkat.2. Sistem Alarm Kebencanaan dan Fire AlarmIndismart akan melakukan pengecekan dan koordinasi dengan Pak Indra terkait integrasi sistem Fire Alarm, khususnya dari sisi sensor dan kontrol akses.Hingga rapat berlangsung, belum ditemukan indikasi kendala teknis yang signifikan pada implementasi sistem alarm kebencanaan.Meskipun demikian, terdapat kemungkinan kebutuhan penambahan hardware yang akan ditentukan berdasarkan hasil pengecekan dan kesesuaian sistem eksisting.3. Kamera Pengawas (CCTV)Indismart telah berdiskusi dengan Pak Indra mengenai rencana integrasi kamera pengawas.Tahap selanjutnya adalah melakukan survei dan pengecekan teknis untuk memastikan kompatibilitas perangkat serta kemungkinan integrasi dengan sistem yang sudah tersedia.4. Sistem KelistrikanSurvei awal telah dilaksanakan bersama pihak terkait untuk mengidentifikasi titik-titik yang memungkinkan untuk dipasang perangkat.Titik pemasangan pada setiap lantai pada prinsipnya telah dapat diidentifikasi, tetapi jumlah dan detail titik tambahan masih perlu disesuaikan dengan anggaran yang tersedia.Daftar pengadaan hardware perlu diperbarui berdasarkan produk Elisa, baik untuk sensor maupun perangkat pendukung lainnya.Penyesuaian tersebut diperlukan agar spesifikasi, jumlah perangkat, dan kebutuhan pengadaan tetap sesuai dengan anggaran serta kebutuhan implementasi.5. Sistem Kenyamanan dan HVACTerdapat perbedaan kebutuhan atau persyaratan (requirement) pada dokumen pengadaan untuk sistem kenyamanan dan HVAC.Dokumen tersebut perlu dikirimkan kembali untuk diklarifikasi dan dibandingkan dengan ruang lingkup serta spesifikasi dalam dokumen kontrak.Koordinasi lebih lanjut diperlukan untuk memastikan kesesuaian antara kebutuhan teknis, pengadaan, dan",
+        "chunkIndex": 2
+      },
+      "actionReference": {
+        "source_id": "c2s1",
+        "text": "A. Kazee – Utilitas dan Koordinasi SistemKazee menyampaikan bahwa pembagian pekerjaan utilitas sedang dikoordinasikan. Namun, progres teknis utilitas belum dapat dilaporkan secara terperinci karena informasi dan kebutuhan pekerjaan baru diterima.Persentase progres pekerjaan utilitas perlu dikonfirmasi kembali setelah pembagian ruang lingkup, kebutuhan teknis, dan rencana pelaksanaan disepakati.Aspek pembiayaan dan pengadaan pekerjaan utilitas perlu diperjelas agar proses pelaksanaan dapat dilakukan berdasarkan kesepakatan tertulis (hitam di atas putih).Update sistem manajemen Smart Building melalui BISMA perlu dikoordinasikan lebih lanjut, termasuk penetapan PIC, kebutuhan integrasi, dan mekanisme pengelolaan sistem.B. Indismart – Integrasi Sistem dan Pengadaan Hardware1. Sistem Kontrol Akses (Access Control)Secara umum, implementasi kontrol akses dinilai dapat dilanjutkan melalui koordinasi dengan vendor.Spesifikasi perangkat perlu diperiksa kembali agar sesuai dengan dokumen kontrak dan kompatibel dengan sistem elevator yang akan diintegrasikan.Terdapat beberapa referensi atau tautan pembelian perangkat yang telah disiapkan. Namun, terdapat kemungkinan perangkat perlu disediakan langsung oleh vendor untuk memastikan kesesuaian teknis.Pembahasan teknis bersama Pak Indra diperlukan untuk memastikan skema integrasi dan kebutuhan perangkat.2. Sistem Alarm Kebencanaan dan Fire AlarmIndismart akan melakukan pengecekan dan koordinasi dengan Pak Indra terkait integrasi sistem Fire Alarm, khususnya dari sisi sensor dan kontrol akses.Hingga rapat berlangsung, belum ditemukan indikasi kendala teknis yang signifikan pada implementasi sistem alarm kebencanaan.Meskipun demikian, terdapat kemungkinan kebutuhan penambahan hardware yang akan ditentukan berdasarkan hasil pengecekan dan kesesuaian sistem eksisting.3. Kamera Pengawas (CCTV)Indismart telah berdiskusi dengan Pak Indra mengenai rencana integrasi kamera pengawas.Tahap selanjutnya adalah melakukan survei dan pengecekan teknis untuk memastikan kompatibilitas perangkat serta kemungkinan integrasi dengan sistem yang sudah tersedia.4. Sistem KelistrikanSurvei awal telah dilaksanakan bersama pihak terkait untuk mengidentifikasi titik-titik yang memungkinkan untuk dipasang perangkat.Titik pemasangan pada setiap lantai pada prinsipnya telah dapat diidentifikasi, tetapi jumlah dan detail titik tambahan masih perlu disesuaikan dengan anggaran yang tersedia.Daftar pengadaan hardware perlu diperbarui berdasarkan produk Elisa, baik untuk sensor maupun perangkat pendukung lainnya.Penyesuaian tersebut diperlukan agar spesifikasi, jumlah perangkat, dan kebutuhan pengadaan tetap sesuai dengan anggaran serta kebutuhan implementasi.5. Sistem Kenyamanan dan HVACTerdapat perbedaan kebutuhan atau persyaratan (requirement) pada dokumen pengadaan untuk sistem kenyamanan dan HVAC.Dokumen tersebut perlu dikirimkan kembali untuk diklarifikasi dan dibandingkan dengan ruang lingkup serta spesifikasi dalam dokumen kontrak.Koordinasi lebih lanjut diperlukan untuk memastikan kesesuaian antara kebutuhan teknis, pengadaan, dan"
+      },
+      "citationResolution": true,
+      "riskSourcesResolvedFromPublishedLocation": [
+        "c1s1",
+        "c2s1"
+      ]
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "each original/fixture MoM publishes a cited risk snapshot and action from parser-discovered wording",
+      "actual": "2 risks; 3 actions; cited risk source_id=c1s1; cited action=c1s1",
+      "details": {},
+      "id": "T2.1-mom-07",
+      "test": "T2-risk-mom",
+      "domain": "risk+action",
+      "doc": "demo-evidence-fixtures/smart-building-itb/sessions/2026-10-09_w4/MoM_2026-10-09_Diskusi_Teknis.docx",
+      "riskCue": {
+        "term": "perlu dipastikan",
+        "line": "Verifikasi Kesesuaian Spesifikasi Teknis dan Dokumen KontrakPerlunya pemeriksaan ulang terhadap kesesuaian antara dokumen usulan teknis dalam Excel dan spesifikasi pada lampiran kontrak. Seluruh komponen yang diusulkan perlu dipastikan identik atau memiliki dasar klarifikasi dan persetujuan yang jelas sebelum implementasi dilanjutkan.Beberapa hal yang menjadi perhatian adalah: Sistem pengkondisian udara (HVAC) dan pencahayaanTerdapat indikasi kesamaan spesifikasi perangkat lunak antara sistem pengkondisian udara dan pencahayaan.Perlu dipastikan apakah kedua sistem tersebut dapat dikategorikan sebagai dua fitur yang berbeda sesuai dengan ruang lingkup pekerjaan dan dokumen kontrak.Spesifikasi lampu LED dimmablePada dokumen Excel ditemukan spesifikasi tegangan 120 V.Spesifikasi tersebut perlu dikonfirmasi dan disesuaikan dengan kebutuhan instalasi di Indonesia yang menggunakan tegangan nominal 220 V.Kapasitas sistem akses kontrol elevatorDitemukan ketidakkonsistenan spesifikasi kapasitas antara 32 lantai dan 64 lantai.Perlu dilakukan konfirmasi terhadap spesifikasi yang benar serta kesesuaiannya dengan area implementasi Smart Building.Ruang lingkup implementasiPerlu dipastikan apakah seluruh spesifikasi berlaku untuk keseluruhan gedung atau hanya area implementasi yang telah ditentukan, termasuk Gedung 1 Lantai 9.Verifikasi dilakukan untuk menghindari perbedaan antara dokumen usulan, kontrak, dan realisasi pekerjaan.Pemeriksaan ini diperlukan untuk meminimalkan risiko perbedaan saat proses serah terima pekerjaan dan pemeriksaan administrasi maupun audit.B. Pembahasan Sensor Air Bersih dan Air LimbahBerdasarkan hasil koordinasi dengan pihak terkait di lingkungan gedung, terdapat beberapa hal yang perlu diklarifikasi mengenai rencana pemasangan sensor air bersih dan air limbah oleh Urbansolv.Metode instalasi sensorRencana awal menggunakan metode pemasangan melalui pengeboran atau modifikasi pipa untuk mengambil sampel air.Metode tersebut memiliki risiko kebocoran, membutuhkan pekerjaan tambahan, dan berpotensi memerlukan jaminan garansi instalasi selama satu tahun.Sebagai alternatif, diusulkan penggunaan sensor celup (immersible sensor) yang ditempatkan langsung pada tangki penampungan, sepanjang sesuai dengan spesifikasi teknis dan lampiran kontrak.Konfirmasi spesifikasi dan merekPerlu diperiksa apakah dokumen kontrak menetapkan merek, gambar, atau metode instalasi sensor tertentu.Apabila tidak ditentukan secara spesifik, alternatif sensor celup dapat diajukan untuk memperoleh persetujuan pihak terkait.Kebutuhan air limbahInstalasi sensor air limbah juga perlu dikaji karena lokasi penampungan berada di ground tank.Apabila metode pengukuran membutuhkan pengambilan sampel melalui pompa, perlu dianalisis kebutuhan daya listrik, pola operasi, dan pemeliharaan.Alternatif metode pemasangan perlu dibandingkan sebelum keputusan teknis ditetapkan.Proses persetujuanKazee dan Urbansolv perlu menyusun usulan teknis mengenai metode pemasangan sensor, termasuk alternatif sensor celup atau metode lain yang memungkinkan.Usulan tersebut perlu dikoordinasikan",
+        "chunkIndex": 1
+      },
+      "riskReference": {
+        "source_id": "c1s1",
+        "chunk_index": 1,
+        "source_location": {
+          "kind": "docx",
+          "tableNumber": 2,
+          "rowStart": 2,
+          "rowEnd": 2
+        },
+        "text": "Verifikasi Kesesuaian Spesifikasi Teknis dan Dokumen KontrakPerlunya pemeriksaan ulang terhadap kesesuaian antara dokumen usulan teknis dalam Excel dan spesifikasi pada lampiran kontrak. Seluruh komponen yang diusulkan perlu dipastikan identik atau memiliki dasar klarifikasi dan persetujuan yang jelas sebelum implementasi dilanjutkan.Beberapa hal yang menjadi perhatian adalah: Sistem pengkondisian udara (HVAC) dan pencahayaanTerdapat indikasi kesamaan spesifikasi perangkat lunak antara sistem pengkondisian udara dan pencahayaan.Perlu dipastikan apakah kedua sistem tersebut dapat dikategorikan sebagai dua fitur yang berbeda sesuai dengan ruang lingkup pekerjaan dan dokumen kontrak.Spesifikasi lampu LED dimmablePada dokumen Excel ditemukan spesifikasi tegangan 120 V.Spesifikasi tersebut perlu dikonfirmasi dan disesuaikan dengan kebutuhan instalasi di Indonesia yang menggunakan tegangan nominal 220 V.Kapasitas sistem akses kontrol elevatorDitemukan ketidakkonsistenan spesifikasi kapasitas antara 32 lantai dan 64 lantai.Perlu dilakukan konfirmasi terhadap spesifikasi yang benar serta kesesuaiannya dengan area implementasi Smart Building.Ruang lingkup implementasiPerlu dipastikan apakah seluruh spesifikasi berlaku untuk keseluruhan gedung atau hanya area implementasi yang telah ditentukan, termasuk Gedung 1 Lantai 9.Verifikasi dilakukan untuk menghindari perbedaan antara dokumen usulan, kontrak, dan realisasi pekerjaan.Pemeriksaan ini diperlukan untuk meminimalkan risiko perbedaan saat proses serah terima pekerjaan dan pemeriksaan administrasi maupun audit.B. Pembahasan Sensor Air Bersih dan Air LimbahBerdasarkan hasil koordinasi dengan pihak terkait di lingkungan gedung, terdapat beberapa hal yang perlu diklarifikasi mengenai rencana pemasangan sensor air bersih dan air limbah oleh Urbansolv.Metode instalasi sensorRencana awal menggunakan metode pemasangan melalui pengeboran atau modifikasi pipa untuk mengambil sampel air.Metode tersebut memiliki risiko kebocoran, membutuhkan pekerjaan tambahan, dan berpotensi memerlukan jaminan garansi instalasi selama satu tahun.Sebagai alternatif, diusulkan penggunaan sensor celup (immersible sensor) yang ditempatkan langsung pada tangki penampungan, sepanjang sesuai dengan spesifikasi teknis dan lampiran kontrak.Konfirmasi spesifikasi dan merekPerlu diperiksa apakah dokumen kontrak menetapkan merek, gambar, atau metode instalasi sensor tertentu.Apabila tidak ditentukan secara spesifik, alternatif sensor celup dapat diajukan untuk memperoleh persetujuan pihak terkait.Kebutuhan air limbahInstalasi sensor air limbah juga perlu dikaji karena lokasi penampungan berada di ground tank.Apabila metode pengukuran membutuhkan pengambilan sampel melalui pompa, perlu dianalisis kebutuhan daya listrik, pola operasi, dan pemeliharaan.Alternatif metode pemasangan perlu dibandingkan sebelum keputusan teknis ditetapkan.Proses persetujuanKazee dan Urbansolv perlu menyusun usulan teknis mengenai metode pemasangan sensor, termasuk alternatif sensor celup atau metode lain yang memungkinkan.Usulan tersebut perlu dikoordinasikan"
+      },
+      "actionCue": {
+        "term": "akan",
+        "line": "Progress KazeeKazee menyampaikan bahwa pekerjaan berjalan pada dua aspek utama, yaitu pengadaan/logistik dan kesiapan produk.Pengadaan dan logistikKazee sedang melakukan peninjauan terhadap daftar kebutuhan barang yang telah diajukan.Beberapa barang masih memerlukan konfirmasi lebih lanjut kepada SCCIC ITB, terutama yang berkaitan dengan ruang lingkup pekerjaan tambahan, seperti pengeboran pipa dan modifikasi kelistrikan.Perlu diperjelas pembebanan anggaran pekerjaan tambahan, apakah menjadi tanggungan bersama atau termasuk dalam anggaran pengadaan produk.Kesiapan produk dan utilitasPerlu ditindaklanjuti kejelasan pembagian tanggung jawab dan kesiapan komponen utilitas yang akan diserahterimakan kepada SCCIC ITB.Kesepakatan mengenai penanggung jawab, pengembangan, dan implementasi komponen terkait perlu segera dipastikan agar tidak menghambat jadwal proyek.Target pengadaanDaftar kebutuhan barang yang telah siap perlu disampaikan paling lambat Rabu, 14 Oktober 2026.Barang yang telah final dapat diajukan terlebih dahulu tanpa harus menunggu seluruh daftar mencapai 100%.Target pengajuan tersebut diperlukan untuk mendukung proses pencairan yang diupayakan pada 16 Oktober 2026 dan dilanjutkan dengan penerbitan purchase order (PO) kepada vendor.B. Progress IndismartIndismart menyampaikan beberapa perkembangan dan rencana tindak lanjut sebagai berikut.Penentuan titik pemasanganPemetaan awal titik pemasangan setiap elemen telah dilakukan.Diperlukan dokumen yang menjelaskan lokasi dan detail pemasangan masing-masing elemen.Dokumen tersebut akan disampaikan kepada pihak terkait untuk memperoleh pemeriksaan dan persetujuan sebelum instalasi.Dokumen teknisIndismart sedang menyiapkan dokumen teknis internal yang mencakup perangkat keras dan perangkat lunak.Dokumen akan menjelaskan detail input, output, serta proses pada masing-masing komponen.Survei instalasi kelistrikanDirencanakan survei bersama Elisa pada minggu berikutnya untuk memeriksa kondisi kelistrikan gedung.Kegiatan survei tersebut telah memperoleh persetujuan dari pihak terkait.C. Progress UrbansolvUrbansolv menyampaikan perkembangan terkait pengadaan dan metode pemasangan sensor.PencahayaanBerdasarkan peninjauan awal terhadap dokumen yang digunakan, komponen pencahayaan yang ditemukan mencakup light intensity sensor untuk mengukur tingkat pencahayaan dalam satuan lux.Keberadaan dan spesifikasi perangkat dimmer perlu dikonfirmasi kembali dengan merujuk pada dokumen teknis dan lampiran kontrak yang berlaku.Klarifikasi spesifikasiSpesifikasi perangkat lunak HVAC dan pencahayaan perlu diklarifikasi lebih lanjut karena ditemukan indikasi kesamaan.Spesifikasi sistem akses kontrol elevator perlu dipastikan kembali agar konsisten dengan dokumen kontrak dan kebutuhan implementasi.Sensor air bersih dan air limbahUrbansolv menjelaskan bahwa metode awal yang direncanakan adalah menggunakan pipa sampling melalui modifikasi pipa eksisting.Metode tersebut berpotensi menimbulkan risiko kebocoran serta membutuhkan pekerjaan instalasi tambahan.Alternatif penggunaan sensor celup dinilai memungkinkan untuk dikaji,",
+        "chunkIndex": 2
+      },
+      "actionReference": {
+        "source_id": "c1s1",
+        "text": "Verifikasi Kesesuaian Spesifikasi Teknis dan Dokumen KontrakPerlunya pemeriksaan ulang terhadap kesesuaian antara dokumen usulan teknis dalam Excel dan spesifikasi pada lampiran kontrak. Seluruh komponen yang diusulkan perlu dipastikan identik atau memiliki dasar klarifikasi dan persetujuan yang jelas sebelum implementasi dilanjutkan.Beberapa hal yang menjadi perhatian adalah: Sistem pengkondisian udara (HVAC) dan pencahayaanTerdapat indikasi kesamaan spesifikasi perangkat lunak antara sistem pengkondisian udara dan pencahayaan.Perlu dipastikan apakah kedua sistem tersebut dapat dikategorikan sebagai dua fitur yang berbeda sesuai dengan ruang lingkup pekerjaan dan dokumen kontrak.Spesifikasi lampu LED dimmablePada dokumen Excel ditemukan spesifikasi tegangan 120 V.Spesifikasi tersebut perlu dikonfirmasi dan disesuaikan dengan kebutuhan instalasi di Indonesia yang menggunakan tegangan nominal 220 V.Kapasitas sistem akses kontrol elevatorDitemukan ketidakkonsistenan spesifikasi kapasitas antara 32 lantai dan 64 lantai.Perlu dilakukan konfirmasi terhadap spesifikasi yang benar serta kesesuaiannya dengan area implementasi Smart Building.Ruang lingkup implementasiPerlu dipastikan apakah seluruh spesifikasi berlaku untuk keseluruhan gedung atau hanya area implementasi yang telah ditentukan, termasuk Gedung 1 Lantai 9.Verifikasi dilakukan untuk menghindari perbedaan antara dokumen usulan, kontrak, dan realisasi pekerjaan.Pemeriksaan ini diperlukan untuk meminimalkan risiko perbedaan saat proses serah terima pekerjaan dan pemeriksaan administrasi maupun audit.B. Pembahasan Sensor Air Bersih dan Air LimbahBerdasarkan hasil koordinasi dengan pihak terkait di lingkungan gedung, terdapat beberapa hal yang perlu diklarifikasi mengenai rencana pemasangan sensor air bersih dan air limbah oleh Urbansolv.Metode instalasi sensorRencana awal menggunakan metode pemasangan melalui pengeboran atau modifikasi pipa untuk mengambil sampel air.Metode tersebut memiliki risiko kebocoran, membutuhkan pekerjaan tambahan, dan berpotensi memerlukan jaminan garansi instalasi selama satu tahun.Sebagai alternatif, diusulkan penggunaan sensor celup (immersible sensor) yang ditempatkan langsung pada tangki penampungan, sepanjang sesuai dengan spesifikasi teknis dan lampiran kontrak.Konfirmasi spesifikasi dan merekPerlu diperiksa apakah dokumen kontrak menetapkan merek, gambar, atau metode instalasi sensor tertentu.Apabila tidak ditentukan secara spesifik, alternatif sensor celup dapat diajukan untuk memperoleh persetujuan pihak terkait.Kebutuhan air limbahInstalasi sensor air limbah juga perlu dikaji karena lokasi penampungan berada di ground tank.Apabila metode pengukuran membutuhkan pengambilan sampel melalui pompa, perlu dianalisis kebutuhan daya listrik, pola operasi, dan pemeliharaan.Alternatif metode pemasangan perlu dibandingkan sebelum keputusan teknis ditetapkan.Proses persetujuanKazee dan Urbansolv perlu menyusun usulan teknis mengenai metode pemasangan sensor, termasuk alternatif sensor celup atau metode lain yang memungkinkan.Usulan tersebut perlu dikoordinasikan"
+      },
+      "citationResolution": true,
+      "riskSourcesResolvedFromPublishedLocation": [
+        "c1s1",
+        "c2s1"
+      ]
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "each original/fixture MoM publishes a cited risk snapshot and action from parser-discovered wording",
+      "actual": "2 risks; 3 actions; cited risk source_id=c1s1; cited action=c2s1",
+      "details": {},
+      "id": "T2.1-mom-08",
+      "test": "T2-risk-mom",
+      "domain": "risk+action",
+      "doc": "demo-evidence-fixtures/smart-building-itb/sessions/2026-10-16_w5/MoM_2026-10-16_Diskusi_Teknis.docx",
+      "riskCue": {
+        "term": "kendala",
+        "line": "Pertemuan mingguan ke-5 dilaksanakan untuk mengevaluasi perkembangan pekerjaan masing-masing tim, membahas kesiapan teknis dan pengadaan perangkat (hardware procurement), mengidentifikasi kendala integrasi sistem, serta menyepakati tindak lanjut untuk mendukung penyelesaian proyek Smart Building sesuai dengan target waktu dan ruang lingkup kontrak.",
+        "chunkIndex": 1
+      },
+      "riskReference": {
+        "source_id": "c1s1",
+        "chunk_index": 1,
+        "source_location": {
+          "kind": "docx",
+          "tableNumber": 2,
+          "rowStart": 2,
+          "rowEnd": 2
+        },
+        "text": "Pertemuan mingguan ke-5 dilaksanakan untuk mengevaluasi perkembangan pekerjaan masing-masing tim, membahas kesiapan teknis dan pengadaan perangkat (hardware procurement), mengidentifikasi kendala integrasi sistem, serta menyepakati tindak lanjut untuk mendukung penyelesaian proyek Smart Building sesuai dengan target waktu dan ruang lingkup kontrak."
+      },
+      "actionCue": {
+        "term": "PIC",
+        "line": "A. Kazee – Utilitas dan Koordinasi SistemKazee menyampaikan bahwa pembagian pekerjaan utilitas sedang dikoordinasikan. Namun, progres teknis utilitas belum dapat dilaporkan secara terperinci karena informasi dan kebutuhan pekerjaan baru diterima.Persentase progres pekerjaan utilitas perlu dikonfirmasi kembali setelah pembagian ruang lingkup, kebutuhan teknis, dan rencana pelaksanaan disepakati.Aspek pembiayaan dan pengadaan pekerjaan utilitas perlu diperjelas agar proses pelaksanaan dapat dilakukan berdasarkan kesepakatan tertulis (hitam di atas putih).Update sistem manajemen Smart Building melalui BISMA perlu dikoordinasikan lebih lanjut, termasuk penetapan PIC, kebutuhan integrasi, dan mekanisme pengelolaan sistem.B. Indismart – Integrasi Sistem dan Pengadaan Hardware1. Sistem Kontrol Akses (Access Control)Secara umum, implementasi kontrol akses dinilai dapat dilanjutkan melalui koordinasi dengan vendor.Spesifikasi perangkat perlu diperiksa kembali agar sesuai dengan dokumen kontrak dan kompatibel dengan sistem elevator yang akan diintegrasikan.Terdapat beberapa referensi atau tautan pembelian perangkat yang telah disiapkan. Namun, terdapat kemungkinan perangkat perlu disediakan langsung oleh vendor untuk memastikan kesesuaian teknis.Pembahasan teknis bersama Pak Indra diperlukan untuk memastikan skema integrasi dan kebutuhan perangkat.2. Sistem Alarm Kebencanaan dan Fire AlarmIndismart akan melakukan pengecekan dan koordinasi dengan Pak Indra terkait integrasi sistem Fire Alarm, khususnya dari sisi sensor dan kontrol akses.Hingga rapat berlangsung, belum ditemukan indikasi kendala teknis yang signifikan pada implementasi sistem alarm kebencanaan.Meskipun demikian, terdapat kemungkinan kebutuhan penambahan hardware yang akan ditentukan berdasarkan hasil pengecekan dan kesesuaian sistem eksisting.3. Kamera Pengawas (CCTV)Indismart telah berdiskusi dengan Pak Indra mengenai rencana integrasi kamera pengawas.Tahap selanjutnya adalah melakukan survei dan pengecekan teknis untuk memastikan kompatibilitas perangkat serta kemungkinan integrasi dengan sistem yang sudah tersedia.4. Sistem KelistrikanSurvei awal telah dilaksanakan bersama pihak terkait untuk mengidentifikasi titik-titik yang memungkinkan untuk dipasang perangkat.Titik pemasangan pada setiap lantai pada prinsipnya telah dapat diidentifikasi, tetapi jumlah dan detail titik tambahan masih perlu disesuaikan dengan anggaran yang tersedia.Daftar pengadaan hardware perlu diperbarui berdasarkan produk Elisa, baik untuk sensor maupun perangkat pendukung lainnya.Penyesuaian tersebut diperlukan agar spesifikasi, jumlah perangkat, dan kebutuhan pengadaan tetap sesuai dengan anggaran serta kebutuhan implementasi.5. Sistem Kenyamanan dan HVACTerdapat perbedaan kebutuhan atau persyaratan (requirement) pada dokumen pengadaan untuk sistem kenyamanan dan HVAC.Dokumen tersebut perlu dikirimkan kembali untuk diklarifikasi dan dibandingkan dengan ruang lingkup serta spesifikasi dalam dokumen kontrak.Koordinasi lebih lanjut diperlukan untuk memastikan kesesuaian antara kebutuhan teknis, pengadaan, dan",
+        "chunkIndex": 2
+      },
+      "actionReference": {
+        "source_id": "c2s1",
+        "text": "A. Kazee – Utilitas dan Koordinasi SistemKazee menyampaikan bahwa pembagian pekerjaan utilitas sedang dikoordinasikan. Namun, progres teknis utilitas belum dapat dilaporkan secara terperinci karena informasi dan kebutuhan pekerjaan baru diterima.Persentase progres pekerjaan utilitas perlu dikonfirmasi kembali setelah pembagian ruang lingkup, kebutuhan teknis, dan rencana pelaksanaan disepakati.Aspek pembiayaan dan pengadaan pekerjaan utilitas perlu diperjelas agar proses pelaksanaan dapat dilakukan berdasarkan kesepakatan tertulis (hitam di atas putih).Update sistem manajemen Smart Building melalui BISMA perlu dikoordinasikan lebih lanjut, termasuk penetapan PIC, kebutuhan integrasi, dan mekanisme pengelolaan sistem.B. Indismart – Integrasi Sistem dan Pengadaan Hardware1. Sistem Kontrol Akses (Access Control)Secara umum, implementasi kontrol akses dinilai dapat dilanjutkan melalui koordinasi dengan vendor.Spesifikasi perangkat perlu diperiksa kembali agar sesuai dengan dokumen kontrak dan kompatibel dengan sistem elevator yang akan diintegrasikan.Terdapat beberapa referensi atau tautan pembelian perangkat yang telah disiapkan. Namun, terdapat kemungkinan perangkat perlu disediakan langsung oleh vendor untuk memastikan kesesuaian teknis.Pembahasan teknis bersama Pak Indra diperlukan untuk memastikan skema integrasi dan kebutuhan perangkat.2. Sistem Alarm Kebencanaan dan Fire AlarmIndismart akan melakukan pengecekan dan koordinasi dengan Pak Indra terkait integrasi sistem Fire Alarm, khususnya dari sisi sensor dan kontrol akses.Hingga rapat berlangsung, belum ditemukan indikasi kendala teknis yang signifikan pada implementasi sistem alarm kebencanaan.Meskipun demikian, terdapat kemungkinan kebutuhan penambahan hardware yang akan ditentukan berdasarkan hasil pengecekan dan kesesuaian sistem eksisting.3. Kamera Pengawas (CCTV)Indismart telah berdiskusi dengan Pak Indra mengenai rencana integrasi kamera pengawas.Tahap selanjutnya adalah melakukan survei dan pengecekan teknis untuk memastikan kompatibilitas perangkat serta kemungkinan integrasi dengan sistem yang sudah tersedia.4. Sistem KelistrikanSurvei awal telah dilaksanakan bersama pihak terkait untuk mengidentifikasi titik-titik yang memungkinkan untuk dipasang perangkat.Titik pemasangan pada setiap lantai pada prinsipnya telah dapat diidentifikasi, tetapi jumlah dan detail titik tambahan masih perlu disesuaikan dengan anggaran yang tersedia.Daftar pengadaan hardware perlu diperbarui berdasarkan produk Elisa, baik untuk sensor maupun perangkat pendukung lainnya.Penyesuaian tersebut diperlukan agar spesifikasi, jumlah perangkat, dan kebutuhan pengadaan tetap sesuai dengan anggaran serta kebutuhan implementasi.5. Sistem Kenyamanan dan HVACTerdapat perbedaan kebutuhan atau persyaratan (requirement) pada dokumen pengadaan untuk sistem kenyamanan dan HVAC.Dokumen tersebut perlu dikirimkan kembali untuk diklarifikasi dan dibandingkan dengan ruang lingkup serta spesifikasi dalam dokumen kontrak.Koordinasi lebih lanjut diperlukan untuk memastikan kesesuaian antara kebutuhan teknis, pengadaan, dan"
+      },
+      "citationResolution": true,
+      "riskSourcesResolvedFromPublishedLocation": [
+        "c1s1",
+        "c2s1"
+      ]
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "each original/fixture MoM publishes a cited risk snapshot and action from parser-discovered wording",
+      "actual": "2 risks; 1 actions; cited risk source_id=c0s4; cited action=c3s0",
+      "details": {},
+      "id": "T2.1-mom-09",
+      "test": "T2-risk-mom",
+      "domain": "risk+action",
+      "doc": "demo-evidence-fixtures/smart-building-itb/sessions/2026-10-23_w6/MoM_2026-10-23_Weekly_Meeting_ke-6.docx",
+      "riskCue": {
+        "term": "mitigasi",
+        "line": "Topik | : | Weekly Meeting Smart Building ke-6: rekap progress cut-off 23 Okt dan mitigasi komponen tertinggal",
+        "chunkIndex": 0
+      },
+      "riskReference": {
+        "source_id": "c0s4",
+        "chunk_index": 0,
+        "source_location": {
+          "kind": "docx",
+          "tableNumber": 1,
+          "rowStart": 4,
+          "rowEnd": 4
+        },
+        "text": "Topik | : | Weekly Meeting Smart Building ke-6: rekap progress cut-off 23 Okt dan mitigasi komponen tertinggal"
+      },
+      "actionCue": {
+        "term": "Action",
+        "line": "Action Items",
+        "chunkIndex": 3
+      },
+      "actionReference": {
+        "source_id": "c3s0",
+        "text": "Action Items"
+      },
+      "citationResolution": true,
+      "riskSourcesResolvedFromPublishedLocation": [
+        "c0s4",
+        "c1s1"
+      ]
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "each original/fixture MoM publishes a cited risk snapshot and action from parser-discovered wording",
+      "actual": "3 risks; 1 actions; cited risk source_id=c2s1; cited action=c3s0",
+      "details": {},
+      "id": "T2.1-mom-10",
+      "test": "T2-risk-mom",
+      "domain": "risk+action",
+      "doc": "demo-evidence-fixtures/smart-building-itb/sessions/2026-10-30_w7/MoM_2026-10-30_Weekly_Meeting_ke-7.docx",
+      "riskCue": {
+        "term": "risiko",
+        "line": "A. Indismart - Alarm Kebencanaan (38,1% vs rencana 36,7%, hijau): datasheet FACP diterima 29-Okt sehingga risiko port komunikasi ditutup. Kamera Pengawasan (10,2% vs rencana 24,8%, merah): kandidat ber-API terbuka terbatas; risiko API vendor dinaikkan menjadi High dan dieskalasi ke PPK. Pengkondisian Udara (36,0% vs rencana 32,6%, hijau): dokumentasi akses data selesai; menunggu kedatangan 29 sensor.B. LCI / Elisa - Kontrol Akses (22,5% vs rencana 27,8%, kuning): membaik setelah PO elevator access control siap terbit. Kelistrikan (15,5% vs rencana 32,4%, merah): survei vendor selesai; DED pengawatan panel berjalan. Pengelolaan Sampah (34,0% vs rencana 33,3%, hijau): prototipe lolos uji fungsi dasar.C. Urbansolv - Pencahayaan (28,0% vs rencana 33,0%, kuning): PO 24 sensor cahaya terbit. Air Bersih (26,0% vs rencana 33,0%, kuning): sebagian sensor diterima; instalasi dimulai. Air Limbah (34,5% vs rencana 33,0%, hijau): PO prioritas barang terbit 29-Okt; risiko ketergantungan PO ditutup. Ventilasi (6,0% vs rencana 33,0%, merah): desain disetujui internal; recovery plan disusun, forecast finish bergeser dari baseline.D. Kazee - BISMA (65,0% vs rencana 63,5%, hijau): connector Alarm dan Kamera terintegrasi sandbox. Pengelolaan Utilitas (12,0% vs rencana 33,0%, merah): point list final disetujui; SB11-01 resmi masuk pengadaan gelombang 2 sehingga risiko pengadaan ditutup.Checkpoint 60% (31-Okt): 8 komponen mendekati/melewati target, 4 komponen merah memerlukan recovery plan. Baseline 18-Sep tetap berlaku; seluruh deviation dicatat sebagai temuan assurance.",
+        "chunkIndex": 2
+      },
+      "riskReference": {
+        "source_id": "c2s1",
+        "chunk_index": 2,
+        "source_location": {
+          "kind": "docx",
+          "tableNumber": 3,
+          "rowStart": 2,
+          "rowEnd": 2
+        },
+        "text": "A. Indismart - Alarm Kebencanaan (38,1% vs rencana 36,7%, hijau): datasheet FACP diterima 29-Okt sehingga risiko port komunikasi ditutup. Kamera Pengawasan (10,2% vs rencana 24,8%, merah): kandidat ber-API terbuka terbatas; risiko API vendor dinaikkan menjadi High dan dieskalasi ke PPK. Pengkondisian Udara (36,0% vs rencana 32,6%, hijau): dokumentasi akses data selesai; menunggu kedatangan 29 sensor.B. LCI / Elisa - Kontrol Akses (22,5% vs rencana 27,8%, kuning): membaik setelah PO elevator access control siap terbit. Kelistrikan (15,5% vs rencana 32,4%, merah): survei vendor selesai; DED pengawatan panel berjalan. Pengelolaan Sampah (34,0% vs rencana 33,3%, hijau): prototipe lolos uji fungsi dasar.C. Urbansolv - Pencahayaan (28,0% vs rencana 33,0%, kuning): PO 24 sensor cahaya terbit. Air Bersih (26,0% vs rencana 33,0%, kuning): sebagian sensor diterima; instalasi dimulai. Air Limbah (34,5% vs rencana 33,0%, hijau): PO prioritas barang terbit 29-Okt; risiko ketergantungan PO ditutup. Ventilasi (6,0% vs rencana 33,0%, merah): desain disetujui internal; recovery plan disusun, forecast finish bergeser dari baseline.D. Kazee - BISMA (65,0% vs rencana 63,5%, hijau): connector Alarm dan Kamera terintegrasi sandbox. Pengelolaan Utilitas (12,0% vs rencana 33,0%, merah): point list final disetujui; SB11-01 resmi masuk pengadaan gelombang 2 sehingga risiko pengadaan ditutup.Checkpoint 60% (31-Okt): 8 komponen mendekati/melewati target, 4 komponen merah memerlukan recovery plan. Baseline 18-Sep tetap berlaku; seluruh deviation dicatat sebagai temuan assurance."
+      },
+      "actionCue": {
+        "term": "Action",
+        "line": "Action Items",
+        "chunkIndex": 3
+      },
+      "actionReference": {
+        "source_id": "c3s0",
+        "text": "Action Items"
+      },
+      "citationResolution": true,
+      "riskSourcesResolvedFromPublishedLocation": [
+        "c2s1",
+        "c3s2",
+        "c4s1"
+      ]
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "fabricated risk wording citing a real MoM reference is excluded and the validator refusal is retained",
+      "actual": "injected=true; fabricated wording published=false; refusal=Source chunks 0-2: assurance_observations.risk_snapshots[1] was excluded because assurance_observations.risk_snapshots[1].name is not present in the cited excerpt; assurance_observations.risk_snapshots[1].raw_value is not present in the cited excerpt.",
+      "details": {
+        "source_id": "c2s1",
+        "fabricatedWording": "fabricated risk wording",
+        "citedSourceExcerpt": "sal dapat direalisasikan.Karena proyek berada di bawah koordinasi Kazee, setiap kendala harus segera dikomunikasikan dan tidak boleh terjadi communication gap antar-PIC.Akan dilakukan rapat koordinasi minggu",
+        "validatorRefusal": "Source chunks 0-2: assurance_observations.risk_snapshots[1] was excluded because assurance_observations.risk_snapshots[1].name is not present in the cited excerpt; assurance_observations.risk_snapshots[1].raw_value is not present in the cited excerpt."
+      },
+      "id": "T2.2-fabricated-risk-refused",
+      "test": "T2-risk-mom",
+      "domain": "honesty",
+      "doc": "original/fixture MoM evidence"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "HPS-column observations publish as approved_baseline with source-located worker provenance",
+      "actual": "17 approved_baseline of 17 cost observations; sample={\"measure\":\"approved_baseline\",\"source_value\":\"11950000\",\"normalized_amount\":null,\"currency\":null,\"scope_level\":\"project\",\"scope_label\":null,\"wbs_code\":null,\"wbs_parent_code\":null,\"wbs_name\":null,\"scope_description\":null,\"period_label\":null,\"as_of_date\":null,\"status_label\":null,\"evidence_chunk_index\":9,\"source_location\":{\"kind\":\"xlsx\",\"sheetName\":\"Revised ADB Procurement Recap (\",\"tableNumber\":0,\"rowStart\":9,\"rowEnd\":9,\"cellRangeStart\":\"A9\",\"cellRangeEnd\":\"I9\"},\"excerpt\":\"ompatible Drive Type:\\n3.5\\\" SATA HDD\\n2.5\\\" SATA SSD\\nStorage Capacity: 8 TB | Kuantitas: 1.0 | Satuan: Unit | Negara Asal Barang (ADB Member Only): Indonesia [number format: [$Rp]#,##0] | Harga Satuan: 1.195E7 | HPS (Harga Perkiraan Sendiri): 11950000 [formula cache: cached_value] | Lampiran Pendukung (Upload/Link): https://tk.tokopedia.com/ZSHPrU2C2/ [raw value: Indonesia; number format: [$Rp]#,##0] [raw value: 11950000; number format: none; formula cache: cached_value]\"}",
+      "details": {
+        "publishedCount": 17,
+        "promptReferenceCount": 1323
+      },
+      "id": "T3.1-approved-baseline",
+      "test": "T3-baseline",
+      "domain": "baseline",
+      "doc": "DOKUMEN ASLI/Perhitungan dari Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "at least one published observation retains the approved_baseline role for reviewer selection",
+      "actual": "published measures=[\"approved_baseline\"]",
+      "details": {
+        "sample": {
+          "measure": "approved_baseline",
+          "source_value": "11950000",
+          "normalized_amount": null,
+          "currency": null,
+          "scope_level": "project",
+          "scope_label": null,
+          "wbs_code": null,
+          "wbs_parent_code": null,
+          "wbs_name": null,
+          "scope_description": null,
+          "period_label": null,
+          "as_of_date": null,
+          "status_label": null,
+          "evidence_chunk_index": 9,
+          "source_location": {
+            "kind": "xlsx",
+            "sheetName": "Revised ADB Procurement Recap (",
+            "tableNumber": 0,
+            "rowStart": 9,
+            "rowEnd": 9,
+            "cellRangeStart": "A9",
+            "cellRangeEnd": "I9"
+          },
+          "excerpt": "ompatible Drive Type:\n3.5\" SATA HDD\n2.5\" SATA SSD\nStorage Capacity: 8 TB | Kuantitas: 1.0 | Satuan: Unit | Negara Asal Barang (ADB Member Only): Indonesia [number format: [$Rp]#,##0] | Harga Satuan: 1.195E7 | HPS (Harga Perkiraan Sendiri): 11950000 [formula cache: cached_value] | Lampiran Pendukung (Upload/Link): https://tk.tokopedia.com/ZSHPrU2C2/ [raw value: Indonesia; number format: [$Rp]#,##0] [raw value: 11950000; number format: none; formula cache: cached_value]"
+        }
+      },
+      "id": "T3.2-reviewer-measure",
+      "test": "T3-baseline",
+      "domain": "baseline",
+      "doc": "DOKUMEN ASLI/Perhitungan dari Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "an actual_to_date claim without actual-role wording is excluded with 'measure does not match its cited source'",
+      "actual": "numeric cost references without actual cues=89; actual_to_date published=false; refusal=Source chunks 0-2: cost_observations[0] was excluded because cost_observations[0].measure does not match its cited source.",
+      "details": {
+        "citedSource": {
+          "source_id": "c22s0",
+          "chunk_index": 22,
+          "source_location": {
+            "kind": "xlsx",
+            "sheetName": "Master Hardware",
+            "tableNumber": 0,
+            "rowStart": 32,
+            "rowEnd": 32,
+            "cellRangeStart": "A32",
+            "cellRangeEnd": "V32"
+          },
+          "text": "Kode Komponen: SB12 | Nama Komponen: BISMA | PIC: Kazee | Kode Hardware: SB12-05 | No. Hardware: 5.0 | Nama Hardware: Workstation | Spesifikasi: CPU Min. 12-Core/24-Thread (Base clock 4.7GHz, up to 5.6GHz, L3 Cache 64MB). Motherboard High-End (DDR5, PCIe 5.0, WiFi). GPU Dedicated min. 16GB VRAM GDDR6X (256-bit). RAM 32GB (2x16GB) DDR5 min. 7200MHz. Storage SSD NVMe M.2 PCIe Gen 5.0 min. 1TB. PSU min. 850W 80+ Gold Full Modular. Termasuk Casing Premium Tempered Glass, Liquid Cooling (AIO) 360mm, dan Case Fan PWM. | Qty: 1.0 | Satuan: paket | Asal: Indonesia | Harga Satuan: Rp77,500,000 | Total: 7.75E7 [number format: _-[$Rp-421]* #,##0.00_-;\\-[$Rp-421]* #,##0.00_-;_-[$Rp-421]* \"-\"??_-;_-@] | Link Referensi: kustom | Qty: 1.0 | Total: 0 [number format: _-[$Rp-421]* #,##0_-;\\-[$Rp-421]* #,##0_-;_-[$Rp-421]* \"-\"??_-;_-@; formula cache: cached_value] | Tambahan : Alternatif Link 2: https://s.shopee.co.id/7ptxJbATBC"
+        },
+        "validatorRefusal": "Source chunks 0-2: cost_observations[0] was excluded because cost_observations[0].measure does not match its cited source.",
+        "warnings": [
+          "Source chunks 0-2: cost_observations[0] was excluded because cost_observations[0].measure does not match its cited source.",
+          "Source chunks 0-2: cost_observations[1] was excluded because cost_observations[1].measure does not match its cited source.",
+          "Source chunks 0-2: cost_observations[2] was excluded because cost_observations[2].measure does not match its cited source.",
+          "Source chunks 0-2: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned."
+        ]
+      },
+      "id": "T3.3-wrong-actual-refused",
+      "test": "T3-baseline",
+      "domain": "honesty",
+      "doc": "DOKUMEN ASLI/Pengajuan Pembelian Hardware 2 Oktober 2026_bahasan meeting 16oct.xlsx"
+    },
+    {
+      "status": "blocked",
+      "fixable": "env",
+      "layer": "app-db",
+      "expected": "full baseline acceptance persists to cost_baselines and appears in comparison RAG",
+      "actual": "not exercised: cost_baselines persistence and comparison RAG are application/database decisions; offline package runs without a database",
+      "details": {
+        "boundary": "worker extraction proves the approved_baseline role; persistence and RAG comparison are out of offline scope"
+      },
+      "id": "T3.4-baseline-acceptance-boundary",
+      "test": "T3-baseline",
+      "domain": "baseline",
+      "doc": "DOKUMEN ASLI/Perhitungan dari Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "fabricated value excluded with 'source_value is not present in the cited source'; literal value published",
+      "actual": "published: [\"4000\"]; warning: Source chunks 0-0: cost_observations[1] was excluded because cost_observations[1].measure does not match its cited source; cost_observations[1].source_value is not present in the cited source.",
+      "details": {},
+      "id": "T4.1-fabrication-refused",
+      "test": "T4-honesty",
+      "domain": "honesty",
+      "doc": "t4-honesty.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "cached formula cost published but NOT comparable (normalized_amount=null, currency=null)",
+      "actual": "published: [{\"measure\":\"approved_baseline\",\"source_value\":\"SUM(Extra!B2:B9) (stored cached result: 9000; freshness not established); formula cache: cached_value [formula cache: cached_value]\",\"normalized_amount\":null,\"currency\":null,\"scope_level\":\"project\",\"scope_label\":null,\"wbs_code\":null,\"wbs_parent_code\":null,\"wbs_name\":null,\"scope_description\":null,\"period_label\":null,\"as_of_date\":null,\"status_label\":nu",
+      "details": {},
+      "id": "T4.2-formula-not-comparable",
+      "test": "T4-honesty",
+      "domain": "honesty",
+      "doc": "t4-formula.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "formula_cache_review_required marker fires so the document lands in needs_review (worker/README: cached cost values are not freshness proof)",
+      "actual": "quality_warnings for the row-cited cached formula: Source chunks 0-0: cost_observations[0].source_value is a stored formula result whose freshness is not established; its source-reported candidate was preserved for review (formula_cache_review_required).",
+      "details": {
+        "note": "Potential product gap: the review marker path (cachedCostValue) did not fire for a row-cited cached formula value even though the cache status is parser-known. Needs a product decision; not auto-healed."
+      },
+      "id": "T4.2b-formula-review-marker",
+      "test": "T4-honesty",
+      "domain": "honesty",
+      "doc": "t4-formula.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "drift rows flagged; their values stay citable as unattributed facts; a scope claim on a label-less drift row is refused",
+      "actual": "warning=true; facts=[\"2357276.0\",\"2357276.0\",\"2357276.0\",\"2357276.0\"]; scope claim refused=true; scope observations published=0; warning text: Source chunks 0-0: cost_observations[0] was excluded because cost_observations[0].measure does not match its cited source; cost_observations[0].scope_label must be supported by a structural scope sour",
+      "details": {},
+      "id": "T4.3-drift-unattributed",
+      "test": "T4-honesty",
+      "domain": "honesty",
+      "doc": "t4-drift.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "one project yields deterministic progress, cited MoM risk/action, and HPS cost observations; every observation cites its own document",
+      "actual": "projectIds=t5-single-project; progress=10; risks=2; actions=3; costs=17; domains=progress,risk+action,cost; own-document citations=true",
+      "details": {
+        "deterministicProgressSample": {
+          "raw_value": "100%",
+          "percent": 100,
+          "scope_level": "wbs",
+          "scope_label": "1.1",
+          "measure_kind": "unspecified",
+          "source_rag_claim": null,
+          "scope_provenance": [
+            {
+              "kind": "cited_row_column",
+              "source_id": "c5s3",
+              "sheet_name": "Workplan & Gantt",
+              "cell_reference": "A5",
+              "excerpt": "WBS: 1.1"
+            }
+          ],
+          "period_label": null,
+          "period_basis": null,
+          "as_of_date": null,
+          "evidence_chunk_index": 5,
+          "source_location": {
+            "kind": "xlsx",
+            "sheetName": "Workplan & Gantt",
+            "tableNumber": 1,
+            "rowStart": 5,
+            "rowEnd": 5,
+            "cellRangeStart": "J5",
+            "cellRangeEnd": "J5"
+          },
+          "value_source_location": {
+            "kind": "xlsx",
+            "sheetName": "Workplan & Gantt",
+            "tableNumber": 1,
+            "rowStart": 5,
+            "rowEnd": 5,
+            "cellRangeStart": "J5",
+            "cellRangeEnd": "J5"
+          },
+          "excerpt": "% Complete: 100% [number format: 0%]"
+        },
+        "riskSample": {
+          "risk_id": null,
+          "name": "perlu dipastikan",
+          "description": null,
+          "status": null,
+          "rating_label": null,
+          "rating_value": null,
+          "scale_label": null,
+          "owner": null,
+          "mitigation": null,
+          "mitigation_due_date": null,
+          "raw_mitigation_due_date": null,
+          "wbs": null,
+          "period_label": null,
+          "as_of_date": null,
+          "raw_value": "perlu dipastikan",
+          "evidence_chunk_index": 1,
+          "source_location": {
+            "kind": "docx",
+            "tableNumber": 2,
+            "rowStart": 2,
+            "rowEnd": 2
+          },
+          "excerpt": "am Excel dan spesifikasi pada lampiran kontrak. Seluruh komponen yang diusulkan perlu dipastikan identik atau memiliki dasar klarifikasi dan persetujuan yang jelas sebelum implementasi dilanjutkan.Beberapa hal yang m"
+        },
+        "actionSample": {
+          "title": "akan",
+          "owner_name": null,
+          "priority": "medium",
+          "status": "open",
+          "source_id": "c1s1",
+          "evidence_chunk_index": 1,
+          "excerpt": "Verifikasi Kesesuaian Spesifikasi Teknis dan Dokumen KontrakPerlunya pemeriksaan ulang terhadap kesesuaian antara dokumen usulan teknis dalam Excel dan spesifikasi pada lampiran kontrak. Seluruh komponen yang diusulkan perlu dipastikan identik atau memiliki dasar klarifikasi dan persetujuan yang jelas sebelum implementasi dilanjutkan.Beberapa hal yang menjadi perhatian adalah: Sistem pengkondisian udara (HVAC) dan pencahayaanTerdapat indikasi kesamaan spesifikasi perangkat lunak antara sistem pengkondisian udara dan pencahayaan.Perlu dipastikan apakah kedua sistem tersebut dapat dikategorikan sebagai dua fitur yang berbeda sesuai dengan ruang lingkup pekerjaan dan dokumen kontrak.Spesifikasi lampu LED dimmablePada dokumen Excel ditemukan spesifikasi tegangan 120 V.Spesifikasi tersebut perlu dikonfirmasi dan disesuaikan dengan kebutuhan instalasi di Indonesia yang menggunakan tegangan nominal 220 V.Kapasitas sistem akses kontrol elevatorDitemukan ketidakkonsistenan spesifikasi kapasitas antara 32 lantai dan 64 lantai.Perlu dilakukan konfirmasi terhadap spesifikasi yang benar serta kesesuaiannya dengan area implementasi Smart Building.Ruang lingkup implementasiPerlu dipastikan apakah seluruh spesifikasi berlaku untuk keseluruhan gedung atau hanya area implementasi yang telah ditentukan, termasuk Gedung 1 Lantai 9.Verifikasi dilakukan untuk menghindari perbedaan antara dokumen usulan, kontrak, dan realisasi pekerjaan.Pemeriksaan ini diperlukan untuk meminimalkan risiko perbedaan saat proses serah terima pekerjaan dan pemeriksaan administrasi maupun audit.B. Pembahasan Sensor Air Bersih dan Air LimbahBerdasarkan hasil koordinasi dengan pihak terkait di lingkungan gedung, terdapat beberapa hal yang perlu diklarifikasi mengenai rencana pemasangan sensor air bersih dan air limbah oleh Urbansolv.Metode instalasi sensorRencana awal menggunakan metode pemasangan melalui pengeboran atau modifikasi pipa untuk mengambil sampel air.Metode tersebut memiliki risiko kebocoran, membutuhkan pekerjaan tambahan, dan berpotensi memerlukan jaminan garansi instalasi selama satu tahun.Sebagai alternatif, diusulkan penggunaan sensor celup (immersible sensor) yang ditempatkan langsung pada tangki penampungan, sepanjang sesuai dengan spesifikasi teknis dan lampiran kontrak.Konfirmasi spesifikasi dan merekPerlu diperiksa apakah dokumen kontrak menetapkan merek, gambar, atau metode instalasi sensor tertentu.Apabila tidak ditentukan secara spesifik, alternatif sensor celup dapat diajukan untuk memperoleh persetujuan pihak terkait.Kebutuhan air limbahInstalasi sensor air limbah juga perlu dikaji karena lokasi penampungan berada di ground tank.Apabila metode pengukuran membutuhkan pengambilan sampel melalui pompa, perlu dianalisis kebutuhan daya listrik, pola operasi, dan pemeliharaan.Alternatif metode pemasangan perlu dibandingkan sebelum keputusan teknis ditetapkan.Proses persetujuanKazee dan Urbansolv perlu menyusun usulan teknis mengenai metode pemasangan sensor, termasuk alternatif sensor celup atau metode lain yang memungkinkan.Usulan tersebut perlu dikoordinasikan",
+          "source_location": {
+            "kind": "docx",
+            "tableNumber": 2,
+            "rowStart": 2,
+            "rowEnd": 2
+          }
+        },
+        "costSample": {
+          "measure": "approved_baseline",
+          "source_value": "11950000",
+          "normalized_amount": null,
+          "currency": null,
+          "scope_level": "project",
+          "scope_label": null,
+          "wbs_code": null,
+          "wbs_parent_code": null,
+          "wbs_name": null,
+          "scope_description": null,
+          "period_label": null,
+          "as_of_date": null,
+          "status_label": null,
+          "evidence_chunk_index": 9,
+          "source_location": {
+            "kind": "xlsx",
+            "sheetName": "Revised ADB Procurement Recap (",
+            "tableNumber": 0,
+            "rowStart": 9,
+            "rowEnd": 9,
+            "cellRangeStart": "A9",
+            "cellRangeEnd": "I9"
+          },
+          "excerpt": "ompatible Drive Type:\n3.5\" SATA HDD\n2.5\" SATA SSD\nStorage Capacity: 8 TB | Kuantitas: 1.0 | Satuan: Unit | Negara Asal Barang (ADB Member Only): Indonesia [number format: [$Rp]#,##0] | Harga Satuan: 1.195E7 | HPS (Harga Perkiraan Sendiri): 11950000 [formula cache: cached_value] | Lampiran Pendukung (Upload/Link): https://tk.tokopedia.com/ZSHPrU2C2/ [raw value: Indonesia; number format: [$Rp]#,##0] [raw value: 11950000; number format: none; formula cache: cached_value]"
+        },
+        "momRiskCue": {
+          "term": "perlu dipastikan",
+          "line": "Verifikasi Kesesuaian Spesifikasi Teknis dan Dokumen KontrakPerlunya pemeriksaan ulang terhadap kesesuaian antara dokumen usulan teknis dalam Excel dan spesifikasi pada lampiran kontrak. Seluruh komponen yang diusulkan perlu dipastikan identik atau memiliki dasar klarifikasi dan persetujuan yang jelas sebelum implementasi dilanjutkan.Beberapa hal yang menjadi perhatian adalah: Sistem pengkondisian udara (HVAC) dan pencahayaanTerdapat indikasi kesamaan spesifikasi perangkat lunak antara sistem pengkondisian udara dan pencahayaan.Perlu dipastikan apakah kedua sistem tersebut dapat dikategorikan sebagai dua fitur yang berbeda sesuai dengan ruang lingkup pekerjaan dan dokumen kontrak.Spesifikasi lampu LED dimmablePada dokumen Excel ditemukan spesifikasi tegangan 120 V.Spesifikasi tersebut perlu dikonfirmasi dan disesuaikan dengan kebutuhan instalasi di Indonesia yang menggunakan tegangan nominal 220 V.Kapasitas sistem akses kontrol elevatorDitemukan ketidakkonsistenan spesifikasi kapasitas antara 32 lantai dan 64 lantai.Perlu dilakukan konfirmasi terhadap spesifikasi yang benar serta kesesuaiannya dengan area implementasi Smart Building.Ruang lingkup implementasiPerlu dipastikan apakah seluruh spesifikasi berlaku untuk keseluruhan gedung atau hanya area implementasi yang telah ditentukan, termasuk Gedung 1 Lantai 9.Verifikasi dilakukan untuk menghindari perbedaan antara dokumen usulan, kontrak, dan realisasi pekerjaan.Pemeriksaan ini diperlukan untuk meminimalkan risiko perbedaan saat proses serah terima pekerjaan dan pemeriksaan administrasi maupun audit.B. Pembahasan Sensor Air Bersih dan Air LimbahBerdasarkan hasil koordinasi dengan pihak terkait di lingkungan gedung, terdapat beberapa hal yang perlu diklarifikasi mengenai rencana pemasangan sensor air bersih dan air limbah oleh Urbansolv.Metode instalasi sensorRencana awal menggunakan metode pemasangan melalui pengeboran atau modifikasi pipa untuk mengambil sampel air.Metode tersebut memiliki risiko kebocoran, membutuhkan pekerjaan tambahan, dan berpotensi memerlukan jaminan garansi instalasi selama satu tahun.Sebagai alternatif, diusulkan penggunaan sensor celup (immersible sensor) yang ditempatkan langsung pada tangki penampungan, sepanjang sesuai dengan spesifikasi teknis dan lampiran kontrak.Konfirmasi spesifikasi dan merekPerlu diperiksa apakah dokumen kontrak menetapkan merek, gambar, atau metode instalasi sensor tertentu.Apabila tidak ditentukan secara spesifik, alternatif sensor celup dapat diajukan untuk memperoleh persetujuan pihak terkait.Kebutuhan air limbahInstalasi sensor air limbah juga perlu dikaji karena lokasi penampungan berada di ground tank.Apabila metode pengukuran membutuhkan pengambilan sampel melalui pompa, perlu dianalisis kebutuhan daya listrik, pola operasi, dan pemeliharaan.Alternatif metode pemasangan perlu dibandingkan sebelum keputusan teknis ditetapkan.Proses persetujuanKazee dan Urbansolv perlu menyusun usulan teknis mengenai metode pemasangan sensor, termasuk alternatif sensor celup atau metode lain yang memungkinkan.Usulan tersebut perlu dikoordinasikan",
+          "chunkIndex": 1
+        },
+        "momActionCue": {
+          "term": "akan",
+          "line": "Progress KazeeKazee menyampaikan bahwa pekerjaan berjalan pada dua aspek utama, yaitu pengadaan/logistik dan kesiapan produk.Pengadaan dan logistikKazee sedang melakukan peninjauan terhadap daftar kebutuhan barang yang telah diajukan.Beberapa barang masih memerlukan konfirmasi lebih lanjut kepada SCCIC ITB, terutama yang berkaitan dengan ruang lingkup pekerjaan tambahan, seperti pengeboran pipa dan modifikasi kelistrikan.Perlu diperjelas pembebanan anggaran pekerjaan tambahan, apakah menjadi tanggungan bersama atau termasuk dalam anggaran pengadaan produk.Kesiapan produk dan utilitasPerlu ditindaklanjuti kejelasan pembagian tanggung jawab dan kesiapan komponen utilitas yang akan diserahterimakan kepada SCCIC ITB.Kesepakatan mengenai penanggung jawab, pengembangan, dan implementasi komponen terkait perlu segera dipastikan agar tidak menghambat jadwal proyek.Target pengadaanDaftar kebutuhan barang yang telah siap perlu disampaikan paling lambat Rabu, 14 Oktober 2026.Barang yang telah final dapat diajukan terlebih dahulu tanpa harus menunggu seluruh daftar mencapai 100%.Target pengajuan tersebut diperlukan untuk mendukung proses pencairan yang diupayakan pada 16 Oktober 2026 dan dilanjutkan dengan penerbitan purchase order (PO) kepada vendor.B. Progress IndismartIndismart menyampaikan beberapa perkembangan dan rencana tindak lanjut sebagai berikut.Penentuan titik pemasanganPemetaan awal titik pemasangan setiap elemen telah dilakukan.Diperlukan dokumen yang menjelaskan lokasi dan detail pemasangan masing-masing elemen.Dokumen tersebut akan disampaikan kepada pihak terkait untuk memperoleh pemeriksaan dan persetujuan sebelum instalasi.Dokumen teknisIndismart sedang menyiapkan dokumen teknis internal yang mencakup perangkat keras dan perangkat lunak.Dokumen akan menjelaskan detail input, output, serta proses pada masing-masing komponen.Survei instalasi kelistrikanDirencanakan survei bersama Elisa pada minggu berikutnya untuk memeriksa kondisi kelistrikan gedung.Kegiatan survei tersebut telah memperoleh persetujuan dari pihak terkait.C. Progress UrbansolvUrbansolv menyampaikan perkembangan terkait pengadaan dan metode pemasangan sensor.PencahayaanBerdasarkan peninjauan awal terhadap dokumen yang digunakan, komponen pencahayaan yang ditemukan mencakup light intensity sensor untuk mengukur tingkat pencahayaan dalam satuan lux.Keberadaan dan spesifikasi perangkat dimmer perlu dikonfirmasi kembali dengan merujuk pada dokumen teknis dan lampiran kontrak yang berlaku.Klarifikasi spesifikasiSpesifikasi perangkat lunak HVAC dan pencahayaan perlu diklarifikasi lebih lanjut karena ditemukan indikasi kesamaan.Spesifikasi sistem akses kontrol elevator perlu dipastikan kembali agar konsisten dengan dokumen kontrak dan kebutuhan implementasi.Sensor air bersih dan air limbahUrbansolv menjelaskan bahwa metode awal yang direncanakan adalah menggunakan pipa sampling melalui modifikasi pipa eksisting.Metode tersebut berpotensi menimbulkan risiko kebocoran serta membutuhkan pekerjaan instalasi tambahan.Alternatif penggunaan sensor celup dinilai memungkinkan untuk dikaji,",
+          "chunkIndex": 2
+        },
+        "observationCount": 32,
+        "unresolvedCitations": []
+      },
+      "id": "T5.1-merged-domain-flow",
+      "test": "T5-flow",
+      "domain": "multi-domain",
+      "doc": "demo-evidence-fixtures/smart-building-itb/sessions/2026-10-09_w4/01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx; demo-evidence-fixtures/smart-building-itb/sessions/2026-10-09_w4/MoM_2026-10-09_Diskusi_Teknis.docx; DOKUMEN ASLI/Perhitungan dari Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "extract",
+      "expected": "the shared project store reuses zero groups on this first pass; each document sends analysis and domain prompts for every requested group",
+      "actual": "01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx: 27 groups, 27 unique analysis prompts, 27 unique domain prompts; MoM_2026-10-09_Diskusi_Teknis.docx: 2 groups, 2 unique analysis prompts, 2 unique domain prompts; Perhitungan dari Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx: 28 groups, 28 unique analysis prompts, 28 unique domain prompts",
+      "details": {
+        "groupLoads": [
+          {
+            "projectId": "t5-single-project",
+            "documentId": "doc-t5-weekly",
+            "groupKeys": [
+              "9721d6d35299e0ac1f41d31046fc5345d9d6cf87ad5cce2991ab18e1195c60fd",
+              "73999974f8577d7c60c92ae28a3ae1fac8043ec4906a91f72effb3bf55b71773",
+              "b91bfe310dfc41323eb6f36645b8ca87c78b6cc0b6a7ba3544acca5dbf6bc4aa",
+              "45a9168ec6bf059dafb4de74d90f81b31042cbdf50b0ffba6ffcc9903608d838",
+              "4714d05df6b10b3dcdf02525467bc79d1023cb194ca476f7ffd00a61b0a8caab",
+              "b2cd952fdda0e5a609ad5e1ef4572f09d16a761e96cdd7d7fd6d4a2943217142",
+              "7a0a0c024e1bc4dd0dcfb1515e96cc9a42ae3b63a98e0b00ee18c02f821dbd55",
+              "6ce0459d70ad2fb44aa9c4fbb8c7918c6f7e94bb8971464f96eb17ef08a66414",
+              "0a161294794a8918cf3cc5e972dc6bb7b23b7f0577d93089cb8b0b0f522f8ce3",
+              "60f122c07ecbc7352fffd7339867ce9f67c40f34f1c6513e0bed33b2f9c7ac48",
+              "4d3bb8eaa1be85606410772ffa71dc19728cd83a11d09ed0004fcd757aef746b",
+              "9fbc77f3b0eee658d8af4d2a825c11f6b9063ee8e93ca1eb0ee0552bf285ba62",
+              "226a1e9fd3d350eda8b9e4a4c6b1e0d5b08ae4d9a5d1de793f74b784795dd3a2",
+              "486805b3d41700a823ec49cd3f48b019dfb0e3a69d3a8504f3c8a63b349c5c1c",
+              "2f947d285e2e404fe1d6c674eec43fa3cf3651a2de55ebe8178233ef7c349b38",
+              "36aa5b47c7e43742cc8f419ce31e2183fe9ac1c90da3d9d78d591fdfdcd2ff8e",
+              "cf22721c2e747c5eecacfda9ebb0e242441207fc6610319460d3f19f9ecf3095",
+              "c2f70f50a6ae9f9bfcbdeed9235d364eaca4dfdd70f8e6d0d453d89066ee694b",
+              "63c5ebf7224db03f868593f66cfee001854c3cbbcc8b2db832a2c1b8abe48a3c",
+              "8c383b1a42ac62d89582dd1279c77bac8bb1dfd0026b3a6b056086f8c11fb509",
+              "5a5618b4ec34b6d0378ee5cf16035efe5969e6cb7b7bf95f07e0da7db4a18003",
+              "74aaff28a300331f037812b2d2aefc0b6b32956d49cd050ac7be3ccb636f95f6",
+              "beb9bd39ebe90ce7ef3cb55c4828ef3088c4c50da1a910c1e8908d6449d01ce7",
+              "402b070844a03054ff8af0f5f91fcf42696913228576762d5136eccbff6d2619",
+              "47a1ace648c9d390b83f54984a755d0ccaa82b2b612d4dedbda6de92e3dc2cad",
+              "ba26e4c89b0ff6660d6082f54567d859fcdc88fa8c00b2f77a377e8a8d69d268",
+              "2cba8b3fc0c7ae247884ccb4fa06d9e6b4b320abc0d2c69267586356c6c71e75"
+            ]
+          },
+          {
+            "projectId": "t5-single-project",
+            "documentId": "doc-t5-mom",
+            "groupKeys": [
+              "59c4d14a3d3ca49221ca5c484c38bf920c22537cf8c3d439f9eec8e598928086",
+              "3a5fd5d9c206d44673884c6acc4b178b63f54c33df0e253c95d1f9c88ea94ad7"
+            ]
+          },
+          {
+            "projectId": "t5-single-project",
+            "documentId": "doc-t5-cost",
+            "groupKeys": [
+              "61a6f0e6ef6bfbade29eefd5401afbebeb985af532ae4925fb5b7c5d518a1493",
+              "b8c1fdde1489da02417ce08ebb8dd6d33a5be834c82c13361550d3a138df2297",
+              "474d3044b277eaec3e41c643528bd991ea81d0fd4517245b326320e9a93aa7ff",
+              "6050ded9f35b82a1cf724521bf0c7042c8ec35b5a88a11f6878e16be4898a620",
+              "60605f5b75648764a4abe92356d7b1c89a4d8be1ee0c54c5024e0f13c12b091b",
+              "ebd1792c5b21146b5667ee6e18fcb3b7a58de6a9757a39f41f8947634afc78dc",
+              "43ffd8bb29e55f925ea465e63ac3cd64a4d03b40b95040bdab6f11861f435b4d",
+              "a2c673525f8bf15db7911402aeb4b5e2687e3d4dde4665c8f2a4839e10420bb5",
+              "c4d046be676a45e32bcec81254f28572af7d8ef0244580d64a550fb7b097fa5e",
+              "13f5d0cf97cb415dfbd34367bcd7bc0a9ba82ac8ed7569f8ddf412326698d67f",
+              "57d4f21ca72cd41c6fa6e78c19f25fbd158ff730295f37fc07e9409ae17bcf73",
+              "284ceb0e63361a8503359e57e70c708045c6a1fc48cf24032f7a78e0feb67364",
+              "e9e9915358d201f49d7d20112dff3cf39c661af57bd52784f50ed3207128f506",
+              "8cf35f3b9bc0b515b00ef0e9e504f9c286811981da542b7a95d0e0e0a407b05d",
+              "94a1e2058bbddf833c9050c7f4b8a25093bc877ea883a75fdea410ecf1807f82",
+              "b8f91db1c3545dc3d6c004b62a445e8d6a73ca559e606de6dc62690436a038c2",
+              "9ba3882f51f1ea279a7fef33eb71f858dad1daf0e219e46e9c866de9b26c7479",
+              "9ca27546f33aadfe34f8b6173e57e893383c8d72413afb4fc1b736a01dd06c42",
+              "e50bcaafa1d1f76b6296fb4d9753d0c5d05b899edc44b84b3f1d63e30022c53f",
+              "68bd96d1f3ea7bcb5420d2cb06bf039081361ee576c4637ebd75282a209aff73",
+              "0ae85202521c402d96b40c373de49208ddaf58b14d6127094bab2b7ba3f10468",
+              "40d6574481b4ddf61fa84f85fb871635d4d38e7cb2b00a81eab27dfb50beb6ac",
+              "57678fbc51aab70c707feb2dd5844f7e9cbd517df7f659a2520f3f5a2fb6644c",
+              "1afd47a8de6f070ae853c928a9f7291a5053362e1ad270ed2873fb6a1f27dab7",
+              "587f4be4930937b935c524d5f7ecf354dd0610d75f497195ae10aa034cabdc1f",
+              "d8fff36c6f997d29ff08b81af923173da775d2faea6fa3cefea16774fadfa2db",
+              "b7c448f240aed90d8b3a8d0271e7db0358c9ba7c09c6c1902c13ea62b9bc6cfc",
+              "5fd61f8b836c453ef1b7ed634ac38bc74f532b2d25c2d420d1b3e2b5f5690c90"
+            ]
+          }
+        ],
+        "storeRowsAfterPass": 57,
+        "allGroupsFresh": true
+      },
+      "id": "T5.2-first-pass-fresh-groups",
+      "test": "T5-flow",
+      "domain": "cache",
+      "doc": "demo-evidence-fixtures/smart-building-itb/sessions/2026-10-09_w4/01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx; demo-evidence-fixtures/smart-building-itb/sessions/2026-10-09_w4/MoM_2026-10-09_Diskusi_Teknis.docx; DOKUMEN ASLI/Perhitungan dari Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx"
+    },
+    {
+      "status": "pass",
+      "fixable": "product",
+      "layer": "validate",
+      "expected": "a risk observation whose wording comes from the W4 document, injected into the MoM extraction under the colliding chunk-local id (c4s0), is excluded with a validator refusal — isolation is proven by the refusal, not by id-string presence",
+      "actual": "injected=true; foreign source_id=c4s0; valid witness published=true; refusal=Source chunks 0-2: assurance_observations.risk_snapshots[2] was excluded because assurance_observations.risk_snapshots[2].source_id must reference a supplied source.",
+      "details": {
+        "source_id": "c4s0",
+        "wording": "am Excel dan spesifikasi pada lampiran kontrak. Seluruh komponen yang diusulkan perlu dipastikan identik atau memiliki dasar klarifikasi dan persetujuan yang jelas sebelum implementasi dilanjutkan.Beberapa hal yang m",
+        "validatorRefusal": "Source chunks 0-2: assurance_observations.risk_snapshots[2] was excluded because assurance_observations.risk_snapshots[2].source_id must reference a supplied source."
+      },
+      "id": "T5.3-cross-document-citation-refused",
+      "test": "T5-flow",
+      "domain": "honesty",
+      "doc": "demo-evidence-fixtures/smart-building-itb/sessions/2026-10-09_w4/01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx → demo-evidence-fixtures/smart-building-itb/sessions/2026-10-09_w4/MoM_2026-10-09_Diskusi_Teknis.docx"
+    }
+  ]
+}

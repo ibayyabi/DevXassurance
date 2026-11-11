@@ -4,6 +4,7 @@ result in the tracker-generated workbooks and compare with the stored cache.
 Catches generator inconsistencies from the artifact side (the generator source
 is not in this repo). Zero network, zero tokens."""
 import zipfile, re, sys, json
+from datetime import datetime
 
 class Cell:
     __slots__ = ("raw", "display", "numfmt", "formula", "cached")
@@ -56,17 +57,34 @@ def read_workbook(path):
                         except (ValueError, IndexError): cell.display = None
                     else: cell.display = cell.raw
                 sheetdata[ref] = cell
-        data[name] = sheetdata
+        data[name.replace('&amp;', '&')] = sheetdata
     return data
+
+EXCEL_EPOCH = datetime(1899, 12, 30)
+def text_to_serial(text):
+    if text is None: return None
+    t = text.strip()
+    m = re.fullmatch(r'(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?', t)
+    if m:
+        from datetime import datetime
+        dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4) or 0), int(m.group(5) or 0), int(m.group(6) or 0))
+        return (dt - EXCEL_EPOCH).total_seconds() / 86400
+    try: return float(t)
+    except ValueError: return None
 
 def cell_value(cell):
     if cell is None: return None
     if cell.formula is not None and cell.cached is not None:
         try: return float(cell.cached)
-        except ValueError: return None
-    if cell.raw is None: return None
-    try: return float(cell.raw)
-    except ValueError: return None
+        except ValueError: return cell.cached
+    # Generator stores dates as text (shared strings): resolve text-dates to
+    # Excel serials so date arithmetic verifies.
+    for candidate in (cell.display, cell.raw):
+        if candidate:
+            serial = text_to_serial(candidate)
+            if serial is not None: return serial
+            return candidate
+    return None
 
 def display_value(cell):
     if cell is None: return None
@@ -121,7 +139,7 @@ class Eval:
         while self.pos < len(self.tokens) and self.tokens[self.pos] in ('+', '-'):
             op = self.tokens[self.pos]; self.pos += 1
             right = self.mult()
-            if left is None or right is None: return None
+            if not isinstance(left, (int, float)) or not isinstance(right, (int, float)) or isinstance(left, bool) or isinstance(right, bool): return None
             left = left + right if op == '+' else left - right
         return left
     def mult(self):
@@ -129,7 +147,7 @@ class Eval:
         while self.pos < len(self.tokens) and self.tokens[self.pos] in ('*', '/'):
             op = self.tokens[self.pos]; self.pos += 1
             right = self.unary()
-            if left is None or right is None: return None
+            if not isinstance(left, (int, float)) or not isinstance(right, (int, float)) or isinstance(left, bool) or isinstance(right, bool): return None
             if op == '*': left = left * right
             else: left = None if right == 0 else left / right
         return left
@@ -161,11 +179,17 @@ class Eval:
         if upper in ('TRUE', 'FALSE'): self.pos += 1; return upper == 'TRUE'
         return None
 
-def normalized(v, numfmt):
+def norm_val(v):
     if v is None: return None
-    if isinstance(v, str): return v.strip().upper() or None
-    if numfmt in (9, 10): return round(v * 100, 6)
-    return round(v, 9)
+    if isinstance(v, bool): return v
+    if isinstance(v, (int, float)): return round(v, 9)
+    s = str(v).strip()
+    if s == '': return None
+    try: return round(float(s.replace(',', '.')), 9)
+    except ValueError: return s.upper()
+
+def normalized(v, numfmt):
+    return norm_val(v)
 
 def verify_workbook(path):
     data = read_workbook(path)
@@ -177,12 +201,10 @@ def verify_workbook(path):
             stats['total'] += 1
             try: computed = ev.eval(cell.formula)
             except Exception: computed = None
-            cached_norm = normalized(display_value(cell), cell.numfmt)
-            computed_norm = normalized(computed, cell.numfmt)
-            if computed_norm is None:
+            cached_norm = norm_val(cell.cached)
+            computed_norm = norm_val(computed)
+            if computed_norm is None or cached_norm is None:
                 stats['not_computable'] += 1
-            elif isinstance(cached_norm, (int, float)) and isinstance(computed_norm, (int, float)) and abs(cached_norm - computed_norm) < 1e-6:
-                stats['match'] += 1
             elif cached_norm == computed_norm:
                 stats['match'] += 1
             else:

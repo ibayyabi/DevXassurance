@@ -1,0 +1,33 @@
+{
+  "model": "qwen3.8-flash",
+  "mode": "grup-w5",
+  "run": "1",
+  "total_s": 212.8,
+  "realCalls": 2,
+  "stats": {
+    "CLASSIFY": {
+      "n": 1,
+      "median_s": 32.7,
+      "p90_s": 32.7
+    },
+    "ANALYSIS": {
+      "n": 1,
+      "median_s": 180,
+      "p90_s": 180
+    }
+  },
+  "domainCompliance_pct": null,
+  "tokens": {
+    "prompt": 4201,
+    "completion": 1577
+  },
+  "errors": {
+    "http400": 0,
+    "http429": 0,
+    "http5xx": 0,
+    "unavailable": 0
+  },
+  "w5": null,
+  "outcome": "llm_provider_transient_failure: Source chunks 22-22: The configured AI provider request failed or timed out.",
+  "groupsCheckpointed": 13
+}

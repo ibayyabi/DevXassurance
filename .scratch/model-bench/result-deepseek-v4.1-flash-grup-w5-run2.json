@@ -1,0 +1,59 @@
+{
+  "model": "deepseek-v4.1-flash",
+  "mode": "grup-w5",
+  "run": "2",
+  "total_s": 273.6,
+  "realCalls": 6,
+  "stats": {
+    "CLASSIFY": {
+      "n": 1,
+      "median_s": 3.6,
+      "p90_s": 3.6
+    },
+    "ANALYSIS": {
+      "n": 2,
+      "median_s": 93.5,
+      "p90_s": 93.5
+    },
+    "DOMAIN": {
+      "n": 2,
+      "median_s": 69.2,
+      "p90_s": 69.2
+    },
+    "SUMMARY": {
+      "n": 1,
+      "median_s": 5,
+      "p90_s": 5
+    }
+  },
+  "domainCompliance_pct": 100,
+  "tokens": {
+    "prompt": 31685,
+    "completion": 41494
+  },
+  "errors": {
+    "http400": 0,
+    "http429": 0,
+    "http5xx": 0,
+    "unavailable": 0
+  },
+  "w5": {
+    "planned": [
+      17.25
+    ],
+    "actual": [
+      8
+    ],
+    "unspecified": [],
+    "n_progress_total": 7,
+    "quality_warnings": [
+      "Source chunks 0-0: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 5-7: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 8-10: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 11-13: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 14-16: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned."
+    ]
+  },
+  "outcome": "ok",
+  "groupsCheckpointed": 13
+}

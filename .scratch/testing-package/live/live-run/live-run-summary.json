@@ -1,0 +1,19 @@
+{
+  "kind": "xassurance-live-run",
+  "document": "DOKUMEN ASLI/Perhitungan dari Spesifikasi Teknis Smart Building Pemetaan Kegiatan dan Prioritas Pembelian Barang.xlsx",
+  "provider": "openai-compatible",
+  "model": "gemma-4-26b-a4b-it",
+  "startedAt": "2026-11-08T07:32:53.078Z",
+  "finishedAt": "2026-11-08T07:44:29.586Z",
+  "requests": 61,
+  "inputTokens": 430622,
+  "outputTokens": 95807,
+  "stopReason": "request_cap",
+  "extractionOk": false,
+  "extractionError": "Source chunks 28-30: The configured AI provider request failed or timed out. Source chunks 26-27: Provider work was deferred after an earlier transient failure.",
+  "costPublished": [],
+  "groupFailures": [],
+  "qualityWarnings": [],
+  "progressCount": 0,
+  "milestoneCount": 0
+}

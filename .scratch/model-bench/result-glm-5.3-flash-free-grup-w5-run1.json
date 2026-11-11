@@ -1,0 +1,54 @@
+{
+  "model": "glm-5.3-flash-free",
+  "mode": "grup-w5",
+  "run": "1",
+  "total_s": 1.8,
+  "realCalls": 5,
+  "stats": {
+    "CLASSIFY": {
+      "n": 1,
+      "median_s": 0.4,
+      "p90_s": 0.4
+    },
+    "ANALYSIS": {
+      "n": 2,
+      "median_s": 0.4,
+      "p90_s": 0.4
+    },
+    "SUMMARY": {
+      "n": 2,
+      "median_s": 0.3,
+      "p90_s": 0.3
+    }
+  },
+  "domainCompliance_pct": null,
+  "tokens": {
+    "prompt": 0,
+    "completion": 0
+  },
+  "errors": {
+    "http400": 5,
+    "http429": 0,
+    "http5xx": 0,
+    "unavailable": 5
+  },
+  "w5": {
+    "planned": [
+      17.25
+    ],
+    "actual": [
+      8
+    ],
+    "unspecified": [],
+    "n_progress_total": 7,
+    "quality_warnings": [
+      "Source chunks 0-0: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 5-7: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 8-10: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 11-13: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 14-16: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned."
+    ]
+  },
+  "outcome": "ok",
+  "groupsCheckpointed": 13
+}

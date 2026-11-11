@@ -1,0 +1,176 @@
+{
+  "recordedAt": "2026-11-10T13:12:36.435Z",
+  "probe": "SB03 W5 chunk 22 analysis",
+  "file": "DOKUMEN ASLI/Pemantau Project/3. KONTROL AKSES/03_Kontrol_Akses_Subcontractor_Weekly.xlsx",
+  "chunkIndex": 22,
+  "dbGroupIndex": 12,
+  "promptGroupNumber": 13,
+  "liveCallCount": 1,
+  "provider": "openai-compatible",
+  "model": "glm-5.3-flash",
+  "checkedEnvironmentVariableNames": [
+    "GEMINI_API_KEY",
+    "GEMINI_MODEL",
+    "GROQ_API_KEY",
+    "GROQ_MODEL",
+    "OLLAMA_API_KEY",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_CLOUD_BASE_URL",
+    "OLLAMA_CLOUD_MODEL",
+    "OLLAMA_MODEL",
+    "XASS_CLOUD_LLM_API_KEY",
+    "XASS_CLOUD_LLM_BASE_URL",
+    "XASS_CLOUD_LLM_MODEL",
+    "XASS_LLM_PROVIDER",
+    "XASS_LLM_TIMEOUT_MS"
+  ],
+  "sourceRow": {
+    "sourceId": "c22s26",
+    "cells": [
+      {
+        "cell": "A8",
+        "label": "Week",
+        "value": "W5"
+      },
+      {
+        "cell": "B8",
+        "label": "Cut-off Date",
+        "value": "2026-10-16"
+      },
+      {
+        "cell": "C8",
+        "label": "Planned %",
+        "value": "17.25%"
+      },
+      {
+        "cell": "D8",
+        "label": "Actual %",
+        "value": "8%"
+      }
+    ]
+  },
+  "prompt": {
+    "groupNumber": 13,
+    "sha256": "0ddb85590103bbd9c732d63ffc3505695570ef83c4434d615474e9a52148f822",
+    "characters": 20890,
+    "sourceIds": [
+      "c22s0",
+      "c22s1",
+      "c22s2",
+      "c22s3",
+      "c22s4",
+      "c22s5",
+      "c22s6",
+      "c22s7",
+      "c22s8",
+      "c22s9",
+      "c22s10",
+      "c22s11",
+      "c22s12",
+      "c22s13",
+      "c22s14",
+      "c22s15",
+      "c22s16",
+      "c22s17",
+      "c22s18",
+      "c22s19",
+      "c22s20",
+      "c22s21",
+      "c22s22",
+      "c22s23",
+      "c22s24",
+      "c22s25",
+      "c22s26",
+      "c22s27",
+      "c22s28",
+      "c22s29",
+      "c22s30",
+      "c22s31",
+      "c22s32",
+      "c22s33",
+      "c22s34",
+      "c22s35",
+      "c22s36",
+      "c22s37",
+      "c22s38",
+      "c22s39"
+    ],
+    "w5SourceId": "c22s26",
+    "containsOriginalValueVerbatimRule": true,
+    "containsW5Values": true
+  },
+  "retries": 0,
+  "timeoutMs": 180000,
+  "httpStatus": 200,
+  "rawModelOutput": "{\"facts\":[{\"fact_type\":\"risk\",\"extracted_text\":\"Critical issue/blocker for W5: technical specification writes 32 floors and 64 floors per lift; vendor lift permission not yet granted.\",\"original_value\":\"TS menulis 32 lantai dan 64 lantai per lift; izin vendor lift belum ada.\",\"confidence\":0.9,\"source_id\":\"c22s35\"},{\"fact_type\":\"decision\",\"extracted_text\":\"Decision/support needed: clarify specification to PPK (action item 1009-3); meeting with lift vendor.\",\"original_value\":\"Klarifikasi spesifikasi ke PPK (action item 1009-3); pertemuan dengan vendor lift.\",\"confidence\":0.9,\"source_id\":\"c22s36\"},{\"fact_type\":\"owner_action\",\"extracted_text\":\"Owner Nadhif with due date 2026-10-23 and evidence ref EV-002 for the W5 clarification/vendor coordination items.\",\"original_value\":\"Owner: Nadhif\",\"confidence\":0.9,\"source_id\":\"c22s37\"},{\"fact_type\":\"issue\",\"extracted_text\":\"W5 actual progress 8% against planned 17.25%; variance and RAG formula caches are empty.\",\"original_value\":\"Actual %: 8%\",\"confidence\":0.85,\"source_id\":\"c22s30\"},{\"fact_type\":\"issue\",\"extracted_text\":\"W5 planned progress is 17.25% at cut-off date 2026-10-16.\",\"original_value\":\"Planned %: 17.25%\",\"confidence\":0.85,\"source_id\":\"c22s29\"},{\"fact_type\":\"milestone\",\"extracted_text\":\"Work completed in W5: card reader points at 5 lifts; access log needs and profile sync requirements identified.\",\"original_value\":\"Titik card reader di 5 lift; kebutuhan log akses dan sinkron profil.\",\"confidence\":0.8,\"source_id\":\"c22s33\"}],\"summary\":{\"summary_text\":\"The Weekly Report sheet tracks weekly planned/actual progress for the Smart Building DKST ITB access control scope. Weeks W1-W4 contain only planned percentages and cut-off dates with empty variance and RAG formula caches. W5 (cut-off 2026-10-16) reports actual progress of 8% against a plan of 17.25%, with a blocker on conflicting 32 vs 64 floor-per-lift specifications and pending lift vendor permission, and a clarification action to PPK owned by Nadhif due 2026-10-23.\",\"confidence\":0.85,\"quality_warning\":null,\"sources\":[{\"source_id\":\"c22s26\"},{\"source_id\":\"c22s35\"},{\"source_id\":\"c22s30\"}]},\"health_snapshots\":[{\"dimension\":\"overall\",\"score\":null,\"status\":\"insufficient_evidence\",\"evidence_coverage\":null,\"status_text\":\"RAG formula cache is empty; no source-reported overall status\",\"source_summary\":\"RAG: IF(D8=\\\"\\\",\\\"\\\",IF(E8<-0.1,\\\"Red\\\",IF(E8<-0.05,\\\"Amber\\\",\\\"Green\\\"))) (cached value: empty); formula cache: cached_empty\",\"snapshot_date\":null,\"source_id\":null},{\"dimension\":\"schedule\",\"score\":null,\"status\":\"insufficient_evidence\",\"evidence_coverage\":null,\"status_text\":\"no literal schedule status field reported\",\"source_summary\":\"Actual %: 8% and Planned %: 17.25% are reported, but variance and RAG caches are empty\",\"snapshot_date\":null,\"source_id\":null},{\"dimension\":\"cost\",\"score\":null,\"status\":\"insufficient_evidence\",\"evidence_coverage\":null,\"status_text\":\"no cost status reported in this group\",\"source_summary\":\"no cost status reported in this group\",\"snapshot_date\":null,\"source_id\":null},{\"dimension\":\"risk\",\"score\":null,\"status\":\"insufficient_evidence\",\"evidence_coverage\":null,\"status_text\":\"no literal risk status field reported\",\"source_summary\":\"a blocker is narratively reported but no risk RAG status is present\",\"snapshot_date\":null,\"source_id\":null},{\"dimension\":\"governance\",\"score\":null,\"status\":\"insufficient_evidence\",\"evidence_coverage\":null,\"status_text\":\"no literal governance status field reported\",\"source_summary\":\"no governance status reported in this group\",\"snapshot_date\":null,\"source_id\":null},{\"dimension\":\"audit_readiness\",\"score\":null,\"status\":\"insufficient_evidence\",\"evidence_coverage\":null,\"status_text\":\"no literal audit readiness status field reported\",\"source_summary\":\"an evidence reference EV-002 exists but no audit readiness status is reported\",\"snapshot_date\":null,\"source_id\":null}],\"alerts\":[{\"severity\":\"medium\",\"impacted_area\":\"Schedule / progress\",\"explanation\":\"W5 actual progress (8%) is well below planned (17.25%); the variance and RAG formula caches are empty so no computed status is available.\",\"evidence_count\":1,\"recommended_action\":\"Confirm actual progress data entry and refresh variance/RAG reporting for W5.\",\"source_id\":\"c22s26\"},{\"severity\":\"high\",\"impacted_area\":\"Lift access control scope\",\"explanation\":\"Blocker reported: technical specification states both 32 and 64 floors per lift, and lift vendor permission is not yet granted.\",\"evidence_count\":1,\"recommended_action\":\"Escalate specification clarification to PPK and coordinate with the lift vendor.\",\"source_id\":\"c22s35\"}],\"actions\":[{\"title\":\"Clarify 32 vs 64 floor specification to PPK (action item 1009-3) and meet with lift vendor\",\"owner_name\":\"Nadhif\",\"priority\":\"high\",\"status\":\"open\",\"source_id\":\"c22s36\"}],\"group_metadata_suggestions\":{\"suggested_document_date\":null,\"detected_reporting_period\":\"2026-10-01\",\"suggested_workstream\":\"Smart Building DKST ITB: Kontrol Akses\",\"source_id\":\"c22s28\"},\"sheet_interpretation\":{\"interpretation_status\":\"ambiguous\",\"structure_type\":\"table\",\"sheet_name\":\"Weekly Report\",\"source_ids\":[\"c22s0\",\"c22s2\",\"c22s8\",\"c22s14\",\"c22s20\",\"c22s26\"],\"header_candidates\":[{\"label\":\"A: Week | B: Cut-off Date | C: Planned % | D: Actual % | E: Variance | F: RAG | G: Work Completed This Week | H: Plan Next Week | I: Critical Issue / Blocker | J: Decision / Support Needed | K: Owner | L: Due Date | M: Evidence Ref. | N: PM Feedback\",\"source_ids\":[\"c22s0\"]}],\"column_roles\":[{\"column\":\"A\",\"role\":\"week label\",\"source_ids\":[\"c22s0\"]},{\"column\":\"B\",\"role\":\"cut-off date\",\"source_ids\":[\"c22s0\"]},{\"column\":\"C\",\"role\":\"planned progress percentage\",\"source_ids\":[\"c22s0\"]},{\"column\":\"D\",\"role\":\"actual progress percentage\",\"source_ids\":[\"c22s0\"]},{\"column\":\"E\",\"role\":\"variance\",\"source_ids\":[\"c22s0\"]},{\"column\":\"F\",\"role\":\"RAG status\",\"source_ids\":[\"c22s0\"]},{\"column\":\"G\",\"role\":\"work completed narrative\",\"source_ids\":[\"c22s0\"]},{\"column\":\"H\",\"role\":\"next week plan narrative\",\"source_ids\":[\"c22s0\"]},{\"column\":\"I\",\"role\":\"critical issue / blocker\",\"source_ids\":[\"c22s0\"]},{\"column\":\"J\",\"role\":\"decision / support needed\",\"source_ids\":[\"c22s0\"]},{\"column\":\"K\",\"role\":\"owner\",\"source_ids\":[\"c22s0\"]},{\"column\":\"L\",\"role\":\"due date\",\"source_ids\":[\"c22s0\"]},{\"column\":\"M\",\"role\":\"evidence reference\",\"source_ids\":[\"c22s0\"]},{\"column\":\"N\",\"role\":\"PM feedback\",\"source_ids\":[\"c22s0\"]}],\"candidate_observations\":[{\"raw_value\":\"Cut-off Date: 2026-10-16\",\"normalized_value\":null,\"value_type\":null,\"unit\":null,\"period\":null,\"source_ids\":[\"c22s28\"]},{\"raw_value\":\"Planned %: 17.25%\",\"normalized_value\":null,\"value_type\":null,\"unit\":null,\"period\":null,\"source_ids\":[\"c22s29\"]},{\"raw_value\":\"Actual %: 8%\",\"normalized_value\":null,\"value_type\":null,\"unit\":null,\"period\":null,\"source_ids\":[\"c22s30\"]},{\"raw_value\":\"Due Date: 2026-10-23\",\"normalized_value\":null,\"value_type\":null,\"unit\":null,\"period\":null,\"source_ids\":[\"c22s38\"]},{\"raw_value\":\"Evidence Ref.: EV-002\",\"normalized_value\":null,\"value_type\":null,\"unit\":null,\"period\":null,\"source_ids\":[\"c22s39\"]}],\"warnings\":[\"Variance and RAG cells contain formulas with empty caches; no computed variance or RAG status is available and none was derived.\",\"Rows W1-W4 lack Actual % values; only planned percentages and cut-off dates are present.\",\"Date-period column ambiguity flagged by parser for rows 3-17 (A3-F17); mapping kept as raw evidence pending review.\"]}}",
+  "providerUsage": {
+    "prompt_tokens": 5766,
+    "completion_tokens": 2209,
+    "total_tokens": 7975,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 295
+    },
+    "cost": 0,
+    "opencode": {
+      "billing_source": "go",
+      "list_cost": 0.0019694,
+      "allowance": 0.0019694,
+      "tokens": {
+        "input": 5766,
+        "output": 2209,
+        "reasoning": 295,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  },
+  "returnedModel": "glm-5.3-flash",
+  "facts": [
+    {
+      "original_value": "TS menulis 32 lantai dan 64 lantai per lift; izin vendor lift belum ada.",
+      "extracted_text": "Critical issue/blocker for W5: technical specification writes 32 floors and 64 floors per lift; vendor lift permission not yet granted.",
+      "fact_type": "risk",
+      "source_id": "c22s35",
+      "confidence": 0.9
+    },
+    {
+      "original_value": "Klarifikasi spesifikasi ke PPK (action item 1009-3); pertemuan dengan vendor lift.",
+      "extracted_text": "Decision/support needed: clarify specification to PPK (action item 1009-3); meeting with lift vendor.",
+      "fact_type": "decision",
+      "source_id": "c22s36",
+      "confidence": 0.9
+    },
+    {
+      "original_value": "Owner: Nadhif",
+      "extracted_text": "Owner Nadhif with due date 2026-10-23 and evidence ref EV-002 for the W5 clarification/vendor coordination items.",
+      "fact_type": "owner_action",
+      "source_id": "c22s37",
+      "confidence": 0.9
+    },
+    {
+      "original_value": "Actual %: 8%",
+      "extracted_text": "W5 actual progress 8% against planned 17.25%; variance and RAG formula caches are empty.",
+      "fact_type": "issue",
+      "source_id": "c22s30",
+      "confidence": 0.85
+    },
+    {
+      "original_value": "Planned %: 17.25%",
+      "extracted_text": "W5 planned progress is 17.25% at cut-off date 2026-10-16.",
+      "fact_type": "issue",
+      "source_id": "c22s29",
+      "confidence": 0.85
+    },
+    {
+      "original_value": "Titik card reader di 5 lift; kebutuhan log akses dan sinkron profil.",
+      "extracted_text": "Work completed in W5: card reader points at 5 lifts; access log needs and profile sync requirements identified.",
+      "fact_type": "milestone",
+      "source_id": "c22s33",
+      "confidence": 0.8
+    }
+  ]
+}

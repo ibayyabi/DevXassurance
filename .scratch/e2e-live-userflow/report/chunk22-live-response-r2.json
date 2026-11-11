@@ -1,0 +1,94 @@
+{
+  "probe": "SB03 W5 progress domain request",
+  "file": "DOKUMEN ASLI/Pemantau Project/3. KONTROL AKSES/03_Kontrol_Akses_Subcontractor_Weekly.xlsx",
+  "dbGroupIndex": 12,
+  "promptGroupNumber": 13,
+  "chunkIndex": 22,
+  "parserChunkCount": 39,
+  "provider": "openai-compatible",
+  "model": "MiMo-V2.6-Flash",
+  "checkedEnvironmentVariableNames": [
+    "GEMINI_API_KEY",
+    "GEMINI_MODEL",
+    "GROQ_API_KEY",
+    "GROQ_MODEL",
+    "OLLAMA_API_KEY",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_CLOUD_BASE_URL",
+    "OLLAMA_CLOUD_MODEL",
+    "OLLAMA_MODEL",
+    "XASS_CLOUD_LLM_API_KEY",
+    "XASS_CLOUD_LLM_BASE_URL",
+    "XASS_CLOUD_LLM_MODEL",
+    "XASS_LLM_PROVIDER",
+    "XASS_LLM_RETRY_BASE_MS",
+    "XASS_LLM_TIMEOUT_MS",
+    "XASS_LLM_TRANSIENT_RETRIES"
+  ],
+  "configuredRetries": 0,
+  "liveFetchCount": 1,
+  "sourceRowEvidence": {
+    "sourceId": "c22s26",
+    "cells": [
+      {
+        "cell": "A8",
+        "label": "Week",
+        "value": "W5"
+      },
+      {
+        "cell": "B8",
+        "label": "Cut-off Date",
+        "value": "2026-10-16"
+      },
+      {
+        "cell": "C8",
+        "label": "Planned %",
+        "value": "17.25%"
+      },
+      {
+        "cell": "D8",
+        "label": "Actual %",
+        "value": "8%"
+      }
+    ]
+  },
+  "liveAttempt": {
+    "attempted": true,
+    "status": 400,
+    "providerOutput": null,
+    "providerUsage": null,
+    "providerError": "provider returned HTTP 400; response body was not captured",
+    "promptSha256": "7d3ec994950ba4f50e7ef2e37abd1b8c61c513f8d020ce3ab49c6dc6b1fca43b",
+    "promptCharacters": 25245,
+    "promptGroupNumber": 13,
+    "promptContainsValues": {
+      "weekW5": true,
+      "actual8Percent": true,
+      "planned17_25Percent": true
+    },
+    "promptHasCandidateOnlyAmbiguity": true,
+    "deterministicCoverageInstruction": false,
+    "sourceRefId": "c22s26",
+    "sourceRowText": "Week: W5 | Cut-off Date: 2026-10-16 | Planned %: 17.25% [number format: 0%] | Actual %: 8% [number format: 0%] | Variance: IF(D8=\"\",\"\",D8-C8) (cached value: empty); formula cache: cached_empty [number format: 0%; formula cache: cached_empty] | RAG: IF(D8=\"\",\"\",IF(E8<-0.1,\"Red\",IF(E8<-0.05,\"Amber\",\"Green\"))) (cached value: empty); formula cache: cached_empty [formula cache: cached_empty] | Work Completed This Week: Titik card reader di 5 lift; kebutuhan log akses dan sinkron profil. | Plan Next Week: Klarifikasi kapasitas 32 vs 64 lantai; koordinasi vendor lift. | Critical Issue / Blocker: TS menulis 32 lantai dan 64 lantai per lift; izin vendor lift belum ada. | Decision / Support Needed: Klarifikasi spesifikasi ke PPK (action item 1009-3); pertemuan dengan vendor lift. | Owner: Nadhif | Due Date: 2026-10-23 | Evidence Ref.: EV-002"
+  },
+  "modelW5Progress": [],
+  "productionExtractionResultWithOtherCallsStubbed": {
+    "ok": true,
+    "acceptedW5Progress": [],
+    "relevantQualityWarnings": [
+      "Source chunks 0-0: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 5-7: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 8-10: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 11-13: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 14-16: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 17-19: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 20-20: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 21-21: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 22-22: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 23-24: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 31-31: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 32-32: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.",
+      "Source chunks 37-37: The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned."
+    ]
+  }
+}

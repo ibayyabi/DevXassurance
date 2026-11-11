@@ -1,0 +1,59 @@
+{
+  "model": "glm-5.3-flash",
+  "mode": "penuh",
+  "run": "c2",
+  "total_s": 613.6,
+  "realCalls": 82,
+  "stats": {
+    "CLASSIFY": {
+      "n": 1,
+      "median_s": 2.5,
+      "p90_s": 2.5
+    },
+    "ANALYSIS": {
+      "n": 40,
+      "median_s": 19.7,
+      "p90_s": 33.4
+    },
+    "DOMAIN": {
+      "n": 40,
+      "median_s": 5.1,
+      "p90_s": 20.8
+    },
+    "SUMMARY": {
+      "n": 1,
+      "median_s": 6.1,
+      "p90_s": 6.1
+    }
+  },
+  "domainCompliance_pct": 100,
+  "tokens": {
+    "prompt": 448168,
+    "completion": 87471
+  },
+  "errors": {
+    "http400": 0,
+    "http429": 0,
+    "http5xx": 0,
+    "unavailable": 0
+  },
+  "w5": {
+    "planned": [
+      17.25
+    ],
+    "actual": [
+      8
+    ],
+    "unspecified": [],
+    "n_progress_total": 16,
+    "quality_warnings": [
+      "Source chunks 5-7: facts[0] was excluded because facts[0].original_value does not numerically match the cited source and cannot be accepted from the excerpt alone..",
+      "Source chunks 5-7: facts[1] was excluded because facts[1].original_value does not numerically match the cited source and cannot be accepted from the excerpt alone..",
+      "Source chunks 5-7: alerts[0] was excluded because alerts[0].source_id cites formula_result_unavailable and cannot support an alert..",
+      "Source chunks 5-7: actions[0] was excluded because actions[0].source_id cites formula_result_unavailable and cannot support an action..",
+      "Source chunks 5-7: assurance_observations.milestones[0] was excluded because assurance_observations.milestones[0].excerpt is not present in the cited source; assurance_observations.milestones[0].source cites formula_result_unavailable; assurance_observations.milestones[0].date is ambiguous: more than one cited cell states 2026-10-16; assurance_observations.milestones[0].scope_source_id must cite the matching declared subject value cell."
+    ]
+  },
+  "outcome": "ok",
+  "groupsCheckpointed": 26
+}

@@ -1,0 +1,484 @@
+{
+  "name": "X-Assurance - Supabase Document Polling",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Supabase job polling\nRuns every minute and processes the oldest eligible queued parse_document job through the fenced claim/publish boundary (capacity and backoff enforced by the claim RPC).\n\nRequired env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, XASS_DOCUMENT_WORKER_URL, XASS_WORKER_SECRET.\n\nClaim: rpc/claim_next_available_document_job mints an attempt claim token. Publish: rpc/complete_document_job verifies the token and an unexpired lease inside one atomic transaction. Failure: rpc/fail_document_job_attempt is equally fenced. A stale or expired attempt can neither extend the lease, overwrite results, nor publish twice.",
+        "height": 260,
+        "width": 380
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1264,
+        -784
+      ],
+      "id": "60e6e741-ec6f-4356-9f7f-052f7431bfc0",
+      "name": "Setup Note"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first()?.json;\nif (!input) return [];\nconst rows = Array.isArray(input) ? input : Array.isArray(input.body) ? input.body : input.id ? [input] : [];\nreturn rows\n  .filter((record) => record?.status === 'processing' && record.job_type === 'parse_document' && record.claim_token)\n  .map((record) => ({ json: { job_id: record.id, claim_token: record.claim_token, project_id: record.project_id, document_id: record.document_id, job_type: record.job_type, status: record.status, metadata: record.metadata ?? {}, valid: Boolean(record.id && record.claim_token && record.project_id && record.document_id) } }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1024,
+        -448
+      ],
+      "id": "27a856e6-55a8-4c29-9932-a0fae6bde424",
+      "name": "Normalize Job Payload"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "e8b2605d-3d70-46d4-a2a5-1d869b583608",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -784,
+        -448
+      ],
+      "id": "967f3ebc-b683-46c2-bb3b-b60a9a56fa51",
+      "name": "Is Claimed Parse Job"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/documents?id=eq.' + $node['Normalize Job Payload'].json.document_id + '&select=id,project_id,title,file_name,file_size,mime_type,document_type,storage_bucket,storage_path,document_date,created_at' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -32,
+        -560
+      ],
+      "id": "bf1bdb44-3f45-4157-9f06-9f923d8c2c76",
+      "name": "Get Document"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst document = Array.isArray(raw) ? raw[0] : raw;\nconst job = $node['Normalize Job Payload'].json;\n\nif (!document?.id) {\n  throw new Error('Document row was not found for queued AI job.');\n}\n\nreturn [\n  {\n    json: {\n      job_id: job.job_id,\n      claim_token: job.claim_token,\n        claim_token: job.claim_token,\n      project_id: job.project_id,\n      document_id: job.document_id,\n      document,\n      worker_request: {\n        job_id: job.job_id,\n        claim_token: job.claim_token,\n        project_id: job.project_id,\n        document_id: job.document_id,\n        storage_bucket: document.storage_bucket || 'project-evidence',\n        storage_path: document.storage_path,\n        title: document.title,\n        file_name: document.file_name,\n        document_type: document.document_type,\n        document_date: document.document_date\n      }\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        -560
+      ],
+      "id": "42c41b4f-d1b7-49e8-ab55-a97b8acb4c3f",
+      "name": "Build Worker Request"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.XASS_DOCUMENT_WORKER_URL }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-xass-worker-secret",
+              "value": "={{ $env.XASS_WORKER_SECRET || '' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.worker_request }}",
+        "options": {
+          "timeout": 10800000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        464,
+        -560
+      ],
+      "id": "afbc4688-c740-4ee2-9218-b31f8389014a",
+      "name": "Call Document Worker",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "content": "Worker response contract\n\nThe worker downloads the document itself from canonical Storage state, parses it, runs grouped extraction/AI, persists checkpoint tables (document_chunks, document_extraction_groups, cost_observations), and returns JSON: facts[], summary, summary_sources[], health_snapshots[], alerts[], actions[], anomalies[], processing_status.\n\nThe worker only computes checkpoints; final results are published once by rpc/complete_document_job, which validates the claim token and lease inside the publication transaction. If the worker reports failure or loses its claim, rpc/fail_document_job_attempt records it under the same ownership rule.",
+        "height": 300,
+        "width": 430
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        368,
+        -352
+      ],
+      "id": "fd26a74a-6f19-4ddf-bfd7-b89c139eef7c",
+      "name": "Worker Contract Note"
+    },
+    {
+      "parameters": {
+        "jsCode": "const result = $input.first().json;\nconst { job_id, claim_token, project_id, document_id, document } = $node['Build Worker Request'].json;\n\n// Citation validation mirrors the source-integrity contract: every fact and\n// summary source must quote an exact substring of the chunk it cites, with an\n// in-range confidence. The worker owns chunk persistence; this node publishes\n// only the validated final rows through the fenced RPC.\nconst chunks = (result.chunks ?? []).map((chunk, index) => ({\n  chunk_index: Number.isInteger(chunk.chunk_index) ? chunk.chunk_index : index,\n  chunk_text: String(chunk.chunk_text ?? chunk.text ?? '').trim()\n}));\nconst chunksByIndex = new Map(chunks.map((chunk) => [chunk.chunk_index, chunk]));\nconst requireSource = (index, excerpt, label) => {\n  const chunk = chunksByIndex.get(index);\n  if (!chunk || typeof excerpt !== 'string' || !excerpt || !chunk.chunk_text.includes(excerpt)) {\n    throw new Error('The document worker returned an invalid ' + label + ' citation.');\n  }\n};\n\nconst facts = (result.facts ?? []).map((fact) => {\n  requireSource(fact.evidence_chunk_index, fact.excerpt ?? fact.evidence_excerpt, 'fact');\n  if (typeof fact.confidence !== 'number' || !Number.isFinite(fact.confidence) || fact.confidence < 0 || fact.confidence > 1) {\n    throw new Error('The document worker returned invalid fact confidence.');\n  }\n  if (!['risk', 'issue', 'milestone', 'decision', 'owner_action'].includes(fact.fact_type) || typeof fact.extracted_text !== 'string' || !fact.extracted_text.trim() || typeof fact.original_value !== 'string') {\n    throw new Error('The document worker returned an invalid fact.');\n  }\n  return {\n    fact_type: fact.fact_type,\n    extracted_text: fact.extracted_text.trim(),\n    original_value: fact.original_value.trim(),\n    confidence: fact.confidence,\n    evidence_excerpt: fact.excerpt ?? fact.evidence_excerpt,\n    evidence_chunk_index: fact.evidence_chunk_index\n  };\n});\n\n// A completed result must carry a fully verified summary; an explicit\n// needs_review result may legitimately arrive without one (guardrail\n// fallback). In that case publish the validated facts/alerts/actions and let\n// the document land as needs_review — never invent a citation or treat\n// fallback text as a factual summary.\nconst isReviewFallback = result.processing_status === 'needs_review';\nlet summary = null;\nlet verifiedSummarySources = [];\nif (result.summary?.summary_text) {\n  if (typeof result.summary.summary_text !== 'string' || !result.summary.summary_text.trim() || typeof result.summary.confidence !== 'number' || !Number.isFinite(result.summary.confidence) || result.summary.confidence < 0 || result.summary.confidence > 1) {\n    throw new Error('The document worker returned an invalid summary.');\n  }\n  verifiedSummarySources = result.summary_sources ?? [];\n  if (!verifiedSummarySources.length) {\n    // A needs_review fallback whose summary carries no verified source is\n    // warning text, not a factual summary: drop it and let processing_error\n    // carry the warning. Facts, alerts, and actions that validated remain.\n    // Only the dropped fallback lands here; a sourced summary always publishes.\n    if (!isReviewFallback) throw new Error('The document summary has no verified source citations.');\n    summary = null;\n    verifiedSummarySources = [];\n  } else {\n    for (const source of verifiedSummarySources) {\n      requireSource(source.evidence_chunk_index, source.excerpt, 'summary');\n      if (typeof source.confidence !== 'number' || !Number.isFinite(source.confidence) || source.confidence < 0 || source.confidence > 1) {\n        throw new Error('The document worker returned invalid summary confidence.');\n      }\n    }\n    summary = {\n      summary_text: result.summary.summary_text.trim(),\n      confidence: result.summary.confidence,\n      quality_warning: result.summary.quality_warning ?? null,\n      metadata: { generated_by: 'n8n_document_worker', job_id, document_title: document.title }\n    };\n  }\n} else if (!isReviewFallback) {\n  throw new Error('The document worker returned an invalid summary.');\n}\n\nconst health_snapshots = (result.health_snapshots ?? [])\n  .filter((snapshot) => snapshot.snapshot_date !== null && snapshot.snapshot_date !== undefined)\n  .map((snapshot) => {\n    if (typeof snapshot.snapshot_date !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(snapshot.snapshot_date)) {\n      throw new Error('The document worker returned an invalid evidenced health snapshot date.');\n    }\n    return {\n      dimension: snapshot.dimension,\n      score: snapshot.score,\n      status: snapshot.status,\n      evidence_coverage: snapshot.evidence_coverage,\n      status_text: snapshot.status_text,\n      snapshot_date: snapshot.snapshot_date,\n      source_summary: snapshot.source_summary\n    };\n  });\n\nconst alerts = (result.alerts ?? []).map((alert) => ({\n  severity: alert.severity,\n  impacted_area: alert.impacted_area,\n  explanation: alert.explanation,\n  evidence_count: alert.evidence_count,\n  recommended_action: alert.recommended_action,\n  source_path: alert.source_path ?? null\n}));\nconst actions = (result.actions ?? []).map((action) => ({\n  title: action.title,\n  owner_name: action.owner_name,\n  due_date: action.due_date ?? null,\n  priority: action.priority,\n  status: action.status,\n  source_path: action.source_path ?? null\n}));\nconst anomalies = (result.anomalies ?? []).map((anomaly) => ({\n  category: anomaly.category,\n  missing_field: anomaly.missing_field ?? null,\n  severity: anomaly.severity,\n  status: anomaly.status ?? 'open',\n  title: anomaly.title,\n  affected_item: anomaly.affected_item,\n  explanation: anomaly.explanation,\n  impact: anomaly.impact,\n  impact_rating: anomaly.impact_rating,\n  recommended_action: anomaly.recommended_action,\n  suggested_owners: anomaly.suggested_owners,\n  evidence_count: anomaly.evidence_count,\n  absence_type: anomaly.absence_type,\n  rationale: anomaly.rationale,\n  source_path: anomaly.source_path ?? null\n}));\n\nreturn [{ json: {\n  p_job_id: job_id,\n  p_claim_token: claim_token,\n  p_result: {\n    worker: result.worker ?? 'next_document_worker',\n    processing_status: result.processing_status === 'needs_review' ? 'needs_review' : 'completed',\n    processing_error: result.processing_error ?? null,\n    facts,\n    summary,\n    summary_sources: verifiedSummarySources.map((source) => ({\n      chunk_index: source.evidence_chunk_index,\n      excerpt: source.excerpt,\n      confidence: source.confidence\n    })),\n    health_snapshots,\n    alerts,\n    actions,\n    anomalies,\n    extraction_run_metadata: { parser_metadata: result.parser_metadata ?? {}, chunk_count: chunks.length }\n  }\n} }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        704,
+        -560
+      ],
+      "id": "8aea051e-51cf-4fdb-a474-5267ed8a8dd4",
+      "name": "Build Publish Payload"
+    },
+    {
+      "parameters": {
+        "content": "Required n8n environment variables\n\nSUPABASE_URL\nSUPABASE_SERVICE_ROLE_KEY\nXASS_DOCUMENT_WORKER_URL\nXASS_WORKER_SECRET\n\nNever expose the service-role key in the Next.js app.\n\nCutover: import this workflow while it is inactive, apply migration 202611020002, then activate this workflow and deactivate the legacy webhook workflow. Old executions calling the dropped unfenced claim RPCs fail loudly instead of bypassing fencing.",
+        "height": 240,
+        "width": 430,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -784,
+        -272
+      ],
+      "id": "771c31d0-c94c-4074-aabe-85f9d55696ec",
+      "name": "Environment Note"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 60
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1504,
+        -448
+      ],
+      "id": "64596c6f-497a-4037-af6b-5cf291f5f5ee",
+      "name": "Poll Every 60 Seconds"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/rpc/claim_next_available_document_job' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -1264,
+        -448
+      ],
+      "id": "134b91f5-4515-472f-9da3-f7f7638444ae",
+      "name": "Claim Available Document Job"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/rpc/complete_document_job' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { p_job_id: $json.p_job_id, p_claim_token: $json.p_claim_token, p_result: $json.p_result } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1056,
+        -560
+      ],
+      "id": "e871a11e-ca6a-47e6-81cd-39ad1dbc1ae0",
+      "name": "Publish Results"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/rpc/fail_document_job_attempt' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { fail_job_id: $node['Build Worker Request'].json.job_id, fail_project_id: $node['Build Worker Request'].json.project_id, fail_document_id: $node['Build Worker Request'].json.document_id, fail_claim_token: $node['Build Worker Request'].json.claim_token, fail_error_code: String($json.errorCode ?? $json.error?.errorCode ?? 'worker_failed'), fail_error_message: String($json.errorMessage ?? $json.error?.message ?? 'The document worker did not complete processing.') } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1056,
+        -320
+      ],
+      "id": "eb7f2e19-90cc-4474-8429-46e6228b8bab",
+      "name": "Report Failed Job"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "f0a1c2d3-0000-4000-8000-0000000000b1",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        816,
+        -560
+      ],
+      "id": "4254a113-4602-4309-be51-e79e2f20f916",
+      "name": "Worker Succeeded"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Poll Every 60 Seconds": {
+      "main": [
+        [
+          {
+            "node": "Claim Available Document Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Available Document Job": {
+      "main": [
+        [
+          {
+            "node": "Normalize Job Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Job Payload": {
+      "main": [
+        [
+          {
+            "node": "Is Claimed Parse Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Claimed Parse Job": {
+      "main": [
+        [
+          {
+            "node": "Get Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Document": {
+      "main": [
+        [
+          {
+            "node": "Build Worker Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Worker Request": {
+      "main": [
+        [
+          {
+            "node": "Call Document Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Document Worker": {
+      "main": [
+        [
+          {
+            "node": "Worker Succeeded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Worker Succeeded": {
+      "main": [
+        [
+          {
+            "node": "Build Publish Payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Report Failed Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Publish Payload": {
+      "main": [
+        [
+          {
+            "node": "Publish Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "304837ae-f518-42ad-b319-edb9c7a04aaf",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "a73bb1ca61cbc25a95cd316c9ddc9ab0172dc30908c6ff8a7eeadbe99d80f4e2"
+  },
+  "nodeGroups": [],
+  "id": "xass-supabase-document-polling",
+  "tags": [
+    {
+      "updatedAt": "2026-10-13T07:48:50.511Z",
+      "createdAt": "2026-10-13T07:48:50.511Z",
+      "id": "QEXcDC09cJ49UsXE",
+      "name": "x-assurance"
+    },
+    {
+      "updatedAt": "2026-10-13T07:48:50.511Z",
+      "createdAt": "2026-10-13T07:48:50.511Z",
+      "id": "hww4T5gRcySTzYcf",
+      "name": "supabase"
+    }
+  ]
+}
