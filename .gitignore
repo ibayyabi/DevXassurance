@@ -55,3 +55,15 @@ graphify-out/
 # Transpiled worker-module artifacts from integration test runs
 .worker-module-*.mjs
 .worker-module-*.m
+
+# local secrets backups, tool state and client documents (never commit)
+.env.local.*
+/DOKUMEN ASLI/
+/test-results/
+/gui-test-screenshots/
+/reference
+/.codex/
+/.zcode/
+/.agents/
+.scratch/e2e-live-userflow/**/*.png
+.scratch/e2e-live-userflow/**/*.xlsx
