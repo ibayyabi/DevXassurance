@@ -897,3 +897,21 @@ At `04:26:04Z` (elapsed `43m56s`), still `processing`, job attempt `2`, lease th
 - Recompute through the official path: `enqueue_assurance_assessment` generation 6 → `POST /api/internal/assurance/assessment` published snapshot `0ad8169a-d6c4-41b2-b7a9-99b7aa855958` at `05:58:03.628972 UTC` (partial). Generation 5 superseded.
 - DB: three project scopes labelled with the SB01/SB02/SB03 filenames, W5 planned/actual 18.13/20.4, 14.25/6, 17.25/8, variances +2.27/−8.25/−9.25 pp, statuses `unassessed`/`no_approved_rule`; zero project-scope `conflicting_observations`.
 - UI `?assessment=2026-10-16`: table has 3 rows and the six numbers; no `Source chunks`, `candidate-only`, or raw validator sentence visible. Mobile-width check (444 px) has no horizontal page overflow. Screenshot: `shot-original-r5-overview.png`. S4 passes.
+### R6 original-document live run — 2026-11-11 UTC
+
+- New project `E2E Original R6 Concurrency 4`, id `8a6efca0-1223-469e-b84d-c2f44ca4e7a8`. Branch `development`, HEAD `45c01205c67e3139c4f175a332ca7a731fcc777c`; local Supabase only. App on `:3000` is production `next start`. `.env.local` did not contain `XASS_PROVIDER_CONCURRENCY`; left it unchanged and started the server with runtime `XASS_PROVIDER_CONCURRENCY=4`. Model `glm-5.3-flash`.
+- Uploaded original files serially in requested order: SB01, SB02, SB03, KEGIATAN. Rechecked all four SHA-256 hashes after upload; source files unchanged. No manual retries, no code/env edits, no full suite.
+- Duration is upload-button click to `ai_jobs.completed_at`; every AI job `attempt_count=1`. Group `attempt_count` is summed separately; it is not provider HTTP-request telemetry.
+
+| File | Duration | Groups ok / partial / failed | Group attempts | Terminal 429 / 5xx / timeout | Status |
+|---|---:|---:|---:|---:|---|
+| SB01 | 8m09.182s | 14 / 0 / 14 (28) | 41 | 0 / 0 / 0 | `needs_review` |
+| SB02 | 10m12.904s | 10 / 0 / 14 (24) | 38 | 0 / 0 / 0 | `needs_review` |
+| SB03 | 7m41.839s | 6 / 0 / 12 (18) | 31 | 0 / 0 / 0 | `needs_review` |
+| KEGIATAN | 23m02.518s | 6 / 0 / 25 (31) | 57 | 0 / 0 / 0 | `needs_review` |
+
+- No consecutive 429s in KEGIATAN. Failed groups show validator exclusions/mismatches; a broad `500` match was the validator phrase “at most 500 characters”, not an HTTP 5xx. Successful transient provider retries are not separately recorded.
+- DB W5 values: SB01 planned/actual `18.13/20.4`, SB02 `14.25/6`, SB03 `17.25/8`; all `W5`, `2026-10-16`, source `Weekly Report!A8:M8`, value cells `C8`/`D8`. Six rows, zero differing values within a document/period/measure key.
+- Cutoff `2026-10-16` generation 4 snapshot `8f55de11-d667-4100-95f3-154ca65fa2be`, `partial`, published `09:00:13.175Z`; source count 4 = three current weekly docs plus KEGIATAN baseline. `coverage_complete=false`; no conflict markers in snapshot progress arrays.
+- Overview at `?assessment=2026-10-16` shows all six values and no raw English validator markers. Three domain cards remain “Perlu bukti tambahan”; progress table says RAG rule not approved, and no aggregate project-health verdict appears. Screenshot: `shot-original-r6-overview.png`.
+- `ai_jobs` and extraction-group tables have zero `not_owned`/lease errors. n8n container logs were empty for the run interval; Next service stdout streams were unavailable through `proc://`. Token usage and recovered transient HTTP-attempt counts are not recorded in result metadata.
