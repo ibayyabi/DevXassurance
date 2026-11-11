@@ -255,8 +255,16 @@ test("bounded groups retry only failed work, reuse exact cached outputs, and kee
     assert.match(partial.processing_error, /facts\[0\].*excluded/i);
     assert.equal(calls, 10);
     assert.ok(maximumActive <= 2);
-    assert.equal([...store.rows.values()].filter((row) => row.status === "completed").length, 2);
-    assert.equal([...store.rows.values()].filter((row) => row.status === "failed").length, 1);
+    // Every group keeps its validated rows; the one that lost a fact to a
+    // rejection stays retryable through its checkpointed warnings.
+    const coldRows = [...store.rows.values()];
+    assert.equal(coldRows.filter((row) => row.status === "completed").length, 3);
+    assert.equal(coldRows.filter((row) => row.status === "failed").length, 0);
+    assert.equal(
+      coldRows.filter((row) => row.result.quality_warnings.length > 0).length,
+      1,
+      "exactly the group with an excluded fact carries blocking warnings",
+    );
 
     failIndexTwo = false;
     const beforeRetry = calls;
@@ -330,10 +338,234 @@ test("one invalid optional fact preserves validated outputs and marks the docume
     assert.equal(result.document_suggestions.suggested_document_type, "progress_report");
     assert.match(result.processing_error, /facts\[1\].*excluded/i);
     assert.match(result.summary.quality_warning, /facts\[1\].*excluded/i);
-    assert.equal([...store.rows.values()][0].result, null);
-    assert.equal([...store.rows.values()][0].status, "failed");
+    // The rejected fact is dropped, not the whole group: every validated row
+    // stays checkpointed and the exclusion stays visible as a warning.
+    const checkpoint = [...store.rows.values()][0];
+    assert.equal(checkpoint.status, "completed");
+    assert.equal(checkpoint.lastError, null);
+    assert.ok(checkpoint.result, "validated rows survive a sibling rejection");
+    assert.equal(checkpoint.result.facts.length, 1);
+    assert.match(checkpoint.result.quality_warnings.join(" "), /facts\[1\].*excluded/i);
   });
 });
+test("a rejected observation keeps its validated sibling and leaves domain coverage incomplete", async () => {
+  const store = memoryGroupStore();
+  const text = "Progress pekerjaan: 5%. Catatan mingguan proyek tetap dipantau oleh tim lapangan.";
+  const healthSnapshots = () => ["overall", "schedule", "cost", "risk", "governance", "audit_readiness"].map((dimension) => ({
+    dimension,
+    score: null,
+    status: "insufficient_evidence",
+    evidence_coverage: null,
+    status_text: `No validated ${dimension} status in this group.`,
+    source_summary: `No ${dimension} evidence in this group.`,
+    snapshot_date: null,
+    source_id: null,
+  }));
+  await withLocalOllama(async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    if (isExecutiveSummaryPrompt(prompt)) {
+      const input = executiveSummaryContextFromPrompt(prompt);
+      return modelResponse({
+        summary_text: "- Synthetic weekly note.",
+        confidence: 0.9,
+        source_indexes: [input.sources[0].source_index],
+      });
+    }
+    const sources = documentContextFromPrompt(prompt);
+    const sourceId = sources[0].source_id;
+    if (prompt.startsWith("Classify the entire document")) {
+      return modelResponse({
+        document_suggestions: {
+          suggested_document_type: "progress_report",
+          suggested_evidence_role: "current",
+          classification_confidence: 0.9,
+          classification_reason: "Weekly progress note.",
+          source_id: sourceId,
+        },
+        quality_warning: null,
+      });
+    }
+    if (prompt.includes("Task: analyze this bounded group")) {
+      return modelResponse({
+        facts: [],
+        summary: {
+          summary_text: "- Synthetic weekly note.",
+          confidence: 0.8,
+          quality_warning: null,
+          sources: [{ source_id: sourceId }],
+        },
+        health_snapshots: healthSnapshots(),
+        alerts: [],
+        actions: [],
+        group_metadata_suggestions: {
+          suggested_document_date: null,
+          detected_reporting_period: null,
+          suggested_workstream: null,
+          source_id: null,
+        },
+      });
+    }
+    return modelResponse({
+      cost_observations: [],
+      assurance_observations: {
+        milestones: [],
+        progress: [
+          {
+            raw_value: "5%",
+            percent: 5,
+            scope_level: "project",
+            scope_label: null,
+            scope_source_id: null,
+            period_label: null,
+            as_of_date: null,
+            excerpt: "Progress pekerjaan: 5%.",
+            source_id: sourceId,
+          },
+          {
+            raw_value: "9%",
+            percent: 9,
+            scope_level: "project",
+            scope_label: null,
+            scope_source_id: null,
+            period_label: null,
+            as_of_date: null,
+            excerpt: "Progress pekerjaan: 5%.",
+            source_id: sourceId,
+          },
+        ],
+        risk_snapshots: [],
+        risk_register_statements: [],
+      },
+    });
+  }, async () => {
+    const result = await processDocumentJob(job(text), store);
+    assert.equal(result.status, "completed");
+    assert.equal(result.processing_status, "needs_review");
+    const checkpoint = [...store.rows.values()][0];
+    assert.equal(checkpoint.status, "completed", "a rejected row never fails the whole group");
+    assert.equal(checkpoint.lastError, null);
+    assert.ok(checkpoint.result, "the validated row stays checkpointed");
+    assert.equal(
+      checkpoint.result.assurance_observations.progress.length,
+      1,
+      "only the rejected row is dropped",
+    );
+    assert.equal(checkpoint.result.assurance_observations.progress[0].percent, 5);
+    assert.match(checkpoint.result.quality_warnings.join(" "), /progress\[1\].*excluded/i);
+    const coverage = checkpoint.result.assurance_observation_coverage.find(
+      (item) => item.domain === "progress",
+    );
+    assert.equal(
+      coverage.state,
+      "unprocessed",
+      "a rejected row leaves the domain unable to prove that no value exists",
+    );
+    assert.match(coverage.reason, /progress\[1\]/);
+    assert.equal(result.assurance_observations.progress.length, 1);
+  });
+});
+
+test("an optional sheet interpretation warning never makes the group partial or retryable", async () => {
+  const store = memoryGroupStore();
+  let groupCalls = 0;
+  await withLocalOllama(async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    if (isExecutiveSummaryPrompt(prompt)) {
+      const input = executiveSummaryContextFromPrompt(prompt);
+      return modelResponse({
+        summary_text: "- Synthetic weekly note.",
+        confidence: 0.9,
+        source_indexes: [input.sources[0].source_index],
+      });
+    }
+    const sources = documentContextFromPrompt(prompt);
+    const sourceId = sources[0].source_id;
+    if (prompt.startsWith("Classify the entire document")) {
+      return modelResponse({
+        document_suggestions: {
+          suggested_document_type: "progress_report",
+          suggested_evidence_role: "current",
+          classification_confidence: 0.9,
+          classification_reason: "Weekly progress note.",
+          source_id: sourceId,
+        },
+        quality_warning: null,
+      });
+    }
+    groupCalls += 1;
+    if (prompt.includes("Task: analyze this bounded group")) {
+      return modelResponse({
+        ...validModelOutput(prompt),
+        // A candidate-only interpretation on a group the parser never flagged:
+        // the suggestion is dropped with a warning, and nothing in the group
+        // depends on it.
+        sheet_interpretation: {
+          interpretation_status: "resolved",
+          structure_type: "table",
+          sheet_name: "Weekly",
+          source_ids: [sourceId],
+        },
+      });
+    }
+    return modelResponse({
+      cost_observations: [],
+      assurance_observations: {
+        milestones: [],
+        progress: [],
+        risk_snapshots: [],
+        risk_register_statements: [],
+      },
+    });
+  }, async () => {
+    const first = await processDocumentJob(job("Read Me. Synthetic optional-warning source."), store);
+    assert.equal(first.status, "completed");
+    const checkpoint = [...store.rows.values()][0];
+    assert.equal(checkpoint.status, "completed");
+    assert.equal(checkpoint.lastError, null);
+    assert.match(
+      checkpoint.result.quality_warnings.join(" "),
+      /sheet_interpretation/,
+      "the dropped suggestion is still reported as a warning",
+    );
+    assert.equal(first.processing_status, "needs_review");
+    const callsAfterFirstRun = groupCalls;
+    assert.ok(callsAfterFirstRun > 0);
+    await processDocumentJob(
+      job("Read Me. Synthetic optional-warning source.", { jobId: "optional-warning-warm" }),
+      store,
+    );
+    assert.equal(
+      groupCalls,
+      callsAfterFirstRun,
+      "an optional-only warning does not make the group retryable",
+    );
+  });
+});
+
+test("a group without quality warnings stays completed, cached, and warning-free", async () => {
+  const store = memoryGroupStore();
+  let groupCalls = 0;
+  await withLocalOllama(async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    groupCalls += prompt.includes("Task: ") ? 1 : 0;
+    return modelResponse(validModelOutput(prompt));
+  }, async () => {
+    const first = await processDocumentJob(job("CLEAN. Synthetic clean source block."), store);
+    assert.equal(first.status, "completed");
+    const checkpoint = [...store.rows.values()][0];
+    assert.equal(checkpoint.status, "completed");
+    assert.equal(checkpoint.lastError, null);
+    assert.equal(checkpoint.result.quality_warnings.length, 0);
+    const callsAfterFirstRun = groupCalls;
+    const warm = await processDocumentJob(
+      job("CLEAN. Synthetic clean source block.", { jobId: "clean-warm" }),
+      store,
+    );
+    assert.equal(warm.status, "completed");
+    assert.equal(groupCalls, callsAfterFirstRun, "a clean group is reused without a model call");
+  });
+});
+
 test("a progress percentage typed as a milestone fact is corrected, while stated milestones and progress survive", async () => {
   const narrative = [
     "WEEKLY ASSURANCE NOTE (synthetic).",
@@ -597,9 +829,11 @@ test("a persistent progress-percentage milestone fact fails the group closed and
     // The group checkpoint is failed with no reusable result, so a cache read
     // can never resurrect the rejected fact as a completed extraction.
     const row = [...store.rows.values()][0];
-    assert.equal(row.status, "failed");
-    assert.equal(row.result, null);
-    assert.match(row.lastError, /types a progress percentage as a milestone/i);
+    assert.equal(row.status, "completed");
+    assert.equal(row.lastError, null);
+    assert.ok(row.result, "the validated risk fact stays checkpointed");
+    assert.ok(row.result.facts.some((fact) => fact.fact_type === "risk"));
+    assert.match(row.result.quality_warnings.join(" "), /types a progress percentage as a milestone/i);
   });
 });
 
@@ -876,7 +1110,9 @@ test("invalid fact citations are excluded with an explicit review warning", asyn
     assert.equal(result.facts.length, 0);
     assert.match(result.processing_error, /facts\[0\].*excluded/i);
     assert.equal(analysisCalls, 2);
-    assert.equal([...store.rows.values()][0].status, "failed");
+    const row = [...store.rows.values()][0];
+    assert.equal(row.status, "completed");
+    assert.match(row.result.quality_warnings.join(" "), /facts\[0\].*excluded/i);
   });
 });
 

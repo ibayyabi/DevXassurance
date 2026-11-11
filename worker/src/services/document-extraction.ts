@@ -552,6 +552,19 @@ const MAX_CONCURRENT_PROVIDER_REQUESTS = Math.min(
   Math.max(1, Number(process.env.XASS_PROVIDER_CONCURRENCY ?? "2") || 2),
 );
 const MAX_GROUP_ATTEMPTS = 2;
+
+// Optional artifacts (header/column-role candidates, a candidate sheet
+// interpretation, document and group metadata suggestions) carry no extracted
+// evidence. A rejected suggestion is kept as a quality warning, but it must not
+// turn the whole group partial while every fact and observation in it passed
+// the unchanged validator.
+const OPTIONAL_QUALITY_WARNING =
+  /\b(?:sheet_interpretation|header candidate|column role|group_metadata_suggestions|Group metadata|document_suggestions|Document type classification|Document classification)\b/i;
+
+export function blockingQualityWarnings(warnings: readonly string[]): string[] {
+  return warnings.filter((warning) => !OPTIONAL_QUALITY_WARNING.test(warning));
+}
+
 // Exact ownership of each merged group field: the analysis task must return the
 // narrative fields, the domain task the cost/assurance fields. A field absent
 // from its owning task is never filled from the other task's echo.
@@ -851,7 +864,12 @@ export async function extractDocumentGroups(
     const cached = reusableByKey.get(group.groupKey);
     if (cached?.status === "completed" && cached.provider && cached.model) {
       const validated = validateGroupExtraction(cached.result, group, true);
-      if (validated.ok) {
+      // A checkpointed result with blocking warnings keeps its accepted rows
+      // so no validated evidence is lost, but it is not reused: the next run
+      // must still be able to close the gap, exactly as a failed row was
+      // retried before. Optional-only warnings (header/sheet suggestions) do
+      // not block reuse; they never carried evidence.
+      if (validated.ok && blockingQualityWarnings(validated.value.quality_warnings).length === 0) {
         groupResults[groupIndex] = {
           value: validated.value,
           provider: cached.provider,
@@ -956,10 +974,9 @@ export async function extractDocumentGroups(
         }
 
         try {
-          let partial = extraction.value.quality_warnings.length > 0;
           let usedProvider: ModelProvider = provider;
           if (
-            partial &&
+            blockingQualityWarnings(extraction.value.quality_warnings).length > 0 &&
             geminiFallback.remaining > 0 &&
             GEMINI_FALLBACK_MARKER.test(extraction.value.quality_warnings.join(" ")) &&
             geminiFallbackProvider()
@@ -975,18 +992,25 @@ export async function extractDocumentGroups(
             });
             try {
               extraction = await extractGroupWithCorrection(job, work.group, fallbackProvider);
-              partial = extraction.value.quality_warnings.length > 0;
             } catch {
               // keep the primary partial result: the fallback produced nothing
             }
           }
+          // A group that passed the unchanged validator is checkpointed with
+          // every row it accepted, even when some rows were excluded: the
+          // exclusions stay in result.quality_warnings, and the group's
+          // per-domain coverage keeps reporting the affected domains as
+          // unprocessed, so this group can never prove that a domain has no
+          // value. Only a group whose response never validated is stored as
+          // failed with no result. The cache does not reuse a result that
+          // still has blocking warnings, so the next run can retry the gap.
           await store.saveGroup(groupRecord(job, contentHash, parserVersion, work.group, {
-            status: partial ? "failed" : "completed",
-            result: partial ? null : extraction.value,
+            status: "completed",
+            result: extraction.value,
             attemptCount: priorAttempts + extraction.attempts,
             provider: usedProvider.provider,
             model: usedProvider.model,
-            lastError: partial ? extraction.value.quality_warnings.join(" ").slice(0, 1000) : null,
+            lastError: null,
           }));
           groupResults[work.groupIndex] = {
             value: extraction.value,

@@ -20,8 +20,9 @@ import { loadWorkerModules, REPO_ROOT } from "./helpers/worker-modules.mjs";
 const require = createRequire(import.meta.url);
 const JSZip = require("jszip");
 
-const { parseDocumentBuffer, extractDocumentGroups, processDocumentJob } =
+const { parseDocumentBuffer, extractDocumentGroups, processDocumentJob, extraction } =
   await loadWorkerModules();
+const { blockingQualityWarnings } = extraction;
 
 const ALARM_FILE = "01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx";
 const FIXTURE_ROOT = process.env.PMO_HEALTH_FIXTURE_ROOT ??
@@ -554,13 +555,17 @@ test("W4/W5 workbooks preserve literal actual provenance under a prompt-derived 
     );
     const coldGroupRows = [...store.rows.values()];
     const completedGroupIndexes = coldGroupRows
-      .filter((row) => row.status === "completed")
+      .filter((row) => row.status === "completed" &&
+        blockingQualityWarnings(row.result.quality_warnings).length === 0)
       .map((row) => row.groupIndex);
-    const failedGroupIndexes = coldGroupRows
-      .filter((row) => row.status === "failed")
+    // A group that lost rows to validation still checkpoints its accepted
+    // rows; its blocking warnings are what keep it retryable on the next run.
+    const retryableGroupIndexes = coldGroupRows
+      .filter((row) => row.status === "completed" &&
+        blockingQualityWarnings(row.result.quality_warnings).length > 0)
       .map((row) => row.groupIndex);
     assert.ok(completedGroupIndexes.length > 0, "the cold run checkpoints completed groups");
-    assert.ok(failedGroupIndexes.length > 0, "the cold run leaves partial groups retryable");
+    assert.ok(retryableGroupIndexes.length > 0, "the cold run keeps warning groups retryable");
     const warmGroupCallStart = capture.groupIndexes.length;
     const callsAfterColdRun = capture.groupCalls;
     assert.ok(callsAfterColdRun > 0, "the initial result came through group extraction");
@@ -577,23 +582,28 @@ test("W4/W5 workbooks preserve literal actual provenance under a prompt-derived 
       "the warm run reuses completed groups without calling them again",
     );
     assert.ok(
-      failedGroupIndexes.every((groupIndex) => warmGroupCalls.includes(groupIndex)),
-      "partial/failed groups are retried instead of being treated as cached",
+      retryableGroupIndexes.every((groupIndex) => warmGroupCalls.includes(groupIndex)),
+      "groups with blocking warnings are retried instead of being treated as cached",
     );
     assert.deepEqual(
       warmResult.assurance_observations.progress[0].scope_provenance,
       jobResult.assurance_observations.progress[0].scope_provenance,
     );
     // The controlled response also claims the row's due date as its cut-off,
-    // so this partial group must remain failed and non-reusable.
+    // so this group keeps its validated rows but carries a blocking warning
+    // and stays retryable.
     const targetGroup = [...store.rows.values()].find(
       (row) =>
         targetRow.reference.chunkIndex >= row.chunkStartIndex &&
         targetRow.reference.chunkIndex <= row.chunkEndIndex,
     );
     assert.ok(targetGroup, "the target row belongs to a persisted extraction group");
-    assert.equal(targetGroup.status, "failed");
-    assert.equal(targetGroup.result, null);
+    assert.equal(targetGroup.status, "completed");
+    assert.ok(targetGroup.result, "the validated rows stay checkpointed");
+    assert.ok(
+      targetGroup.result.quality_warnings.length > 0,
+      "the rejected row is still reported as a warning",
+    );
 
     const negativeCapture = { targetSourceId: targetRow.reference.sourceId };
     const negative = await withLocalOllama(

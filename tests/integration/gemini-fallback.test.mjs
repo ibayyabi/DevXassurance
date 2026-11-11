@@ -135,7 +135,13 @@ test("a structural failure never triggers the Gemini fallback", async () => {
       { async loadGroups() { return []; }, async saveGroup(row) { savedRows.push(row); } },
     );
     assert.equal(counts.gemini, 0, "structural failures never call the fallback");
-    assert.ok(savedRows.some((row) => row.status === "failed"), "the structural failure stays checkpointed failed");
+    const structuralRow = savedRows.find((row) => row.status === "completed");
+    assert.ok(structuralRow, "the warned group keeps its validated rows in the checkpoint");
+    assert.match(
+      structuralRow.result.quality_warnings.join(" "),
+      /formula|freshness/i,
+      "the structural warning stays visible in the checkpointed result",
+    );
   } finally {
     globalThis.fetch = saved;
     for (const key of keys) {
