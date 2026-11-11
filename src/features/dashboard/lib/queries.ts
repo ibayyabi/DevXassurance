@@ -26,6 +26,20 @@ export type AutomaticSnapshotState = {
       explanation: string | null;
       severity: string | null;
     }[];
+    /** Planned/actual reported progress per document scope for this cut-off. */
+    progress: {
+      scopeLevel: "project" | "wbs" | "unknown";
+      scopeLabel: string | null;
+      asOfDate: string | null;
+      periodLabel: string | null;
+      plannedPercent: number | null;
+      actualPercent: number | null;
+      variancePercentPoints: number | null;
+      condition: string;
+      reason: string | null;
+    }[];
+    /** True only when the project's progress RAG rule carries an approval. */
+    progressRuleApproved: boolean;
     actions: { domain: string; title: string; priority: string | null; status: string | null }[];
     evidenceGaps: { document_id?: string; document_title?: string; reason: string }[];
     sourceVersions: { document_id?: string; role?: string; content_hash?: string | null }[];
@@ -44,6 +58,7 @@ type SnapshotRow = {
   actions: unknown;
   evidence_gaps: unknown;
   source_versions: unknown;
+  metadata?: unknown;
   published_at: string;
 };
 
@@ -59,7 +74,55 @@ type SnapshotAction = NonNullable<AutomaticSnapshotState["snapshot"]>["actions"]
 type SnapshotGap = NonNullable<AutomaticSnapshotState["snapshot"]>["evidenceGaps"][number];
 type SnapshotSource = NonNullable<AutomaticSnapshotState["snapshot"]>["sourceVersions"][number];
 
+type SnapshotProgressRow = NonNullable<AutomaticSnapshotState["snapshot"]>["progress"][number];
+
+type RawProgressStatus = {
+  scopeLevel?: unknown;
+  scopeLabel?: unknown;
+  asOfDate?: unknown;
+  periodLabel?: unknown;
+  planned?: { percent?: unknown } | null;
+  actual?: { percent?: unknown } | null;
+  variancePercentPoints?: unknown;
+  condition?: unknown;
+  reason?: unknown;
+};
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function textOrNull(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function mapProgressStatus(row: RawProgressStatus): SnapshotProgressRow {
+  const scopeLevel =
+    row.scopeLevel === "project" || row.scopeLevel === "wbs" ? row.scopeLevel : "unknown";
+  return {
+    scopeLevel,
+    scopeLabel: textOrNull(row.scopeLabel),
+    asOfDate: textOrNull(row.asOfDate),
+    periodLabel: textOrNull(row.periodLabel),
+    plannedPercent: numberOrNull(row.planned?.percent),
+    actualPercent: numberOrNull(row.actual?.percent),
+    variancePercentPoints: numberOrNull(row.variancePercentPoints),
+    condition: textOrNull(row.condition) ?? "unassessed",
+    reason: textOrNull(row.reason),
+  };
+}
+
 function mapSnapshot(row: SnapshotRow): NonNullable<AutomaticSnapshotState["snapshot"]> {
+  const results = (
+    row.metadata as { results?: Record<string, unknown> } | null | undefined
+  )?.results ?? {};
+  const progressStatuses = Array.isArray(results.progress_computed_statuses)
+    ? (results.progress_computed_statuses as RawProgressStatus[]).map(mapProgressStatus)
+    : [];
+  const rule = results.progress_rag_rule as
+    | { rule_version?: unknown; approved_by?: unknown; approved_at?: unknown }
+    | null
+    | undefined;
   return {
     id: row.id,
     cutoff: row.cutoff,
@@ -68,6 +131,13 @@ function mapSnapshot(row: SnapshotRow): NonNullable<AutomaticSnapshotState["snap
     attemptId: row.attempt_id,
     fingerprint: row.fingerprint,
     findings: Array.isArray(row.findings) ? (row.findings as SnapshotFinding[]) : [],
+    progress: progressStatuses,
+    progressRuleApproved: Boolean(
+      rule &&
+        textOrNull(rule.rule_version) &&
+        textOrNull(rule.approved_by) &&
+        textOrNull(rule.approved_at),
+    ),
     actions: Array.isArray(row.actions) ? (row.actions as SnapshotAction[]) : [],
     evidenceGaps: Array.isArray(row.evidence_gaps) ? (row.evidence_gaps as SnapshotGap[]) : [],
     sourceVersions: Array.isArray(row.source_versions)

@@ -59,12 +59,15 @@ export function UsableOverview({
   reviews,
   documents,
   publishedEvidence,
+  automaticProgressReported = false,
 }: {
   projectId: string;
   projectName: string;
   review: AssuranceReview | null;
   reviews: AssuranceReview[];
   documents: AssuranceDocument[];
+  /** True when the automatic per-document progress table already reports rows. */
+  automaticProgressReported?: boolean;
   /**
    * Published observations of the project, independent of any review. Present
    * whenever the page can show evidence without a current review: no review
@@ -291,6 +294,7 @@ export function UsableOverview({
         rule={computedProgress.rule}
         gated={computedProgress.gated}
         claims={ragClaims}
+        automaticProgressReported={automaticProgressReported}
       />
 
       <section className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.8fr)_minmax(320px,0.8fr)]">

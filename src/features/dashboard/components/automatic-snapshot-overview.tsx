@@ -3,6 +3,12 @@ import { RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
 import { SectionCard } from "@/components/ui/section-card";
 import { StatusPill, type StatusTone } from "@/components/ui/status-pill";
 import type { AutomaticSnapshotState } from "@/features/dashboard/lib/queries";
+import { AutomaticProgressComparison } from "@/features/dashboard/components/automatic-progress-comparison";
+import {
+  findingHeadlineLabel,
+  groupEvidenceGaps,
+  summarizeEvidenceExplanation,
+} from "@/features/dashboard/lib/gap-reasons";
 
 const MONTHS = [
   "Januari", "Februari", "Maret", "April", "Mei", "Juni",
@@ -89,6 +95,7 @@ export function AutomaticSnapshotOverview({
             const condition =
               findingConditionLabels[finding.condition] ??
               { label: finding.condition, tone: "neutral" as StatusTone };
+            const explanation = summarizeEvidenceExplanation(finding.explanation);
             return (
               <li key={`${finding.domain}-${finding.headline}`} className="rounded-xl border border-ui-border bg-base p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -99,9 +106,29 @@ export function AutomaticSnapshotOverview({
                     {condition.label}
                   </StatusPill>
                 </div>
-                <p className="mt-2 text-sm font-medium text-ink">{finding.headline}</p>
+                <p className="mt-2 text-sm font-medium text-ink">
+                  {findingHeadlineLabel(finding.headline)}
+                </p>
+                {explanation.summary && (
+                  <p className="mt-1 text-xs leading-5 text-ink-muted">{explanation.summary}</p>
+                )}
+                {explanation.groups.length > 0 && (
+                  <ul className="mt-1 space-y-0.5 text-xs leading-5 text-ink-muted">
+                    {explanation.groups.map((group) => (
+                      <li key={`${group.documentTitle ?? "gap"}-${group.reason}`}>
+                        {group.documentTitle ? <span className="font-medium text-ink">{group.documentTitle}: </span> : null}
+                        {group.count} grup · {group.reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {finding.explanation && (
-                  <p className="mt-1 text-xs leading-5 text-ink-muted">{finding.explanation}</p>
+                  <details className="mt-1 text-xs text-ink-muted">
+                    <summary className="min-h-9 cursor-pointer font-medium text-ink">
+                      Rincian teknis
+                    </summary>
+                    <p className="mt-1 break-words leading-5">{finding.explanation}</p>
+                  </details>
                 )}
               </li>
             );
@@ -114,19 +141,41 @@ export function AutomaticSnapshotOverview({
         </p>
       )}
 
+      {snapshot && (
+        <AutomaticProgressComparison
+          rows={snapshot.progress}
+          cutoff={snapshot.cutoff}
+          cutoffLabel={formatCutoff(snapshot.cutoff)}
+          ruleApproved={snapshot.progressRuleApproved}
+        />
+      )}
+
       {snapshot && snapshot.evidenceGaps.length > 0 && (
         <details className="mt-4 text-xs text-ink-muted">
           <summary className="min-h-9 cursor-pointer font-medium text-ink">
             Kesenjangan bukti ({snapshot.evidenceGaps.length})
           </summary>
           <ul className="mt-1 list-disc space-y-1 pl-4">
-            {snapshot.evidenceGaps.map((gap, index) => (
-              <li key={`${gap.document_id ?? "gap"}-${index}`}>
-                {gap.document_title ? <span className="font-semibold">{gap.document_title}: </span> : null}
-                {gap.reason}
+            {groupEvidenceGaps(snapshot.evidenceGaps).map((gap) => (
+              <li key={`${gap.documentTitle ?? "gap"}-${gap.reason}`}>
+                {gap.documentTitle ? <span className="font-semibold">{gap.documentTitle}: </span> : null}
+                {gap.count} grup · {gap.reason}
               </li>
             ))}
           </ul>
+          <details className="mt-1">
+            <summary className="min-h-9 cursor-pointer font-medium text-ink">
+              Rincian teknis (teks asli)
+            </summary>
+            <ul className="mt-1 list-disc space-y-1 pl-4">
+              {snapshot.evidenceGaps.map((gap, index) => (
+                <li key={`${gap.document_id ?? "gap"}-${index}`} className="break-words">
+                  {gap.document_title ? <span className="font-semibold">{gap.document_title}: </span> : null}
+                  {gap.reason}
+                </li>
+              ))}
+            </ul>
+          </details>
         </details>
       )}
 

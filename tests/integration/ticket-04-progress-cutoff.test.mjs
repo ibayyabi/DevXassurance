@@ -665,3 +665,123 @@ test("project progress status is never synthesized by rolling up WBS observation
   );
   assert.ok(statuses.every((status) => status.scopeLevel === "wbs"));
 });
+
+// Three subcontractor workbooks each report their own project total for the
+// same cut-off (SB01 18.13/20.40, SB02 14.25/6, SB03 17.25/8). Those are
+// separate reported totals, not one conflicting value: each is scoped by its
+// source document and keeps a source title as its label.
+const documentRef = (documentId, documentTitle) => ({
+  observationId: `${documentId}-observation`,
+  documentId,
+  documentTitle,
+  sourceContentHash: "c".repeat(64),
+  parserVersion: "document-parser/25",
+  contractVersion: "pmo-assurance-observations/1",
+  evidenceChunkIndex: 0,
+  pageNumber: null,
+  sectionLabel: "Weekly Report",
+  sourceLocation: { sheetName: "Weekly Report", cellRangeStart: "D8", cellRangeEnd: "D8" },
+  excerpt: "Planned % / Actual %",
+});
+
+const documentProgress = (documentId, documentTitle, measureKind, percent) =>
+  progress({
+    role: "current",
+    measureKind,
+    percent,
+    periodLabel: "W5",
+    periodBasis: "weekly",
+    asOfDate: "2026-10-16",
+    sourceRef: documentRef(documentId, documentTitle),
+  });
+
+const threeDocumentProjects = [
+  ["doc-sb01", "SB01_Alarm.xlsx", 18.13, 20.4],
+  ["doc-sb02", "SB02_Kamera.xlsx", 14.25, 6],
+  ["doc-sb03", "SB03_Akses.xlsx", 17.25, 8],
+];
+
+test("project progress from three documents is reported per document, not as one conflict", () => {
+  const observations = threeDocumentProjects.flatMap(([documentId, title, planned, actual]) => [
+    documentProgress(documentId, title, "planned", planned),
+    documentProgress(documentId, title, "actual", actual),
+  ]);
+  const results = buildProgressComparison({
+    observations,
+    cutoffDate: "2026-10-16",
+    wbsMappings: [],
+  });
+  const actuals = results.filter((result) => result.measureKind === "actual");
+  assert.equal(actuals.length, 3, "one scope per reporting document");
+  assert.deepEqual(
+    actuals.map((result) => result.scopeLabel).sort(),
+    ["SB01_Alarm.xlsx", "SB02_Kamera.xlsx", "SB03_Akses.xlsx"],
+  );
+  assert.ok(actuals.every((result) => result.current !== null));
+  assert.ok(actuals.every((result) => result.scopeLevel === "project"));
+  assert.ok(
+    results.every((result) => !result.gaps.some((gap) => gap.reason === "conflicting_observations")),
+    "distinct documents are not a conflicting value",
+  );
+
+  const statuses = buildProgressComputedStatuses({
+    observations,
+    wbsMappings: [],
+    cutoffDate: "2026-10-16",
+    rule: approvedRule,
+  });
+  assert.equal(statuses.length, 3);
+  assert.ok(statuses.every((status) => status.reason === null));
+  const varianceByLabel = Object.fromEntries(
+    statuses.map((status) => [status.scopeLabel, Number(status.variancePercentPoints.toFixed(2))]),
+  );
+  assert.deepEqual(varianceByLabel, {
+    "SB01_Alarm.xlsx": 2.27,
+    "SB02_Kamera.xlsx": -8.25,
+    "SB03_Akses.xlsx": -9.25,
+  });
+});
+
+test("two conflicting totals inside one document stay a conflict", () => {
+  const observations = [
+    documentProgress("doc-sb01", "SB01_Alarm.xlsx", "planned", 18.13),
+    documentProgress("doc-sb01", "SB01_Alarm.xlsx", "actual", 20.4),
+    documentProgress("doc-sb01", "SB01_Alarm.xlsx", "actual", 18),
+  ];
+  const results = buildProgressComparison({
+    observations,
+    cutoffDate: "2026-10-16",
+    wbsMappings: [],
+  });
+  const actual = results.find((result) => result.measureKind === "actual");
+  assert.equal(actual.current, null);
+  assert.ok(actual.gaps.some((gap) => gap.reason === "conflicting_observations"));
+
+  const status = buildProgressComputedStatuses({
+    observations,
+    wbsMappings: [],
+    cutoffDate: "2026-10-16",
+    rule: approvedRule,
+  })[0];
+  assert.equal(status.condition, "unassessed");
+  assert.equal(status.reason, "conflicting_observations");
+});
+
+test("two documents reporting the same total stay separate without a double claim", () => {
+  const observations = [
+    documentProgress("doc-a", "A.xlsx", "planned", 18.13),
+    documentProgress("doc-a", "A.xlsx", "actual", 20.4),
+    documentProgress("doc-b", "B.xlsx", "planned", 18.13),
+    documentProgress("doc-b", "B.xlsx", "actual", 20.4),
+  ];
+  const results = buildProgressComparison({
+    observations,
+    cutoffDate: "2026-10-16",
+    wbsMappings: [],
+  });
+  const actuals = results.filter((result) => result.measureKind === "actual");
+  assert.equal(actuals.length, 2);
+  assert.deepEqual(actuals.map((result) => result.scopeLabel).sort(), ["A.xlsx", "B.xlsx"]);
+  assert.ok(actuals.every((result) => result.current?.percent === 20.4));
+  assert.ok(results.every((result) => result.gaps.length === 0));
+});

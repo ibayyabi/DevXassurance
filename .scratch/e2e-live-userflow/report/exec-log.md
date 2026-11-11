@@ -889,3 +889,11 @@ At `04:26:04Z` (elapsed `43m56s`), still `processing`, job attempt `2`, lease th
 ### R4 n8n execution status — 2026-11-11 04:49 UTC
 
 - n8n execution table’s last-12-hour aggregate showed no `error` executions; at query time, five polling executions and one automatic-assessment execution were `running`. All five R4 documents were already terminal. The periodic workflows were left enabled; no process or workflow was stopped.
+### R5 per-document progress and Indonesian overview — 2026-11-11 06:06 UTC
+
+- `schedule-comparison.ts`: project-scoped progress from ≥2 documents at the same dated cut-off is scoped per document (`project::doc:<documentId>::<kind>`, label = document title); a single document's conflicting totals still yield `conflicting_observations`. Applied to both `buildProgressComparison` and `buildProgressComputedStatuses`.
+- Overview reads `metadata.results.progress_computed_statuses` through the existing snapshot RPC; new table `automatic-progress-comparison.tsx` shows planned/actual/variance per document. Validator gap text is summarized in Indonesian and grouped per document; raw text stays in `<details>` only.
+- Tests: `node --test tests/integration/*.test.mjs` → 430/430 pass (5 new). `npm run build` exit 0; production server restarted.
+- Recompute through the official path: `enqueue_assurance_assessment` generation 6 → `POST /api/internal/assurance/assessment` published snapshot `0ad8169a-d6c4-41b2-b7a9-99b7aa855958` at `05:58:03.628972 UTC` (partial). Generation 5 superseded.
+- DB: three project scopes labelled with the SB01/SB02/SB03 filenames, W5 planned/actual 18.13/20.4, 14.25/6, 17.25/8, variances +2.27/−8.25/−9.25 pp, statuses `unassessed`/`no_approved_rule`; zero project-scope `conflicting_observations`.
+- UI `?assessment=2026-10-16`: table has 3 rows and the six numbers; no `Source chunks`, `candidate-only`, or raw validator sentence visible. Mobile-width check (444 px) has no horizontal page overflow. Screenshot: `shot-original-r5-overview.png`. S4 passes.

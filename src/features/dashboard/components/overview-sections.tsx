@@ -28,6 +28,7 @@ import {
   evidencePeriodLabel,
   formatPeriodLabel,
 } from "@/features/dashboard/lib/overview";
+import { localizeGapText } from "@/features/dashboard/lib/gap-reasons";
 
 const roleLabels = {
   baseline: "Baseline",
@@ -255,6 +256,8 @@ export function DomainSummarySection({ summaries }: { summaries: DomainSummary[]
       <div className="grid gap-4 lg:grid-cols-3">
         {summaries.map((summary) => {
           const Icon = domainIcons[summary.domain];
+          const gapText = localizeGapText(summary.gapReason);
+          const gapTextLocalized = gapText !== summary.gapReason;
           return (
             <article key={summary.domain} className="min-w-0 rounded-xl border border-ui-border bg-base p-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -280,8 +283,16 @@ export function DomainSummarySection({ summaries }: { summaries: DomainSummary[]
                 <div>
                   <dt className="font-medium text-ink-muted">Alasan gap</dt>
                   <dd className="mt-1 leading-5 text-ink-muted">
-                    {summary.gapReason ?? "Tidak ada gap yang dicatat untuk pembanding ini."}
+                    {gapText ?? "Tidak ada gap yang dicatat untuk pembanding ini."}
                   </dd>
+                  {gapTextLocalized && summary.gapReason && (
+                    <details className="mt-1 text-xs">
+                      <summary className="min-h-9 cursor-pointer font-medium text-ink">
+                        Rincian teknis (teks asli)
+                      </summary>
+                      <p className="mt-1 break-words leading-5 text-ink-muted">{summary.gapReason}</p>
+                    </details>
+                  )}
                 </div>
               </dl>
               {summary.warnings.length > 0 && (
@@ -375,12 +386,15 @@ export function ProgressOverviewSection({
   rule,
   gated,
   claims,
+  automaticProgressReported = false,
 }: {
   scopes: ProgressScopeView[];
   statuses: ComputedProgressView[];
   rule: ProgressRagRule | null;
   gated: boolean;
   claims: RagClaimView[];
+  /** True when the automatic per-document table already reports progress. */
+  automaticProgressReported?: boolean;
 }) {
   const ruleNote = rule
     ? [
@@ -407,10 +421,12 @@ export function ProgressOverviewSection({
       }
     >
       {scopes.length === 0 ? (
-        <EmptyState
-          title="Belum ada progres yang dilaporkan"
-          description="Jalankan analisis dengan bukti yang menyebutkan persentase progres proyek atau WBS."
-        />
+        automaticProgressReported ? null : (
+          <EmptyState
+            title="Belum ada progres yang dilaporkan"
+            description="Jalankan analisis dengan bukti yang menyebutkan persentase progres proyek atau WBS."
+          />
+        )
       ) : (
         <ul className="space-y-3">
           {scopes.map((scope) => (

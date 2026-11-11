@@ -52,6 +52,13 @@ async function DashboardContent({
     getAutomaticAssessmentSnapshot(projectId, assessmentParam ?? null),
     getAutomaticAssessmentPeriods(projectId),
   ]);
+  const automaticProgressReported = Boolean(
+    automatic.snapshot?.progress.some(
+      (row) =>
+        row.scopeLevel === "project" &&
+        row.asOfDate === automatic.snapshot?.cutoff,
+    ),
+  );
 
   return (
     <>
@@ -72,6 +79,7 @@ async function DashboardContent({
         reviews={reviews}
         documents={documents}
         publishedEvidence={publishedEvidence}
+        automaticProgressReported={automaticProgressReported}
       />
     </>
   );

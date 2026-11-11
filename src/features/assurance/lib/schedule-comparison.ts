@@ -270,34 +270,89 @@ export type ProgressScopeResult = {
   gaps: ProgressComparisonGap[];
 };
 
+function progressKind(observation: ProgressObservation): "planned" | "actual" | "unspecified" {
+  return observation.measureKind === "actual" || observation.measureKind === "planned"
+    ? observation.measureKind
+    : "unspecified";
+}
+
+/**
+ * Project-scoped percentages reported by more than one document on the same
+ * dated cut-off are separate reported totals (each workbook reports its own
+ * work package), not one conflicting value. Splitting is allowed only when at
+ * least two distinct documents report the same measure kind on that same
+ * cut-off; a single document's two differing totals remain a conflict.
+ */
+function projectDocumentSplitGroups(
+  observations: readonly ProgressObservation[],
+): ReadonlySet<string> {
+  const documents = new Map<string, Set<string>>();
+  observations.forEach((observation) => {
+    if (observation.scopeLevel !== "project" || !observation.asOfDate) return;
+    const documentId = observation.sourceRef?.documentId;
+    if (!documentId) return;
+    const group = `${observation.asOfDate}::${progressKind(observation)}`;
+    const ids = documents.get(group) ?? new Set<string>();
+    ids.add(documentId);
+    documents.set(group, ids);
+  });
+  return new Set(
+    [...documents].filter(([, ids]) => ids.size > 1).map(([group]) => group),
+  );
+}
+
+function projectDocumentScope(
+  observation: ProgressObservation,
+  kind: ProgressObservation["measureKind"],
+  splitGroups: ReadonlySet<string>,
+): { documentId: string; key: string; label: string } | null {
+  if (observation.scopeLevel !== "project" || !observation.asOfDate) return null;
+  const documentId = observation.sourceRef?.documentId;
+  if (!documentId || !splitGroups.has(`${observation.asOfDate}::${kind}`)) return null;
+  const title = observation.sourceRef?.documentTitle?.trim();
+  return {
+    documentId,
+    key: `project::doc:${documentId}::${kind}`,
+    // ponytail: scope label is the source document title; upgrade to an
+    // explicit subsystem label when that concept exists in the domain.
+    label: title || `Dokumen ${documentId.slice(0, 8)}`,
+  };
+}
+
 function progressScopeKey(
   observation: ProgressObservation,
   wbsMappings: readonly WbsMapping[],
   index: number,
-) {
-  const kind =
-    observation.measureKind === "actual" || observation.measureKind === "planned"
-      ? observation.measureKind
-      : "unspecified";
-  if (observation.scopeLevel === "project") return { key: `project::${kind}`, label: null as string | null };
+  splitGroups: ReadonlySet<string>,
+): { key: string; label: string | null; documentId: string | null } {
+  const kind = progressKind(observation);
+  if (observation.scopeLevel === "project") {
+    const documentScope = projectDocumentScope(observation, kind, splitGroups);
+    return documentScope
+      ? { key: documentScope.key, label: documentScope.label, documentId: documentScope.documentId }
+      : { key: `project::${kind}`, label: null, documentId: null };
+  }
   if (observation.scopeLevel === "unknown") {
     return {
       key: `unknown::${observation.role}::${observation.sourceRef?.observationId ?? index}`,
       label: null,
+      documentId: null,
     };
   }
   if (!observation.scopeLabel) {
     return {
       key: `unlabeled-wbs::${observation.role}::${observation.sourceRef?.observationId ?? index}`,
       label: null,
+      documentId: null,
     };
   }
   const canonical = canonicalWbsLabel(observation.scopeLabel, wbsMappings);
   return canonical
-    ? { key: `wbs::${canonical}::${kind}`, label: canonical }
+    ? { key: `wbs::${canonical}::${kind}`, label: canonical, documentId: null }
     : {
         key: `unmapped-wbs::${observation.role}::${observation.sourceRef?.observationId ?? index}`,
         label: null,
+        documentId: null,
       };
 }
 
@@ -359,8 +414,9 @@ export function buildProgressComparison(input: {
   cutoffDate?: string | null;
 }): ProgressScopeResult[] {
   const scopes = new Map<string, ProgressScopeEntry>();
+  const splitGroups = projectDocumentSplitGroups(input.observations);
   input.observations.forEach((observation, index) => {
-    const { key, label } = progressScopeKey(observation, input.wbsMappings, index);
+    const { key, label } = progressScopeKey(observation, input.wbsMappings, index, splitGroups);
     addProgressCandidate(scopes, observation, key, label, input.cutoffDate ?? null);
   });
 
@@ -615,11 +671,14 @@ export function buildProgressComputedStatuses(input: {
     typeof redBelow === "number" && Number.isFinite(redBelow) &&
     redBelow >= -100 && redBelow <= 100 && redBelow < amberBelow;
   const entries = new Map<string, ProgressStatusEntry>();
+  const splitGroups = projectDocumentSplitGroups(input.observations);
   input.observations.forEach((observation, index) => {
     if (observation.role !== "current") return;
-    const scope = progressScopeKey(observation, input.wbsMappings, index);
+    const scope = progressScopeKey(observation, input.wbsMappings, index, splitGroups);
     const scopeKey = observation.scopeLevel === "project"
-      ? "project"
+      ? scope.documentId
+        ? `project::doc:${scope.documentId}`
+        : "project"
       : observation.scopeLevel === "wbs" && scope.label
         ? `wbs::${scope.label}`
         : `unknown::${observation.role}::${observation.sourceRef?.observationId ?? index}`;

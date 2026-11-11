@@ -58,8 +58,17 @@ Tes (tambahkan di `tests/integration/ticket-03-schedule-comparison.test.mjs` ata
 6. Tulis `final-e2e-report-original-r5.md`: S1–S7, bukti DB + UI, durasi, hasil suite.
 7. `graphify update .`.
 
+## T3b — Nama tampilan (tambahan, kecil)
+- Label cakupan di tabel progres dibersihkan hanya saat TAMPIL (tidak disimpan): buang awalan angka+garis bawah, ekstensi, dan kata "Weekly"/"Subcontractor"; garis bawah → spasi. Mis. `02_Kamera_Pengawas_Subcontractor_Weekly.xlsx` → "Kamera Pengawas". Bila hasil kosong, pakai judul asli. Satu fungsi kecil + satu tes.
+
+## T6 — Selidiki budget/risk/schedule dengan dua dokumen lengkap (hanya baca + lapor, TANPA ubah kode)
+Pertanyaan: bila dua dokumen sama-sama memuat budget, risk, dan plan/milestone untuk minggu yang sama, apa yang dilakukan mesin dan Overview?
+- Gunakan fixture/tes yang sudah ada atau data snapshot a611e313… (jangan unggah apa pun ke proyek E2E). Telusuri `schedule-comparison.ts` (`groupByCanonical`, label milestone yang bertabrakan seperti "Finish" ×N), builder budget/WBS, dan risk (`pmo_risk_observations_v2`, `prior_risk_snapshot`).
+- Untuk tiap domain jawab: dikelompokkan menurut apa (file, cakupan, label)? Apakah dua dokumen digabung, dijumlahkan, atau dianggap konflik? Apa yang tampil di Overview?
+- Keluaran: `.scratch/e2e-live-userflow/report/T6-cross-document-domains.md` berisi tabel domain × perilaku, bukti `file:baris`, dan daftar rekomendasi perbaikan berperingkat. Jangan memperbaiki apa pun; keputusan perbaikan ada pada user.
+
 ## Di luar lingkup
-- Konsep subsistem eksplisit (opsi 2): migrasi, UI konfirmasi, label subsistem.
+- Konsep subsistem eksplisit (opsi 2): migrasi, UI konfirmasi, label subsistem. DIPUTUSKAN dilupakan untuk saat ini; label = judul dokumen yang dibersihkan (T3b).
 - Rollup WBS menjadi total proyek; verdict kesehatan proyek tanpa aturan RAG yang disetujui.
 - Perbaikan B2 `/trends`, B4 recompute grup bergaris peringatan, B5 biaya HPS 0, B6 ringkasan eksekutif tidak valid, KEGIATAN yang lama.
 - Pengaturan model/concurrency (sudah dikerjakan: `glm-5.3-flash`, `XASS_PROVIDER_CONCURRENCY=4` disetel user di `.env.local`).

@@ -39,6 +39,25 @@ test("automatic snapshot read goes through the member-gated RPC with project sco
       findings: [{ domain: "budget", condition: "more_evidence_required", headline: "Gap", explanation: "x", severity: "information" }],
       actions: [], evidence_gaps: [{ document_id: "doc-1", document_title: "W42.xlsx", reason: "period unproven" }],
       source_versions: [{ document_id: "doc-1", role: "current", content_hash: "a".repeat(64) }],
+      metadata: {
+        results: {
+          progress_rag_rule: null,
+          progress_computed_statuses: [
+            {
+              scopeLevel: "project", scopeLabel: "SB01.xlsx", asOfDate: "2026-10-16",
+              periodLabel: "W5",
+              planned: { percent: 18.13 }, actual: { percent: 20.4 },
+              variancePercentPoints: 2.27, condition: "unassessed", reason: "no_approved_rule",
+            },
+            {
+              scopeLevel: "project", scopeLabel: "SB02.xlsx", asOfDate: "2026-10-16",
+              periodLabel: "W5",
+              planned: { percent: 14.25 }, actual: { percent: 6 },
+              variancePercentPoints: -8.25, condition: "unassessed", reason: "no_approved_rule",
+            },
+          ],
+        },
+      },
       published_at: "2026-11-07T01:00:00Z",
     },
     job: { generation: 3, published_generation: 2 },
@@ -62,6 +81,13 @@ test("automatic snapshot read goes through the member-gated RPC with project sco
   assert.equal(typed.pending, true, "a queued re-derivation stays visible");
   assert.equal(typed.snapshot.status, "partial");
   assert.equal(typed.snapshot.findings[0].domain, "budget");
+  // Reported progress is lifted from the snapshot metadata, never re-queried.
+  assert.equal(typed.snapshot.progress.length, 2);
+  assert.deepEqual(
+    typed.snapshot.progress.map((row) => `${row.scopeLabel}:${row.plannedPercent}:${row.actualPercent}:${row.variancePercentPoints}`),
+    ["SB01.xlsx:18.13:20.4:2.27", "SB02.xlsx:14.25:6:-8.25"],
+  );
+  assert.equal(typed.snapshot.progressRuleApproved, false);
 });
 
 test("a project with no queue rows reads as none, never as an empty failure", async () => {
@@ -155,4 +181,42 @@ test("the automatic overview component stays honest and accessible", () => {
   assert.match(component, /Pembaruan berjalan/);
   // Gaps remain gaps.
   assert.match(component, /Kesenjangan bukti/);
+});
+
+test("a validation sentence before a filename never becomes a document title", () => {
+  const gaps = load("src/features/dashboard/lib/gap-reasons.ts", {});
+  const summary = gaps.summarizeEvidenceExplanation(
+    "No milestone has both an approved baseline date and a reported forecast date. " +
+    "assurance_observations.milestones[1].scope_label must be supported by a structural scope source. " +
+    "Coverage gap: 02_Kamera_Pengawas_Subcontractor_Weekly.xlsx: " +
+    "Source chunks 4-5: This group contains a candidate-only ambiguous worksheet interpretation.",
+  );
+  assert.deepEqual(summary.groups, [
+    { documentTitle: "02_Kamera_Pengawas_Subcontractor_Weekly.xlsx", reason: "lembar kerja ambigu belum dikonfirmasi", count: 1 },
+  ]);
+});
+
+test("validator gap text is summarized in Indonesian and grouped per document", () => {
+  const gaps = load("src/features/dashboard/lib/gap-reasons.ts", {});
+  const explanation =
+    "No reviewer-accepted project cost baseline is active for this review. A source document's own approved label does not activate a baseline. " +
+    "Coverage gap: KEGIATAN SMART BUILDING.xlsx: " +
+    "Source chunks 0-0: This group contains a candidate-only ambiguous worksheet interpretation. " +
+    "Source chunks 2-2: This group contains a candidate-only ambiguous worksheet interpretation. " +
+    "Source chunks 3-3: A formula result in this source group is unavailable; this group cannot prove that the domain has no value.";
+  const summary = gaps.summarizeEvidenceExplanation(explanation);
+  assert.match(summary.summary, /baseline biaya proyek yang disetujui reviewer/i);
+  assert.deepEqual(summary.groups, [
+    { documentTitle: "KEGIATAN SMART BUILDING.xlsx", reason: "lembar kerja ambigu belum dikonfirmasi", count: 2 },
+    { documentTitle: "KEGIATAN SMART BUILDING.xlsx", reason: "hasil formula tidak tersedia di grup sumber ini", count: 1 },
+  ]);
+  assert.equal(gaps.gapReasonLabel("conflicting_observations"), "Nilai sumber bertentangan; tidak ada yang dipilih");
+  assert.equal(gaps.gapReasonLabel("some unknown engine reason"), gaps.FALLBACK_GAP_LABEL);
+  assert.deepEqual(
+    gaps.groupEvidenceGaps([
+      { document_id: "d1", document_title: "A.xlsx", reason: "reporting_period_not_confirmed" },
+      { document_id: "d1", document_title: "A.xlsx", reason: "reporting_period_not_confirmed" },
+    ]),
+    [{ documentTitle: "A.xlsx", reason: "Periode pelaporan belum dikonfirmasi", count: 2 }],
+  );
 });
