@@ -915,3 +915,19 @@ At `04:26:04Z` (elapsed `43m56s`), still `processing`, job attempt `2`, lease th
 - Cutoff `2026-10-16` generation 4 snapshot `8f55de11-d667-4100-95f3-154ca65fa2be`, `partial`, published `09:00:13.175Z`; source count 4 = three current weekly docs plus KEGIATAN baseline. `coverage_complete=false`; no conflict markers in snapshot progress arrays.
 - Overview at `?assessment=2026-10-16` shows all six values and no raw English validator markers. Three domain cards remain “Perlu bukti tambahan”; progress table says RAG rule not approved, and no aggregate project-health verdict appears. Screenshot: `shot-original-r6-overview.png`.
 - `ai_jobs` and extraction-group tables have zero `not_owned`/lease errors. n8n container logs were empty for the run interval; Next service stdout streams were unavailable through `proc://`. Token usage and recovered transient HTTP-attempt counts are not recorded in result metadata.
+### R7 original-document run — 2026-11-11
+
+- New local project `E2E Original R7 Concurrency 4`, ID `e6b7a63d-2519-40f8-9ba1-6884b48331e8`; branch `development`, HEAD `5ceb4dd6887a3b631d832768d2fc5758e7329119`. Model `glm-5.3-flash`; concurrency 4 supplied as runtime override because `.env.local` does not contain `XASS_PROVIDER_CONCURRENCY`. No code, env, validator, or source workbook edits; no full test suite.
+- Uploaded original SB01, SB02, SB03, then KEGIATAN serially. UI metadata confirmed for all four. All documents reached `needs_review`; no item/fact acceptance and no manual retries.
+
+| Document | Duration | Completed/failed/total groups | Job/group attempts | Terminal 429/5xx/timeout |
+|---|---:|---:|---:|---:|
+| SB01 | 21m30.247s | 28/0/28 | 2/65 | 0/0/0 |
+| SB02 | 7m47.993s | 24/0/24 | 1/36 | 0/0/0 |
+| SB03 | 7m21.538s | 17/0/17 | 1/29 | 0/0/0 |
+| KEGIATAN | 22m24.629s | 31/0/31 | 1/59 | 0/0/0 |
+
+- W5 DB values match the original oracle exactly: SB01 planned/actual 18.13/20.4, SB02 14.25/6, SB03 17.25/8; `W5`, `2026-10-16`, value cells `C8`/`D8`. R7 observations by doc (cost/milestone/risk/progress): SB01 0/1/1/18; SB02 0/1/1/16; SB03 0/0/1/16; KEGIATAN 0/66/0/27. R6 totals were 0/101/3/102; R7 totals 0/68/3/77.
+- Snapshot cutoff `2026-10-16`, generation 4, ID `543ed001-1665-4fe9-87b0-163fcce2227d`, `partial`, `coverage_complete=false`, source count 4. Budget, schedule, and risk findings remain `more_evidence_required`; no current no-risk/no-budget claim. Three completed SB01 warning groups 5, 18, and 22 retain unprocessed coverage as detailed in the R7 report.
+- Overview has the six correct values and clean subsystem labels; English validator text remains only in collapsed technical details, while lower source cards still show raw filenames. The page has no overall verified health verdict. Risk card count matches three DB rows; two sources reuse `R-001` with different descriptions, while snapshot has two canonical risk IDs (potential merge/undercount, not observed double-count).
+- `not_owned`/terminal provider errors are absent from job/group tables. Managed Next stdout and provider-level retry/token telemetry were unavailable. R7 report: `.scratch/e2e-live-userflow/report/final-e2e-report-original-r7.md`; screenshot: `.scratch/e2e-live-userflow/report/shot-original-r7-overview.png`.
