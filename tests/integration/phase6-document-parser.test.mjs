@@ -106,7 +106,7 @@ test("TXT extraction keeps headings and source-linked bounded chunks across long
   for (let index = 1; index <= 24; index += 1) {
     assert.ok(result.chunks.some((chunk) => chunk.chunkText.includes(`PARAGRAPH-${index} `)));
   }
-  assert.equal(result.parserMetadata.parserVersion, "document-parser/23");
+  assert.equal(result.parserMetadata.parserVersion, "document-parser/25");
 });
 test("a single long paragraph is bounded without losing its boundary markers", async () => {
   const paragraph =
@@ -349,6 +349,32 @@ test("XLSX normalizes recognized dates using workbook epoch and flags invalid or
   assert.match(modern.chunks.map((chunk) => chunk.chunkText).join("\n"), /1.*1904-01-02/);
 });
 
+test("formatted XLSX cell citations are exact substrings of their persisted chunk", async () => {
+  const result = await parseDocumentBuffer(
+    "formatted-citations.xlsx",
+    await xlsxPackage(
+      "Budget",
+      `<row r="1">${inlineCell("A1", "Status")}${inlineCell("B1", "Actual")}${inlineCell("C1", "Budget")}</row><row r="2">${inlineCell("A2", "Behind")}<c r="B2" s="1"><v>0.204</v></c><c r="C2" s="2"><v>12345</v></c></row>`,
+      {
+        styles: `<numFmts count="2"><numFmt numFmtId="164" formatCode="0%"/><numFmt numFmtId="165" formatCode="#,##0"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/></cellXfs>`,
+      },
+    ),
+  );
+  assert.equal(result.ok, true, result.ok ? undefined : result.errorMessage);
+  if (!result.ok) return;
+
+  const cellReferences = result.chunks
+    .flatMap((chunk) => (chunk.sourceReferences ?? []).map((source) => ({ chunk, source })))
+    .filter(({ source }) => ["B2", "C2"].includes(source.cell?.cell ?? ""));
+  assert.equal(cellReferences.length, 2);
+  for (const { chunk, source } of cellReferences) {
+    assert.ok(
+      chunk.chunkText.includes(source.text),
+      `${source.cell?.cell} citation must be present verbatim in its chunk`,
+    );
+  }
+});
+
 test("XLSX cell references locate literals exactly and never claim an unresolved formula as a value", async () => {
   const result = await parseDocumentBuffer(
     "cost-cells.xlsx",
@@ -361,7 +387,7 @@ test("XLSX cell references locate literals exactly and never claim an unresolved
 
   assert.equal(result.ok, true, result.ok ? undefined : result.errorMessage);
   if (!result.ok) return;
-  assert.equal(result.parserMetadata.parserVersion, "document-parser/23");
+  assert.equal(result.parserMetadata.parserVersion, "document-parser/25");
 
   const chunk = result.chunks[0];
   const references = chunk.sourceReferences ?? [];
@@ -1225,4 +1251,29 @@ test("a period band is recognised structurally, and a first record with uneven d
   if (!record.ok) return;
   assert.equal(labelOf(record, "B2"), "Start", "the first record is labelled by the header, not consumed as one");
   assert.equal(labelOf(record, "C3"), "Finish");
+});
+
+test("a merged banner above the real header does not label the columns with the sheet title", async () => {
+  const text = (ref, value) => inlineCell(ref, value);
+  const rows = [
+    `<row r="1">${text("A1", "PROJECT TIMELINE & GANTT CHART")}</row>`,
+    `<row r="2">${text("A2", "Kick-off: 18 September 2026 | Closeout: 31 December 2026")}</row>`,
+    `<row r="3">${text("E3", "SEPTEMBER 2026")}${text("F3", "OCTOBER 2026")}</row>`,
+    `<row r="4">${["ID", "Komponen", "Perusahaan", "PIC"].map((v, i) => text(`${"ABCD"[i]}4`, v)).join("")}</row>`,
+    `<row r="5">${numberCell("A5", 1)}${text("B5", "Alarm")}${text("C5", "Indismart")}${text("D5", "Amar")}</row>`,
+    `<row r="6">${numberCell("A6", 2)}${text("B6", "Kamera")}${text("C6", "Indismart")}${text("D6", "Amar")}</row>`,
+    `<row r="7">${numberCell("A7", 3)}${text("B7", "Kontrol")}${text("C7", "LCI")}${text("D7", "Farhan")}</row>`,
+  ].join("");
+  const result = await parseDocumentBuffer(
+    "banner.xlsx",
+    await makeZip({
+      "xl/workbook.xml": `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Gantt" sheetId="1"/></sheets></workbook>`,
+      "xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows}</sheetData><mergeCells><mergeCell ref="A1:D1"/><mergeCell ref="A2:D2"/></mergeCells></worksheet>`,
+    }),
+  );
+  assert.equal(result.ok, true, result.ok ? undefined : result.errorMessage);
+  if (!result.ok) return;
+  const body = result.chunks.map((chunk) => chunk.chunkText).join("\n");
+  assert.match(body, /Komponen: Alarm \| Perusahaan: Indismart \| PIC: Amar/);
+  assert.doesNotMatch(body, /PROJECT TIMELINE & GANTT CHART: Alarm/);
 });
