@@ -29,6 +29,7 @@ import {
   formatPeriodLabel,
 } from "@/features/dashboard/lib/overview";
 import { localizeGapText } from "@/features/dashboard/lib/gap-reasons";
+import { documentDisplayName } from "@/features/dashboard/lib/document-display-name";
 
 const roleLabels = {
   baseline: "Baseline",
@@ -432,7 +433,7 @@ export function ProgressOverviewSection({
           {scopes.map((scope) => (
             <li key={scope.key} className="min-w-0 rounded-xl border border-ui-border bg-base p-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <h3 className="text-sm font-semibold text-ink">{scope.scopeTitle}</h3>
+                <h3 className="text-sm font-semibold text-ink">{documentDisplayName(scope.scopeTitle)}</h3>
                 <span className="text-xs text-ink-muted">
                   {scope.current?.cutoff
                     ? `cut-off ${scope.current.cutoff}`
@@ -465,7 +466,7 @@ export function ProgressOverviewSection({
                   {scope.gaps.map((gap, index) => (
                     <li key={`${scope.key}-gap-${index}`}>
                       {gap.message}
-                      {gap.citation ? ` — ${gap.citation.title}${gap.citation.hash ? ` #${gap.citation.hash.slice(0, 12)}` : ""}` : ""}
+                      {gap.citation ? ` — ${documentDisplayName(gap.citation.title)}${gap.citation.hash ? ` #${gap.citation.hash.slice(0, 12)}` : ""}` : ""}
                     </li>
                   ))}
                 </ul>
@@ -498,7 +499,7 @@ export function ProgressOverviewSection({
                   <li key={status.key} className="rounded-lg border border-ui-border bg-base p-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-ink">
-                        {status.scopeTitle}
+                        {documentDisplayName(status.scopeTitle)}
                         {status.cutoff ? ` · ${status.cutoff}` : ""}
                       </span>
                       <StatusPill tone={progressStatusTone(status.condition)}>
@@ -596,7 +597,7 @@ function ProgressCitations({ scope }: { scope: ProgressScopeView }) {
           <span className="font-medium text-ink">{entry.label}:</span>{" "}
           {entry.citation ? (
             <>
-              {entry.citation.title}
+              {documentDisplayName(entry.citation.title)}
               {entry.citation.location ? ` · ${entry.citation.location}` : ""}
               {entry.citation.hash ? (
                 <>

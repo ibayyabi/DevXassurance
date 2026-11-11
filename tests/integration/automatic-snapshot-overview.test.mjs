@@ -220,3 +220,18 @@ test("validator gap text is summarized in Indonesian and grouped per document", 
     [{ documentTitle: "A.xlsx", reason: "Periode pelaporan belum dikonfirmasi", count: 2 }],
   );
 });
+
+test("document labels are cleaned for display without touching the stored title", () => {
+  const { documentDisplayName } = load("src/features/dashboard/lib/document-display-name.ts", {});
+  assert.equal(documentDisplayName("02_Kamera_Pengawas_Subcontractor_Weekly.xlsx"), "Kamera Pengawas");
+  assert.equal(documentDisplayName("01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx"), "Alarm Kebencanaan");
+  assert.equal(documentDisplayName("03_Kontrol_Akses_Subcontractor_Weekly.xlsx"), "Kontrol Akses");
+  assert.equal(documentDisplayName("KEGIATAN SMART BUILDING.xlsx"), "KEGIATAN SMART BUILDING");
+  assert.equal(
+    documentDisplayName("Subcontractor_Weekly.xlsx"),
+    "Subcontractor_Weekly.xlsx",
+    "an empty result falls back to the original title",
+  );
+  assert.equal(documentDisplayName("Total proyek — Actual"), "Total proyek — Actual");
+  assert.equal(documentDisplayName(null), null);
+});

@@ -1,5 +1,6 @@
 import type { AutomaticSnapshotState } from "@/features/dashboard/lib/queries";
 import { gapReasonLabel } from "@/features/dashboard/lib/gap-reasons";
+import { documentDisplayName } from "@/features/dashboard/lib/document-display-name";
 
 type ProgressRow = NonNullable<AutomaticSnapshotState["snapshot"]>["progress"][number];
 
@@ -82,7 +83,7 @@ export function AutomaticProgressComparison({
                 className="border-t border-ui-border first:border-t-0"
               >
                 <th scope="row" className="px-3 py-2 font-medium text-ink">
-                  {row.scopeLabel ?? "Total proyek"}
+                  {documentDisplayName(row.scopeLabel) ?? "Total proyek"}
                 </th>
                 <td className="px-3 py-2 text-ink-muted">{row.periodLabel ?? "—"}</td>
                 <td className="px-3 py-2 text-ink-muted">{cutoffLabel}</td>
