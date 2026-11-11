@@ -938,7 +938,7 @@ function DocumentRow({
           </label>
           <label className="grid gap-1 text-xs font-medium text-ink-muted">
             Periode pelaporan
-            <Input name="reportingPeriod" type="month" defaultValue={document.confirmedReportingPeriod ?? document.detectedReportingPeriod ?? document.reportingPeriodHint ?? ""} className="h-10" />
+            <Input name="reportingPeriod" type="date" defaultValue={document.confirmedReportingPeriod ?? document.detectedReportingPeriod ?? document.reportingPeriodHint ?? ""} className="h-10" />
           </label>
           <label className="grid gap-1 text-xs font-medium text-ink-muted sm:col-span-2">
             Workstream
@@ -1059,9 +1059,11 @@ function uniqueDocumentValues(
 }
 
 function periodLabel(value: string) {
-  const match = /^(\d{4})-(\d{2})$/.exec(value);
+  const match = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(value);
   if (!match) return value;
-  return new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC", year: "numeric" })
-    .format(new Date(`${match[1]}-${match[2]}-01T00:00:00Z`));
+  const date = new Date(`${match[1]}-${match[2]}-${match[3] ?? "01"}T00:00:00Z`);
+  return new Intl.DateTimeFormat("en", match[3]
+    ? { day: "numeric", month: "long", timeZone: "UTC", year: "numeric" }
+    : { month: "long", timeZone: "UTC", year: "numeric" }).format(date);
 }
 

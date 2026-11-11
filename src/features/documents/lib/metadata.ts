@@ -29,8 +29,9 @@ export function parseOptionalReportingPeriod(value: unknown): string | null {
     const month = Number(candidate.slice(5));
     return month >= 1 && month <= 12 ? `${candidate}-01` : null;
   }
-  const date = parseOptionalDate(candidate);
-  return date ? `${date.slice(0, 7)}-01` : null;
+  // A full date is the report's cut-off and must stay distinct: weekly reports
+  // inside one month are separate assessment periods, not one monthly bucket.
+  return parseOptionalDate(candidate);
 }
 
 export function parseOptionalWorkstream(value: unknown): string | null {

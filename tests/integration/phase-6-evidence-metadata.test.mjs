@@ -58,6 +58,10 @@ test("optional date, reporting period, and workstream remain absent unless suppl
   assert.equal(parseOptionalDate("2026-02-31"), null);
   assert.equal(parseOptionalDate("2026-10-18"), "2026-10-18");
   assert.equal(parseOptionalReportingPeriod("2026-10"), "2026-10-01");
+  // Weekly cut-offs inside one month stay distinct.
+  assert.equal(parseOptionalReportingPeriod("2026-10-09"), "2026-10-09");
+  assert.equal(parseOptionalReportingPeriod("2026-10-16"), "2026-10-16");
+  assert.equal(parseOptionalReportingPeriod("2026-02-31"), null);
   assert.equal(parseOptionalReportingPeriod(null), null);
   assert.equal(parseOptionalWorkstream("  Electrical  "), "Electrical");
   assert.equal(parseOptionalWorkstream("  "), null);
