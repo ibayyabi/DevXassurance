@@ -997,6 +997,56 @@ test("provider concurrency stays bounded across simultaneous document jobs", asy
     assert.equal(maximumActive, 2);
   });
 });
+test("provider concurrency limit follows XASS_PROVIDER_CONCURRENCY", async () => {
+  async function maxActiveWithConcurrency(envValue) {
+    const had = "XASS_PROVIDER_CONCURRENCY" in process.env;
+    const saved = process.env.XASS_PROVIDER_CONCURRENCY;
+    if (envValue === undefined) delete process.env.XASS_PROVIDER_CONCURRENCY;
+    else process.env.XASS_PROVIDER_CONCURRENCY = envValue;
+    try {
+      // Fresh module graph per value: the limit is read once at module load.
+      const fresh = compileModuleGraph(graphSource("../../worker/src/jobs/process-document.ts"));
+      const target = (suffix) => {
+        for (const [sourcePath, entry] of fresh.compiled) {
+          if (sourcePath.includes(suffix)) return entry.target;
+        }
+        throw new Error(`compiled module not found: ${suffix}`);
+      };
+      let run;
+      try {
+        ({ processDocumentJob: run } = await import(pathToFileURL(target("process-document.ts")).href));
+      } finally {
+        for (const { target: compiledTarget } of fresh.compiled.values()) {
+          try { unlinkSync(compiledTarget); } catch {}
+        }
+      }
+      let active = 0;
+      let maximumActive = 0;
+      await withLocalOllama(async (_url, init) => {
+        active += 1;
+        maximumActive = Math.max(maximumActive, active);
+        const prompt = JSON.parse(init.body).messages[1].content;
+        await new Promise((resolve) => setTimeout(resolve, 8));
+        active -= 1;
+        return modelResponse(validModelOutput(prompt));
+      }, async () => {
+        const [first, second] = await Promise.all([
+          run(job(sourceDocument("DOC-A")), memoryGroupStore()),
+          run(job(sourceDocument("DOC-B")), memoryGroupStore()),
+        ]);
+        assert.equal(first.status, "completed");
+        assert.equal(second.status, "completed");
+      });
+      return maximumActive;
+    } finally {
+      if (had) process.env.XASS_PROVIDER_CONCURRENCY = saved;
+      else delete process.env.XASS_PROVIDER_CONCURRENCY;
+    }
+  }
+  assert.equal(await maxActiveWithConcurrency(undefined), 2);
+  assert.equal(await maxActiveWithConcurrency("3"), 3);
+  assert.equal(await maxActiveWithConcurrency("banana"), 2);
+});
 
 test("Ollama Cloud and OpenAI-compatible requests use zero temperature", async () => {
   const envKeys = [

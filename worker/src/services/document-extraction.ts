@@ -471,6 +471,9 @@ function isSourcePeriodValue(value: string) {
 // Metric-label classifiers shared by the fail-closed validator and the
 // deterministic-first derivation, so both agree on what a percent value means.
 const RISK_METRIC_LABEL = /\b(?:risk|likelihood|probability|rating|impact|severity)\b/iu;
+// A planned/baseline percent column is derivable like an actual one; the
+// measure kind is still proven separately from the cited header.
+const PLANNED_PROGRESS_LABEL = /\b(?:planned|rencana)\b/iu;
 const PROGRESS_METRIC_LABEL =
   /\b(?:actual|progress|completion|completed|complete|realisasi|kemajuan)\b/iu;
 // A percent claim's percentage may be carried as percent-shaped text in
@@ -544,7 +547,10 @@ export const EXTRACTION_SCHEMA_VERSION = "phase6-document-extraction/47";
 // naturally invalidates old keys without a schema-version bump.
 const MAX_GROUP_CHARACTERS = Number(process.env.XASS_EXTRACTION_MAX_GROUP_CHARACTERS ?? "10000");
 const MAX_GROUP_CHUNKS = Number(process.env.XASS_EXTRACTION_MAX_GROUP_CHUNKS ?? "3");
-const MAX_CONCURRENT_PROVIDER_REQUESTS = 2;
+const MAX_CONCURRENT_PROVIDER_REQUESTS = Math.min(
+  8,
+  Math.max(1, Number(process.env.XASS_PROVIDER_CONCURRENCY ?? "2") || 2),
+);
 const MAX_GROUP_ATTEMPTS = 2;
 // Exact ownership of each merged group field: the analysis task must return the
 // narrative fields, the domain task the cost/assurance fields. A field absent
@@ -1613,10 +1619,55 @@ async function extractGroupWithCorrection(
     }
   }
 
+  // The model task failed twice, but rows the deterministic pass already proved
+  // against the unchanged validator must not be lost with it. They are kept as
+  // a partial group result that says so; every model-owned field stays empty.
+  const firstDerivedReference = group.chunks.flatMap((chunk) => sourceReferencesForChunk(chunk))[0];
+  if (firstDerivedReference && (derivedObservations.progress.length || derivedObservations.milestones.length)) {
+    const partialNote = "The AI analysis of this group failed; only deterministic structured rows are kept.";
+    const partial = validateGroupExtraction({
+      facts: [],
+      summary: {
+        summary_text: "Deterministic structured derivation only; AI analysis of this group failed.",
+        confidence: 0,
+        quality_warning: partialNote,
+        sources: [{ source_id: firstDerivedReference.sourceId }],
+      },
+      health_snapshots: [],
+      alerts: [],
+      actions: [],
+      cost_observations: [],
+      assurance_observations: {
+        milestones: derivedObservations.milestones,
+        progress: derivedObservations.progress,
+        risk_snapshots: [],
+        risk_register_statements: [],
+      },
+    }, group);
+    if (partial.ok) {
+      partial.value.quality_warnings.push(partialNote);
+      return { value: partial.value, attempts: MAX_GROUP_ATTEMPTS };
+    }
+  }
+
   const error = new Error(lastError) as GroupAttemptError;
   error.attempts = MAX_GROUP_ATTEMPTS;
   error.errorCode = errorCode;
   throw error;
+}
+
+// A scope-unknown row restating a value that a scoped row of the same cell,
+// kind and date already proves adds no evidence; it only lends its period.
+function dropUnscopedDuplicates<T extends ExtractedProgressObservation>(rows: T[]): T[] {
+  const key = (r: T) =>
+    `${r.evidence_chunk_index}\0${JSON.stringify(r.source_location)}\0${r.raw_value}\0${r.measure_kind}\0${r.as_of_date}`;
+  const scoped = new Map(rows.filter((r) => r.scope_level !== "unknown").map((r) => [key(r), r]));
+  return rows.flatMap((r) => {
+    const twin = r.scope_level === "unknown" ? scoped.get(key(r)) : undefined;
+    if (!twin) return [r];
+    if (!twin.period_label && r.period_label) twin.period_label = r.period_label;
+    return [];
+  });
 }
 
 function sourceReferencesForChunk(chunk: ParsedChunk) {
@@ -3363,16 +3414,20 @@ function deterministicCellClaims(group: ChunkGroup): {
         // restatement of the same value adds a duplicate row, not evidence.
         continue;
       }
+      const measureKind = progressMeasureKindFromCue(citedProgressMeasureCue(group, target, percentText));
       progress.push({
         raw_value: percentText,
         percent: numeric,
-        scope_level: scopeFields.scope_level ?? "unknown",
+        // shortcut: a header-proven planned/actual % on a row with its own cut-off
+        // date (weekly report) is treated as project-level; anything less stays unknown.
+        scope_level: scopeFields.scope_level ??
+          (asOfDate !== null && measureKind !== "unspecified" ? "project" : "unknown"),
         scope_label: scopeFields.scope_label ?? null,
         // The measurement kind and the period basis are derived with exactly
         // the proofs the validator applies to this same citation, so the
         // derived row and the validated row can never disagree about what the
         // cited source states.
-        measure_kind: progressMeasureKindFromCue(citedProgressMeasureCue(group, target, percentText)),
+        measure_kind: measureKind,
         // A literal progress RAG label is never inferred from a percent cell:
         // the deterministic pass proves the value, not a source-stated RAG.
         source_rag_claim: null,
@@ -3486,7 +3541,8 @@ function deterministicCellClaims(group: ChunkGroup): {
         const label = cell.label ?? "";
         return RISK_METRIC_LABEL.test(label)
           ? false
-          : !label.trim() || PROGRESS_METRIC_LABEL.test(label) || /^\s*(?:%|percent(?:age)?|persen)\s*$/iu.test(label);
+          : !label.trim() || PROGRESS_METRIC_LABEL.test(label) || PLANNED_PROGRESS_LABEL.test(label) ||
+            /^\s*(?:%|percent(?:age)?|persen)\s*$/iu.test(label);
       });
       for (const cell of percentCells) {
         pushProgressClaim(cell, asOfCandidates, recordDatedCells.length, scopeFields, periodFields);
@@ -4786,6 +4842,9 @@ function validateGroupExtraction(
     citation: SourceCitation | null,
     path: string,
     rowErrors: string[],
+    // Progress alone may cite a row whose *other* cells are unresolved formulas
+    // (Variance/RAG of a weekly report); it then proves its own value cell below.
+    siblingFormulaTolerated = false,
   ) => {
     let excerpt = boundedString(item.excerpt, `${path}.excerpt`, rowErrors, 1200);
     if (citation && excerpt && !citation.excerpt.includes(excerpt)) {
@@ -4793,7 +4852,7 @@ function validateGroupExtraction(
       if (citation.model_excerpt?.includes(excerpt)) excerpt = citation.excerpt;
       else rowErrors.push(`${path}.excerpt is not present in the cited source`);
     }
-    if (citation && excerpt && citationHasUnavailableFormula(group, citation)) {
+    if (citation && excerpt && !siblingFormulaTolerated && citationHasUnavailableFormula(group, citation)) {
       rowErrors.push(`${path}.source cites formula_result_unavailable`);
     }
     return excerpt;
@@ -4921,7 +4980,7 @@ function validateGroupExtraction(
     const periodLabel = nullableBoundedString(item.period_label ?? null, `${path}.period_label`, rowErrors, 200);
     const percentValue = item.percent === null ? null : boundedNumber(item.percent, 0, 100, `${path}.percent`, rowErrors);
     const citation = requiredCitation(item, allowedSources, path, rowErrors, fromCache);
-    const excerpt = excerptFor(item, citation, path, rowErrors);
+    const excerpt = excerptFor(item, citation, path, rowErrors, true);
     if (!["project", "wbs", "unknown"].includes(scopeLevel)) rowErrors.push(`${path}.scope_level is invalid`);
     if (scopeLevel === "wbs" && !scopeLabel) rowErrors.push(`${path}.scope_label is required for WBS scope`);
     if (scopeLevel !== "wbs" && scopeLabel) rowErrors.push(`${path}.scope_label is only valid for WBS scope`);
@@ -4962,6 +5021,17 @@ function validateGroupExtraction(
     const citedPercentText = percentValue === null || percentValue === undefined
       ? false
       : citedPercentTextSupportsClaim(group, citation, rawValue, percentValue);
+    // Tolerated sibling formulas must not hide an unresolved value cell: the
+    // claimed percent cell itself has to be a resolved cell, never a formula
+    // without a usable cache, and a claim that proves no cell stays excluded.
+    if (
+      citation && excerpt && citationHasUnavailableFormula(group, citation) &&
+      (!citedPercentCell || UNAVAILABLE_FORMULA_STATUSES.includes(
+        formulaCacheStatusForSourceCell(group, citation, citedPercentCell) ?? "",
+      ))
+    ) {
+      rowErrors.push(`${path}.source cites formula_result_unavailable`);
+    }
     if (percentValue !== null && percentValue !== undefined && citation && rawValue) {
       const progressSemanticsError = citedProgressPercentSemanticsError(
         group,
@@ -5714,11 +5784,11 @@ function aggregateGroups(
       (item) =>
         `${item.evidence_chunk_index}\0${JSON.stringify(item.source_location)}\0${item.excerpt}\0${item.label}\0${item.raw_date}\0${item.scope_level}\0${item.scope_label ?? ""}\0${item.scope_source_id ?? ""}\0${item.period_label}\0${item.as_of_date}`,
     ),
-    progress: uniqueBy(
+    progress: dropUnscopedDuplicates(uniqueBy(
       groups.flatMap((group) => group.value.assurance_observations.progress),
       (item) =>
         `${item.evidence_chunk_index}\0${JSON.stringify(item.source_location)}\0${item.excerpt}\0${item.raw_value}\0${item.scope_level}\0${item.scope_label ?? ""}\0${item.scope_source_id ?? ""}\0${item.measure_kind}\0${item.period_label}\0${item.as_of_date}\0${JSON.stringify(item.source_rag_claim)}`,
-    ),
+    )),
     risk_snapshots: uniqueBy(
       groups.flatMap((group) => group.value.assurance_observations.risk_snapshots),
       (item) =>

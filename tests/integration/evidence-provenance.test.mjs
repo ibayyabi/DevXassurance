@@ -40,7 +40,9 @@ const CASES = [
 
 function alarmRowFields(text) {
   const fields = new Map(
-    text.split(/\s*\|\s*/).flatMap((part) => {
+    text.split(/\s*\|\s*/).flatMap((rawPart) => {
+      // Cell annotations ("[raw value: …]") are inline since parser v24.
+      const part = rawPart.replace(/\s*\[[^\]]*\]/g, "");
       const separator = part.indexOf(":");
       return separator > 0
         ? [[part.slice(0, separator).trim().toLocaleLowerCase(), part.slice(separator + 1).trim()]]
@@ -455,10 +457,10 @@ test("W4/W5 workbooks preserve literal actual provenance under a prompt-derived 
     );
 
     const sourceReferences = parsed.chunks.flatMap((chunk) => chunk.sourceReferences ?? []);
-    for (const reference of sourceReferences) {
+    for (const chunk of parsed.chunks) for (const reference of chunk.sourceReferences ?? []) {
       assert.ok(
-        reference.text.includes(reference.modelText),
-        `${spec.session} canonical text contains its model-visible text (${reference.sourceId})`,
+        chunk.chunkText.includes(reference.text),
+        `${spec.session} citation is verbatim in its persisted chunk (${reference.sourceId})`,
       );
     }
 
@@ -538,7 +540,7 @@ test("W4/W5 workbooks preserve literal actual provenance under a prompt-derived 
       await processDocumentJob(job(buffer), store),
     );
     assert.equal(jobResult.status, "completed", jobResult.processing_error);
-    assert.equal(jobResult.parser_version, "document-parser/23");
+    assert.equal(jobResult.parser_version, "document-parser/25");
     // The literal actual row survives with its full period/cut-off provenance,
     // alongside the deterministic-first % Complete rows the pass now derives
     // from the Workplan sheet's percent-formatted numeric cells.
@@ -929,7 +931,7 @@ test("a generated XLSX keeps a literal cell while a sibling formula has no cache
     ),
   );
   assert.equal(result.status, "completed", result.processing_error);
-  assert.equal(result.parser_version, "document-parser/23");
+  assert.equal(result.parser_version, "document-parser/25");
   assert.equal(result.processing_status, "needs_review");
   assert.match(result.processing_error ?? "", /Formula results are unavailable/);
   assert.ok(groupCalls > 0);
@@ -949,7 +951,9 @@ test("a generated XLSX keeps a literal cell while a sibling formula has no cache
       item.source_location.cellRangeStart,
       item.source_location.cellRangeEnd,
     ]),
-    [[25, "B2", "B2"]],
+    // The row citation is accepted because its own value cell (B2) is a literal;
+    // the claim citing the formula cell C2 itself stays rejected.
+    [[25, "B2", "B2"], [25, "A2", "C2"]],
   );
   assert.equal(result.facts.some((fact) => fact.extracted_text.includes("Formula")), false);
   assert.equal(result.assurance_observations.progress.some((item) => item.percent === 0), false);
@@ -1866,31 +1870,31 @@ test("row metadata separates the record date, an unrelated due date, and a dupli
     const warnings = result.extraction.quality_warnings.join(" ");
     assert.match(
       warnings,
-      /progress\[0\]\.as_of_date is 2026-10-23, but the cited row's "Cut-off Date" column states 2026-10-16/,
+      /progress\[1\]\.as_of_date is 2026-10-23, but the cited row's "Cut-off Date" column states 2026-10-16/,
     );
     assert.match(
       warnings,
-      /progress\[1\]\.as_of_date is the value of the cited row's "Due Date" column, not a cut-off or period date/,
+      /progress\[2\]\.as_of_date is the value of the cited row's "Due Date" column, not a cut-off or period date/,
     );
     assert.match(
       warnings,
-      /progress\[2\]\.as_of_date is ambiguous: the cited row has more than one cut-off or period date column \(Report Date, Cut-off Date\)/,
+      /progress\[3\]\.as_of_date is ambiguous: the cited row has more than one cut-off or period date column \(Report Date, Cut-off Date\)/,
     );
     assert.match(
       warnings,
-      /progress\[1\]\.period_label cannot be attributed to a matching period column in the cited row/,
+      /progress\[2\]\.period_label cannot be attributed to a matching period column in the cited row/,
     );
     assert.match(
       warnings,
-      /progress\[2\]\.period_label is ambiguous: the cited row has more than one period column \(Week, Month\)/,
+      /progress\[3\]\.period_label is ambiguous: the cited row has more than one period column \(Week, Month\)/,
     );
     assert.match(
       warnings,
-      /progress\[5\]\.as_of_date is ambiguous: the cited row has more than one cut-off or period date column \(Report Date, Cut-off Date\)/,
+      /progress\[6\]\.as_of_date is ambiguous: the cited row has more than one cut-off or period date column \(Report Date, Cut-off Date\)/,
     );
     assert.match(
       warnings,
-      /progress\[6\]\.period_label is ambiguous: the cited row has more than one period column \(Week, Month\)/,
+      /progress\[7\]\.period_label is ambiguous: the cited row has more than one period column \(Week, Month\)/,
     );
     assert.match(
       warnings,
@@ -1908,7 +1912,7 @@ test("row metadata separates the record date, an unrelated due date, and a dupli
     // gaps instead of becoming validated dates.
     assert.match(
       warnings,
-      /progress\[4\]\.as_of_date cannot be attributed to a cut-off or period column in the cited source/,
+      /progress\[5\]\.as_of_date cannot be attributed to a cut-off or period column in the cited source/,
     );
     assert.match(
       warnings,
@@ -3847,4 +3851,73 @@ test("the openai-compatible provider sends the opencode session routing header",
     session && /^[0-9a-f-]{36}$/i.test(session),
     `x-opencode-session must be a uuid, got: ${session}`,
   );
+});
+
+test("a dropped connection or 5xx is retried within the same request, then succeeds", async () => {
+  const saved = process.env.XASS_LLM_RETRY_BASE_MS;
+  process.env.XASS_LLM_RETRY_BASE_MS = "1";
+  try {
+    const text = "Progress: 42% over W4.";
+    const chunks = [{ chunkIndex: 0, chunkText: text, sectionLabel: "Weekly" }];
+    let flaky = 0;
+    const mock = async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      if (isExecutiveSummaryPrompt(prompt)) {
+        const input = JSON.parse(prompt.match(/^EXECUTIVE_SUMMARY_INPUT_JSON=(.+)$/m)[1]);
+        return modelResponse(executiveSummaryOutput(input));
+      }
+      const references = documentContextFromPrompt(prompt);
+      if (isClassificationPrompt(prompt)) return modelResponse(classificationOutput(references));
+      flaky += 1;
+      if (flaky === 1) throw new TypeError("fetch failed");
+      if (flaky === 2) return new Response("bad gateway", { status: 502 });
+      return modelResponse(baseGroupOutput(references));
+    };
+    const outcome = await withLocalOllama(mock, async () =>
+      await extractDocumentGroups(
+        job(text, { fileName: "transient-retry.txt" }),
+        chunks,
+        { parserVersion: "transient-retry-v1" },
+        memoryGroupStore(),
+      ),
+    );
+    assert.equal(outcome.ok, true, outcome.ok ? undefined : outcome.errorMessage);
+    assert.ok(flaky >= 3, "the first two failed requests were retried");
+  } finally {
+    if (saved === undefined) delete process.env.XASS_LLM_RETRY_BASE_MS;
+    else process.env.XASS_LLM_RETRY_BASE_MS = saved;
+  }
+});
+
+test("a failed model task keeps the deterministic dated progress row as a partial result", async () => {
+  const buffer = await syntheticLocalizedWeeklyWorkbook();
+  const parsed = await parseDocumentBuffer("progress-mingguan.xlsx", buffer);
+  assert.equal(parsed.ok, true, parsed.ok ? undefined : parsed.errorMessage);
+  if (!parsed.ok) return;
+  const result = await withLocalOllama(async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    if (isExecutiveSummaryPrompt(prompt)) {
+      const input = JSON.parse(prompt.match(/^EXECUTIVE_SUMMARY_INPUT_JSON=(.+)$/m)[1]);
+      return modelResponse(executiveSummaryOutput(input));
+    }
+    const references = documentContextFromPrompt(prompt);
+    if (isClassificationPrompt(prompt)) return modelResponse(classificationOutput(references));
+    // Only the group holding the weekly row gets an unusable answer.
+    return modelResponse(prompt.includes("Realisasi %: 12.5%") ? {} : baseGroupOutput(references));
+  }, async () =>
+    await extractDocumentGroups(
+      job(buffer, { fileName: "progress-mingguan.xlsx", title: "Laporan Mingguan" }),
+      parsed.chunks,
+      parsed.parserMetadata,
+      memoryGroupStore(),
+    ),
+  );
+  assert.equal(result.ok, true, result.ok ? undefined : result.errorMessage);
+  const rows = result.extraction.assurance_observations.progress;
+  assert.deepEqual(
+    rows.map(({ percent, measure_kind, scope_level, period_label, as_of_date }) =>
+      [percent, measure_kind, scope_level, period_label, as_of_date]),
+    [[12.5, "actual", "project", "W4", "2026-10-09"]],
+  );
+  assert.ok(result.extraction.quality_warnings.some((w) => /AI analysis of this group failed/.test(w)));
 });
