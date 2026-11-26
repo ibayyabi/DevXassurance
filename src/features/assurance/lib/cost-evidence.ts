@@ -112,19 +112,55 @@ const currencySymbols: Record<string, string> = {
 const scaleWords =
   /\b(m|k|bn|mn|mio|thousand|million|billion|trillion|ribu|juta|miliar|milyar|triliun|lakh|crore)\b/i;
 
+// Keep an exponent attached to its mantissa for both amount and currency.
+const costNumber = /[+-]?\d[\d., \u00a0]*\d(?:[eE][+-]?\d+)?|[+-]?\d(?:[eE][+-]?\d+)?/g;
+
+function splitExcelCostValue(sourceValue: string) {
+  // An XLSX cell can carry both the compact and canonical annotation. An
+  // embedded locale token such as [$Rp-421] is part of the format.
+  const match = /\s+\[(?:raw value: [^;\r\n]+; )?number format: ([^\r\n]+?)\](?: \[raw value: [^;\r\n]+; number format: \1\])?$/iu.exec(sourceValue);
+  if (!match || /(?:raw value|number format):/iu.test(match[1])) {
+    return { text: sourceValue, format: null };
+  }
+  return { text: sourceValue.slice(0, match.index), format: match[1] };
+}
+
+/**
+ * The currency decision for a source value's own wording. `absent` means the
+ * text names no currency token or symbol at all, so a cited worksheet format
+ * may still fill it in; `ambiguous` means the text does state currency
+ * information that cannot be narrowed to one code, and a format must not
+ * reinterpret it.
+ */
+export type CostCurrencyDecision =
+  | { kind: "resolved"; code: string }
+  | { kind: "absent" }
+  | { kind: "ambiguous" };
+
 /**
  * Only an explicit ISO code or an unambiguous symbol yields a currency. A bare
- * `$` stays null, because the comparison may not guess between USD and other
- * dollar currencies.
+ * `$` stays ambiguous, because the comparison may not guess between USD and
+ * other dollar currencies.
  */
-export function normalizeCostCurrency(sourceValue: string) {
-  const amountMatches = [...sourceValue.matchAll(/-?\d[\d., \u00a0]*\d|-?\d/g)];
+export function resolveCostCurrency(sourceValue: string): CostCurrencyDecision {
+  const { text, format } = splitExcelCostValue(sourceValue);
+  sourceValue = text;
+  const amountMatches = [...sourceValue.matchAll(costNumber)];
   const currencyTokenPattern = new RegExp(
     `\\b(?:${currencyCodes.join("|")}|RP)\\b|[€£¥₩₹]`,
     "giu",
   );
   const currencyMatches = [...sourceValue.matchAll(currencyTokenPattern)];
-  if (amountMatches.length !== 1 || currencyMatches.length !== 1) return null;
+  if (amountMatches.length !== 1 || currencyMatches.length > 1) return { kind: "ambiguous" };
+  const formatCurrency = currencyFromNumberFormat(format);
+  if (currencyMatches.length === 0) {
+    // A dollar or yen sign is currency wording even though it names no single
+    // code, so it never counts as an absence.
+    if (/[$¥]/u.test(sourceValue) || normalizeCostAmount(sourceValue) === null) {
+      return { kind: "ambiguous" };
+    }
+    return formatCurrency ? { kind: "resolved", code: formatCurrency } : { kind: "absent" };
+  }
 
   const amount = amountMatches[0];
   const currency = currencyMatches[0];
@@ -155,11 +191,35 @@ export function normalizeCostCurrency(sourceValue: string) {
     (amountEnd <= currencyStart
       ? /^[\t \u00a0]*[|;,][\t \u00a0]*(?:reporting\s+)?currency\s*[:=]\s*$/iu.test(separator)
       : /^[\t \u00a0]*[|;,][\t \u00a0]*(?:eac|estimate(?:d)?\s+at\s+completion|forecast|approved\s+baseline|baseline|actual(?:\s+(?:to\s+date|cost))?|committed(?:\s+cost)?|amount|value|budget|cost)\s*[:=]\s*$/iu.test(separator));
-  if (!adjacent && !labeledAssociation) return null;
+  if (!adjacent && !labeledAssociation) return { kind: "ambiguous" };
 
-  return currencyCodes.find((candidate) => candidate === token.toUpperCase()) ??
+  const currencyCode = currencyCodes.find((candidate) => candidate === token.toUpperCase()) ??
     currencySymbols[token.toLowerCase()] ??
     null;
+  if (!currencyCode || (formatCurrency && formatCurrency !== currencyCode)) {
+    return { kind: "ambiguous" };
+  }
+  return { kind: "resolved", code: currencyCode };
+}
+
+/** The nullable reader used by the comparisons and summaries. */
+export function normalizeCostCurrency(sourceValue: string): string | null {
+  const decision = resolveCostCurrency(sourceValue);
+  return decision.kind === "resolved" ? decision.code : null;
+}
+
+/**
+ * The currency of a cost value from its own wording plus the cited cell's
+ * number format. Wording decides on its own unless the cited format
+ * contradicts it; the format fills in only when the wording is silent.
+ */
+export function costCurrencyWithCitedFormat(
+  decision: CostCurrencyDecision,
+  citedFormatCurrency: string | null,
+): string | null {
+  if (decision.kind === "ambiguous") return null;
+  if (decision.kind === "absent") return citedFormatCurrency;
+  return citedFormatCurrency && citedFormatCurrency !== decision.code ? null : decision.code;
 }
 
 /**
@@ -168,36 +228,15 @@ export function normalizeCostCurrency(sourceValue: string) {
  * separator with three trailing digits is read as digit grouping.
  */
 export function normalizeCostAmount(sourceValue: string) {
-  if (scaleWords.test(sourceValue)) return null;
-
-  // Excel frequently stores amounts in scientific notation ("1.0767E7") — a
-  // real procurement workbook rendered every literal HPS amount this way. The
-  // plain-value separator rules below cannot read a mantissa-plus-exponent
-  // (the exponent digits split the digit run in two), so a bare
-  // scientific-notation value is expanded to its plain decimal form first.
-  const scientific = /^([+-]?)([\d.,]+)[eE]([+-]?\d+)$/.exec(sourceValue.trim());
+  const { text } = splitExcelCostValue(sourceValue);
+  if (scaleWords.test(text)) return null;
+  const digits = text.match(costNumber);
+  if (!digits || digits.length !== 1) return null;
+  const scientific = /^[+-]?\d+(?:[.,]\d+)?[eE][+-]?\d+$/.test(digits[0]);
   if (scientific) {
-    const [, sign, mantissaSource, exponentSource] = scientific;
-    const normalizedMantissa = mantissaSource.replace(/,/g, ".");
-    if ((normalizedMantissa.match(/\./g) ?? []).length > 1) return null;
-    const [integerPart, fractionPart = ""] = normalizedMantissa.split(".");
-    const digits = `${integerPart}${fractionPart}`;
-    if (!/^\d+$/.test(digits) || !digits.length) return null;
-    const decimalPosition = integerPart.length + Number(exponentSource);
-    let expanded: string;
-    if (decimalPosition >= digits.length) {
-      expanded = `${digits}${"0".repeat(decimalPosition - digits.length)}`;
-    } else if (decimalPosition <= 0) {
-      expanded = `0.${"0".repeat(-decimalPosition)}${digits}`;
-    } else {
-      expanded = `${digits.slice(0, decimalPosition)}.${digits.slice(decimalPosition)}`;
-    }
-    const amount = Number(`${sign}${expanded}`);
+    const amount = Number(digits[0].replace(",", "."));
     return Number.isFinite(amount) ? amount : null;
   }
-
-  const digits = sourceValue.match(/-?\d[\d.,  ]*\d|-?\d/g);
-  if (!digits || digits.length !== 1) return null;
 
   const raw = digits[0].replace(/[  ]/g, "");
   const lastComma = raw.lastIndexOf(",");
@@ -225,9 +264,9 @@ export function normalizeCostAmount(sourceValue: string) {
   const groups = grouping ? integerPart.split(grouping) : [integerPart];
   if (grouping) {
     if (groups.length < 2) return null;
-    if (!/^-?\d{1,3}$/.test(groups[0])) return null;
+    if (!/^[+-]?\d{1,3}$/.test(groups[0])) return null;
     if (groups.slice(1).some((group) => !/^\d{3}$/.test(group))) return null;
-  } else if (!/^-?\d+$/.test(integerPart)) return null;
+  } else if (!/^[+-]?\d+$/.test(integerPart)) return null;
 
   const amount = Number(`${groups.join("")}${fractionPart ? `.${fractionPart}` : ""}`);
   return Number.isFinite(amount) ? amount : null;

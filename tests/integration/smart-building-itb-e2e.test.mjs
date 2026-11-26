@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import ts from "typescript";
 import { loadWorkerModules } from "./helpers/worker-modules.mjs";
+import { parsePromptSourceReferences } from "./helpers/prompt-references.mjs";
 
 const require = createRequire(import.meta.url);
 const resolve = (relative) => fileURLToPath(new URL(relative, import.meta.url));
@@ -67,7 +68,7 @@ function emptyLlmFetchMock(costResponder = null) {
     new Response(JSON.stringify({ message: { content: JSON.stringify(obj) } }), { status: 200 });
   return async (_url, init = {}) => {
     const prompt = JSON.parse(String(init.body)).messages?.[1]?.content ?? "";
-    const refs = JSON.parse(/^SOURCE_REFERENCES_JSON=(.+)$/m.exec(prompt)?.[1] ?? "[]");
+    const refs = parsePromptSourceReferences(prompt);
     const firstId = refs[0]?.source_id ?? "c0s0";
     if (prompt.startsWith("Create a concise")) {
       return jsonResponse({ summary_text: "- ok", confidence: 0.5, source_indexes: [0] });
@@ -285,6 +286,11 @@ test("Smart Building ITB W4-W7: all 48 weekly workbooks extract progress, RAG, d
         assert.ok(
           Math.abs(weekActual.percent - spec.actual_percent * 100) < 0.05,
           `${docId} actual ${weekActual.percent} vs expected ${spec.actual_percent * 100}`,
+        );
+        assert.equal(
+          weekActual.source_rag_claim?.label,
+          spec.rag,
+          `${docId} deterministic source_rag_claim must equal ${spec.rag}`,
         );
 
         const src = toAssuranceSource(docId, "current", spec.report_file, extracted);

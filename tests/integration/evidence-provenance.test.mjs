@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { loadWorkerModules, REPO_ROOT } from "./helpers/worker-modules.mjs";
+import { parsePromptSourceReferences } from "./helpers/prompt-references.mjs";
 const require = createRequire(import.meta.url);
 const JSZip = require("jszip");
 
@@ -156,9 +157,9 @@ async function syntheticFormulaDueWorkbook() {
 }
 
 function documentContextFromPrompt(prompt) {
-  const match = prompt.match(/^SOURCE_REFERENCES_JSON=(.+)$/m);
-  assert.ok(match, "the model request carries source references");
-  return JSON.parse(match[1]);
+  const references = parsePromptSourceReferences(prompt);
+  assert.ok(references.length, "the model request carries source references");
+  return references;
 }
 
 function documentContextReferencesFromPrompt(prompt) {
@@ -3230,9 +3231,7 @@ test("decomposed group tasks share one evidence-led citation surface per group",
   assert.equal(taskPrompts.length, 2);
   assert.match(taskPrompts[0], /Task: analyze this bounded group/);
   assert.match(taskPrompts[1], /Task: collect every source-backed cost/);
-  const referencesByTask = taskPrompts.map((prompt) =>
-    JSON.parse(prompt.match(/^SOURCE_REFERENCES_JSON=(.+)$/m)[1]),
-  );
+  const referencesByTask = taskPrompts.map((prompt) => parsePromptSourceReferences(prompt));
   assert.deepEqual(referencesByTask[0], referencesByTask[1]);
   assert.match(taskPrompts[0], /This request contains group 1 and global source chunk indexes 0-0/);
   assert.match(taskPrompts[1], /This request contains group 1 and global source chunk indexes 0-0/);
@@ -3395,7 +3394,7 @@ test("missing domain fields fail closed even when analysis echoes stray placehol
   assert.equal(outcome.ok, false);
   assert.equal(outcome.errorCode, "llm_group_extraction_failed");
   assert.match(outcome.errorMessage, /domain task did not return cost_observations, assurance_observations/);
-  assert.equal(analysisTaskCalls, 2);
+  assert.equal(analysisTaskCalls, 1);
   assert.equal(domainTaskCalls, 2);
   // No completed checkpoint row exists that a later run could misread as a
   // validated "no evidence" result.
@@ -3471,7 +3470,7 @@ test("missing analysis fields fail closed even when the domain task echoes them"
   assert.equal(outcome.errorCode, "llm_group_extraction_failed");
   assert.match(outcome.errorMessage, /analysis task did not return facts/);
   assert.equal(analysisTaskCalls, 2);
-  assert.equal(domainTaskCalls, 2);
+  assert.equal(domainTaskCalls, 1);
   assert.equal([...store.rows.values()].some((entry) => entry.status === "completed"), false);
   const row = [...store.rows.values()][0];
   assert.equal(row.status, "failed");
@@ -3535,7 +3534,7 @@ test("the validation correction round re-sends both decomposed tasks", async () 
   assert.equal(result.ok, true, result.ok ? undefined : result.errorMessage);
   assert.deepEqual(result.extraction.facts.map((fact) => fact.extracted_text), ["42%"]);
   assert.equal(analysisTaskCalls, 2);
-  assert.equal(domainTaskCalls, 2);
+  assert.equal(domainTaskCalls, 1);
 });
 
 test("a warm cache hit skips both decomposed task prompts", async () => {

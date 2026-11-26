@@ -13,6 +13,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 
 import { loadWorkerModules } from "./helpers/worker-modules.mjs";
+import { parsePromptSourceReferences } from "./helpers/prompt-references.mjs";
 const require = createRequire(import.meta.url);
 const JSZip = require("jszip");
 
@@ -80,7 +81,7 @@ const modelResponse = (value) =>
   new Response(JSON.stringify({ message: { content: JSON.stringify(value) } }), { status: 200 });
 
 function validGroupOutput(prompt) {
-  const refs = JSON.parse(/^SOURCE_REFERENCES_JSON=(.+)$/m.exec(prompt)[1]);
+  const refs = parsePromptSourceReferences(prompt);
   const source = refs[0];
   return {
     facts: [{
@@ -119,7 +120,7 @@ function countingFetchMock(counter) {
       return modelResponse({ summary_text: "- Weekly workbook.", confidence: 0.8, source_indexes: [input.sources[0].source_index] });
     }
     if (isClassificationPrompt(prompt)) {
-      const refs = JSON.parse(/^SOURCE_REFERENCES_JSON=(.+)$/m.exec(prompt)[1]);
+      const refs = parsePromptSourceReferences(prompt);
       return modelResponse({
         document_suggestions: {
           suggested_document_type: "progress_report", suggested_evidence_role: "current",
@@ -194,7 +195,10 @@ test("a next-week workbook reuses unchanged groups and re-extracts only the chan
   const coldGroupCalls = counter.groupCalls;
   const totalGroups = [...store.rows.values()].filter((row) => row.status === "completed").length;
   assert.ok(totalGroups >= 2, "the fixture produces at least two groups");
-  assert.equal(coldGroupCalls, totalGroups * 2, "every group's two tasks run on the cold run");
+  assert.ok(
+    coldGroupCalls >= totalGroups && coldGroupCalls <= totalGroups * 2,
+    "cold run extracts every group while skipping non-domain XLSX domain calls",
+  );
 
   // Week 5: identical structure, one edited cell in the Weekly Report sheet.
   const w5Buffer = await workbookBuffer({ week: "W5", percent: "43.75%" });

@@ -80,6 +80,8 @@ type AssessmentPublication = {
   risk: RiskSnapshotComparisonResult;
   reviewData: ReviewExtractionBundle;
   decisions: ObservationDecision[];
+  baselineCosts: ReturnType<typeof mapSelectedCostObservations>;
+  currentCosts: ReturnType<typeof mapSelectedCostObservations>;
 };
 
 const DEFAULT_BATCH_LIMIT = 5;
@@ -165,7 +167,13 @@ export async function assessClaimedJob(
     );
 
     return await publish(supabase, claim, findings, coverage, {
-      wbs, schedule, risk, reviewData, decisions,
+      wbs,
+      schedule,
+      risk,
+      reviewData,
+      decisions,
+      baselineCosts: costDecisions.baseline,
+      currentCosts: costDecisions.current,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Automatic assessment failed.";
@@ -259,6 +267,23 @@ function buildMetadata(
       ? {
         wbs_budget_findings: publication.wbs.findings,
         wbs_scope_candidates: publication.wbs.scopeCandidates,
+        budget_evidence_summary: {
+          baseline_observations: publication.baselineCosts.map((obs) => {
+            const doc = Array.isArray(obs.documents) ? obs.documents[0] : obs.documents;
+            return {
+              id: obs.id,
+              document_id: obs.document_id,
+              document_title: doc?.title ?? null,
+              measure: obs.measure,
+              source_value: obs.source_value,
+              normalized_amount: obs.normalized_amount !== null ? Number(obs.normalized_amount) : null,
+              currency: obs.currency,
+              scope_level: obs.scope_level,
+              scope_label: obs.scope_label,
+            };
+          }),
+          current_observation_count: publication.currentCosts.length,
+        },
         schedule_milestone_comparisons: publication.schedule.comparisons,
         schedule_milestone_labels: publication.schedule.milestoneLabels,
         progress_observations: publication.schedule.progress,

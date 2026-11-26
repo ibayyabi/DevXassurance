@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  costCurrencyWithCitedFormat,
   evaluateProjectBudget,
   normalizeCostAmount,
   normalizeCostCurrency,
+  resolveCostCurrency,
   selectAcceptedCostBaseline,
   selectReportedEac,
 } from "../../src/features/assurance/lib/cost-evidence.ts";
@@ -102,6 +104,61 @@ test("normalization reads unambiguous source values and refuses the rest", () =>
   assert.equal(normalizeCostCurrency("JPY 1,000"), "JPY");
   assert.equal(normalizeCostCurrency("CNY 1,000"), "CNY");
   assert.equal(normalizeCostCurrency("Total EAC is 1,250,000"), null);
+});
+
+test("reads IDR amounts and Excel accounting annotations from Smart Building workbooks", () => {
+  // Perhitungan…, Estimasi Rincian Pembagian!D5 (Nilai Kontrak).
+  const contractFormat = '_("Rp."* #,##0_);_("Rp."* \\(#,##0\\);_("Rp."* "-"??_);_(@_)';
+  const contract = `Nilai Kontrak: 6.802375321E9 [number format: ${contractFormat}] [raw value: 6.802375321E9; number format: ${contractFormat}]`;
+  assert.equal(normalizeCostAmount(contract), 6_802_375_321);
+  assert.equal(normalizeCostCurrency(contract), "IDR");
+
+  // Pengajuan…, Master Hardware!L4 and Q2 (OOXML stored values/styles).
+  const localeFormat = '_-[$Rp-421]* #,##0.00_-;\\-[$Rp-421]* #,##0.00_-;_-[$Rp-421]* "-"??_-;_-@';
+  const quotedFormat = '_-"Rp"* #,##0_-;\\-"Rp"* #,##0_-;_-"Rp"* "-"??_-;_-@';
+  for (const [value, format, amount] of [
+    ["1.0767E7", localeFormat, 10_767_000],
+    ["461769.0", quotedFormat, 461_769],
+  ]) {
+    const cell = `${value} [number format: ${format}]`;
+    assert.equal(normalizeCostCurrency(cell), "IDR");
+    assert.equal(normalizeCostAmount(cell), amount);
+  }
+  assert.equal(normalizeCostCurrency("Rp. 6.802375321E9"), "IDR");
+  assert.equal(normalizeCostAmount("IDR 6.802375321E9"), 6_802_375_321);
+  assert.equal(normalizeCostAmount("9E9999999"), null);
+  assert.equal(normalizeCostCurrency(`USD 100 [number format: ${contractFormat}]`), null);
+  assert.equal(normalizeCostCurrency(`100 or 200 [number format: ${contractFormat}]`), null);
+});
+
+test("currency resolution separates silence from conflict before a cited format", () => {
+  // `absent` means the wording names no currency at all, so a cited worksheet
+  // format may still resolve it. A stated but unresolved currency is a
+  // conflict: the format may not reinterpret it.
+  assert.deepEqual(resolveCostCurrency("Total EAC is 1,250,000"), { kind: "absent" });
+  assert.deepEqual(resolveCostCurrency("USD 1,250,000"), { kind: "resolved", code: "USD" });
+  assert.deepEqual(
+    resolveCostCurrency("EAC: 500 | Currency: USD | Legacy currency: IDR"),
+    { kind: "ambiguous" },
+  );
+  assert.deepEqual(resolveCostCurrency("$1,000"), { kind: "ambiguous" });
+  assert.deepEqual(resolveCostCurrency("100 or 200"), { kind: "ambiguous" });
+
+  // The cited format fills only silence, agrees with a named currency, and
+  // never breaks a tie or overrules a contradiction.
+  assert.equal(
+    costCurrencyWithCitedFormat(resolveCostCurrency("Approved baseline amount: 1,250,000"), "IDR"),
+    "IDR",
+  );
+  assert.equal(costCurrencyWithCitedFormat(resolveCostCurrency("USD 1,250,000"), "USD"), "USD");
+  assert.equal(costCurrencyWithCitedFormat(resolveCostCurrency("USD 1,250,000"), "IDR"), null);
+  assert.equal(
+    costCurrencyWithCitedFormat(
+      resolveCostCurrency("EAC: 500 | Currency: USD | Legacy currency: IDR"),
+      "IDR",
+    ),
+    null,
+  );
 });
 
 

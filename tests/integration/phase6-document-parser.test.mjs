@@ -1277,3 +1277,35 @@ test("a merged banner above the real header does not label the columns with the 
   assert.match(body, /Komponen: Alarm \| Perusahaan: Indismart \| PIC: Amar/);
   assert.doesNotMatch(body, /PROJECT TIMELINE & GANTT CHART: Alarm/);
 });
+
+test("XLSX propagates shared formulas to follower cells while preserving absolute references and strings", async () => {
+  const header =
+    `<row r="3">` +
+    `${inlineCell("A3", "Week")}${inlineCell("B3", "Cut-off")}${inlineCell("C3", "Planned")}${inlineCell("D3", "Actual")}${inlineCell("E3", "Variance")}${inlineCell("F3", "RAG")}${inlineCell("G3", "Scope")}` +
+    `</row>`;
+  const rows = [
+    header,
+    `<row r="5">${inlineCell("A5", "W2")}${inlineCell("B5", "2026-09-25")}${numberCell("C5", 0.05)}<c r="E5" t="str"><f t="shared" ref="E5:E7" si="1">IF(D5="","",D5-C5)</f><v></v></c><c r="F5" t="str"><f t="shared" ref="F5:F7" si="2">IF(D5="","",IF(E5&lt;-0.1,"Red","Green"))</f><v></v></c><c r="G5" t="str"><f t="shared" ref="G5:G7" si="3">IF('PM Summary'!$B$5="","M1",'PM Summary'!$B$5)</f><v>M1</v></c></row>`,
+    `<row r="6">${inlineCell("A6", "W3")}${inlineCell("B6", "2026-10-02")}${numberCell("C6", 0.12)}<c r="E6" t="str"><f t="shared" si="1"/><v></v></c><c r="F6" t="str"><f t="shared" si="2"/><v></v></c><c r="G6" t="str"><f t="shared" si="3"/><v>M1</v></c></row>`,
+    `<row r="7">${inlineCell("A7", "W4")}${inlineCell("B7", "2026-10-09")}${numberCell("C7", 0.18)}${numberCell("D7", 0.14)}<c r="E7"><f t="shared" si="1"/><v>-0.04</v></c><c r="F7" t="str"><f t="shared" si="2"/><v>Green</v></c><c r="G7" t="str"><f t="shared" si="3"/><v>M1</v></c></row>`,
+  ].join("");
+
+  const result = await parseDocumentBuffer(
+    "shared-formulas.xlsx",
+    await xlsxPackage("Weekly Report", rows),
+  );
+  assert.equal(result.ok, true, result.ok ? undefined : result.errorMessage);
+  if (!result.ok) return;
+
+  const formulas = new Map(
+    result.chunks.flatMap((chunk) => (chunk.formulaCells ?? []).map((cell) => [cell.cellReference, cell])),
+  );
+  assert.equal(formulas.get("E5")?.formula, 'IF(D5="","",D5-C5)');
+  assert.equal(formulas.get("E6")?.formula, 'IF(D6="","",D6-C6)');
+  assert.equal(formulas.get("E6")?.formulaCacheStatus, "cached_empty");
+  assert.equal(formulas.get("F6")?.formula, 'IF(D6="","",IF(E6<-0.1,"Red","Green"))');
+  assert.equal(formulas.get("F6")?.formulaCacheStatus, "cached_empty");
+  assert.equal(formulas.get("E7")?.formula, 'IF(D7="","",D7-C7)');
+  assert.equal(formulas.get("E7")?.formulaCacheStatus, "cached_value");
+  assert.equal(formulas.get("G6")?.formula, `IF('PM Summary'!$B$5="","M1",'PM Summary'!$B$5)`);
+});

@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  costCurrencyWithCitedFormat,
   costMeasures,
   currencyFromNumberFormat,
   normalizeCostAmount,
-  normalizeCostCurrency,
+  resolveCostCurrency,
 } from "../../../src/features/assurance/lib/cost-evidence";
 import { documentTypes } from "../../../src/features/documents/lib/constants";
 import type { ParsedChunk, ParsedSourceCell, ParsedSourceReference } from "./document-parser";
@@ -430,6 +431,7 @@ type ChunkGroup = {
     chunk_index: number;
     source_location: ParsedSourceReference["sourceLocation"] | null;
     text: string;
+    layout_drift?: true;
   }>;
 };
 type ModelProvider = {
@@ -558,11 +560,12 @@ export const EXTRACTION_SCHEMA_VERSION = "phase6-document-extraction/48";
 // naturally invalidates old keys without a schema-version bump.
 const MAX_GROUP_CHARACTERS = Number(process.env.XASS_EXTRACTION_MAX_GROUP_CHARACTERS ?? "10000");
 const MAX_GROUP_CHUNKS = Number(process.env.XASS_EXTRACTION_MAX_GROUP_CHUNKS ?? "3");
-const MAX_CONCURRENT_PROVIDER_REQUESTS = Math.min(
-  8,
-  Math.max(1, Number(process.env.XASS_PROVIDER_CONCURRENCY ?? "2") || 2),
-);
-const MAX_GROUP_ATTEMPTS = 2;
+// Read per call: tests and the worker tune provider concurrency at runtime.
+function maxConcurrentProviderRequests(): number {
+  return Math.min(8, Math.max(1, Number(process.env.XASS_PROVIDER_CONCURRENCY ?? "2") || 2));
+}
+const DEFAULT_MAX_GROUP_ATTEMPTS = 2;
+const MAX_GROUP_ATTEMPTS = DEFAULT_MAX_GROUP_ATTEMPTS;
 
 // Optional artifacts (header/column-role candidates, a candidate sheet
 // interpretation, document and group metadata suggestions) carry no extracted
@@ -608,9 +611,18 @@ const MAX_EXECUTIVE_SUMMARY_WORDS = 150;
 const MAX_EXECUTIVE_SUMMARY_BULLETS = 6;
 const MAX_EXECUTIVE_SUMMARY_SOURCES = 6;
 const MAX_PROVIDER_RESPONSE_BYTES = 1_000_000;
-const MAX_FACTS_PER_GROUP = 50;
-const MAX_ALERTS_PER_GROUP = 20;
-const MAX_ACTIONS_PER_GROUP = 20;
+// Output caps are read per call so fast-mode deployments (and tests) can shrink
+// the requested payload without a module reload. The defaults are the contract.
+function envPositiveInteger(name: string, fallback: number): number {
+  const parsed = Number(process.env[name]);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+const maxFactsPerGroup = () => envPositiveInteger("XASS_EXTRACTION_MAX_FACTS", 50);
+const maxAlertsPerGroup = () => envPositiveInteger("XASS_EXTRACTION_MAX_ALERTS", 20);
+const maxActionsPerGroup = () => envPositiveInteger("XASS_EXTRACTION_MAX_ACTIONS", 20);
+// Fast mode: warning-only rejections of optional rows are retained on the
+// result instead of spending one more provider call per group. Fail-closed
+// retries (invalid JSON, missing required fields, validator errors) still run.
 const MAX_COST_OBSERVATIONS_PER_GROUP = 40;
 const MAX_ASSURANCE_OBSERVATIONS_PER_GROUP = 40;
 // The deterministic pass enumerates claims through the same validator as the
@@ -746,7 +758,7 @@ const DOCUMENT_TYPE_GUIDANCE = [
 const DIMENSIONS = ["overall", "schedule", "cost", "risk", "governance", "audit_readiness"] as const;
 
 async function withProviderConcurrencySlot<T>(operation: () => Promise<T>): Promise<T> {
-  if (activeProviderRequests < MAX_CONCURRENT_PROVIDER_REQUESTS) {
+  if (activeProviderRequests < maxConcurrentProviderRequests()) {
     activeProviderRequests += 1;
   } else {
     await new Promise<void>((resolve) => providerRequestWaiters.push(resolve));
@@ -880,7 +892,8 @@ export async function extractDocumentGroups(
       // must still be able to close the gap, exactly as a failed row was
       // retried before. Optional-only warnings (header/sheet suggestions) do
       // not block reuse; they never carried evidence.
-      if (validated.ok && blockingQualityWarnings(validated.value.quality_warnings).length === 0) {
+      const reusePartialCache = process.env.XASS_EXTRACTION_REUSE_PARTIAL_CACHE === "1";
+      if (validated.ok && (reusePartialCache || blockingQualityWarnings(validated.value.quality_warnings).length === 0)) {
         groupResults[groupIndex] = {
           value: validated.value,
           provider: cached.provider,
@@ -923,7 +936,7 @@ export async function extractDocumentGroups(
   let cursor = 0;
   let deferRemainingGroups = false;
   await Promise.all(
-    Array.from({ length: Math.min(MAX_CONCURRENT_PROVIDER_REQUESTS, groupsToProcess.length) }, async () => {
+    Array.from({ length: Math.min(maxConcurrentProviderRequests(), groupsToProcess.length) }, async () => {
       while (cursor < groupsToProcess.length && !deferRemainingGroups) {
         const work = groupsToProcess[cursor++];
         const previous = cacheByKey.get(work.group.groupKey);
@@ -963,7 +976,7 @@ export async function extractDocumentGroups(
             await store.saveGroup(groupRecord(job, contentHash, parserVersion, work.group, {
               status: "failed",
               result: null,
-              attemptCount: priorAttempts + (attemptError.attempts ?? MAX_GROUP_ATTEMPTS),
+              attemptCount: priorAttempts + (attemptError.attempts ?? maxGroupAttempts()),
               provider: provider.provider,
               model: provider.model,
               lastError: errorMessage,
@@ -1489,20 +1502,85 @@ async function extractGroupWithCorrection(
     return parseModelObject(raw);
   };
 
-  for (let attempt = 1; attempt <= MAX_GROUP_ATTEMPTS; attempt += 1) {
+  // Per-task reuse: a task whose cached output parsed and satisfied its owned
+  // fields is re-run only when the previous attempt's corrections name it.
+  let cachedAnalysis: Record<string, unknown> | null = null;
+  let cachedDomain: Record<string, unknown> | null = null;
+  let failedTasks: Record<"analysis" | "domain", boolean> = { analysis: false, domain: false };
+  // Skip the domain LLM call for pure XLSX groups with no budget/risk/RAG
+  // surface when either deterministic coverage is provably complete for all
+  // cells/rows, or the sheet carries no domain keywords and no numeric/date
+  // cells (e.g., cover, template, or instruction tabs). Emitted observations
+  // still pass through the unchanged group validator.
+  const allXlsx = group.chunks.every((chunk) => chunk.sourceLocation?.kind === "xlsx");
+  const hasBudgetOrRisk = groupPotentiallyRelevantToDomain(group, "budget") ||
+    groupPotentiallyRelevantToDomain(group, "risk");
+  const hasScheduleOrProgress = groupPotentiallyRelevantToDomain(group, "schedule") ||
+    groupPotentiallyRelevantToDomain(group, "progress");
+  const hasRagOrStatus = group.chunks.some((chunk) =>
+    sourceReferencesForChunk(chunk).some((reference) => {
+      const cells = reference.cell ? [reference.cell] : reference.rowCells ?? [];
+      return cells.some((cell) => /\b(?:rag|status)\b/i.test(cell.label ?? ""));
+    }),
+  );
+  const hasStructuredValues = group.chunks.some((chunk) =>
+    sourceReferencesForChunk(chunk).some((reference) => {
+      const cells = reference.cell ? [reference.cell] : reference.rowCells ?? [];
+      return cells.some((cell) => Boolean(cell.dateIso) || /\d/.test(cell.value));
+    }),
+  );
+  const skipDomainCall = allXlsx && !hasBudgetOrRisk && !hasRagOrStatus && (
+    deterministicCoverage || (!hasScheduleOrProgress && !hasStructuredValues)
+  );
+
+  const attemptsLimit = maxGroupAttempts();
+  for (let attempt = 1; attempt <= attemptsLimit; attempt += 1) {
     if (providerRequestBlocked(job)) throw providerOwnershipError(attempt - 1);
     const attemptStarted = performance.now();
     try {
       // Analysis first: an unusable analysis output skips the domain call so a
-      // retryable task failure never spends the provider budget twice.
-      const analysis = await runTask("analysis", correctionsFor("analysis", corrections));
+      // retryable task failure never spends the provider budget twice. The two
+      // tasks are independent, so a deployment that explicitly opts into
+      // XASS_PROVIDER_CONCURRENCY >= 2 runs them as one concurrent pair; the
+      // unset default stays sequential to keep the no-wasted-domain-call
+      // contract. A failed analysis keeps its already-returned domain output
+      // cached for the retry.
+      const analysisNeeded: boolean = !(cachedAnalysis && !failedTasks.analysis);
+      const domainNeeded: boolean = !skipDomainCall && !(cachedDomain && !failedTasks.domain);
+      const parallelPair: boolean = analysisNeeded && domainNeeded &&
+        process.env.XASS_PROVIDER_CONCURRENCY !== undefined &&
+        maxConcurrentProviderRequests() >= 2;
+      const [parallelAnalysis, parallelDomain]: [Record<string, unknown> | null, Record<string, unknown> | null] = parallelPair
+        ? await Promise.all([
+            runTask("analysis", correctionsFor("analysis", corrections)),
+            runTask("domain", correctionsFor("domain", corrections)),
+          ])
+        : [null, null];
+      const analysis: Record<string, unknown> | null = parallelPair
+        ? parallelAnalysis ?? null
+        : cachedAnalysis && !failedTasks.analysis
+          ? cachedAnalysis
+          : await runTask("analysis", correctionsFor("analysis", corrections));
       if (!analysis) {
+        cachedAnalysis = null;
+        cachedDomain = parallelPair ? parallelDomain ?? null : cachedDomain;
+        failedTasks = { analysis: true, domain: false };
         corrections = ["Return one valid JSON object only; do not include markdown or commentary."];
         lastError = "The group analysis task returned invalid JSON.";
         errorCode = "llm_group_extraction_failed";
         continue;
       }
-      const domain = await runTask("domain", correctionsFor("domain", corrections));
+      cachedAnalysis = analysis;
+      const domain: Record<string, unknown> | null = skipDomainCall
+        ? {
+            cost_observations: [],
+            assurance_observations: { milestones: [], progress: [], risk_snapshots: [], risk_register_statements: [] },
+          }
+        : parallelPair
+          ? parallelDomain ?? null
+          : cachedDomain && !failedTasks.domain
+            ? cachedDomain
+            : await runTask("domain", correctionsFor("domain", corrections));
       console.info("Document extraction attempt completed", {
         stage: "group",
         jobId: job.jobId ?? null,
@@ -1514,11 +1592,14 @@ async function extractGroupWithCorrection(
         success: true,
       });
       if (!domain) {
+        cachedDomain = null;
+        failedTasks = { analysis: false, domain: true };
         corrections = ["Return one valid JSON object only; do not include markdown or commentary."];
         lastError = "The domain evidence task returned invalid JSON.";
         errorCode = "llm_group_extraction_failed";
         continue;
       }
+      cachedDomain = domain;
 
       // Field ownership is exact: each task must supply its own required
       // arrays/objects; a stray echo from the other task never fills in for
@@ -1527,6 +1608,10 @@ async function extractGroupWithCorrection(
       const missing = GROUP_TASK_REQUIRED_FIELDS
         .filter((field) => (GROUP_TASK_OWNED_BY[field] === "analysis" ? analysis : domain)[field] === undefined);
       if (missing.length) {
+        failedTasks = {
+          analysis: missing.some((field) => GROUP_TASK_OWNED_BY[field] === "analysis"),
+          domain: missing.some((field) => GROUP_TASK_OWNED_BY[field] === "domain"),
+        };
         corrections = missing.map((field) =>
           `The ${GROUP_TASK_OWNED_BY[field]} task must return "${field}"; use [] (or null fields) when the group has none.`,
         );
@@ -1594,6 +1679,13 @@ async function extractGroupWithCorrection(
       };
       const validation = validateGroupExtraction(merged, group);
       if (!validation.ok) {
+        // A validator error re-runs only the task(s) whose owned fields it
+        // names; a correction naming no merged field re-runs both.
+        const corrected = { analysis: correctionsFor("analysis", validation.errors), domain: correctionsFor("domain", validation.errors) };
+        failedTasks = {
+          analysis: corrected.analysis.length > 0 || corrected.domain.length === 0,
+          domain: corrected.domain.length > 0 || corrected.analysis.length === 0,
+        };
         corrections = validation.errors;
         lastError = `The provider response failed schema or source-citation validation: ${validation.errors.join("; ")}`;
         errorCode = "llm_group_extraction_failed";
@@ -1658,7 +1750,17 @@ async function extractGroupWithCorrection(
           !warning.includes("formula_result_unavailable") &&
           !warning.includes(FORMULA_CACHE_REVIEW_MARKER),
       );
-      if (retryableWarnings.length && attempt < MAX_GROUP_ATTEMPTS) {
+      if (
+        retryableWarnings.length &&
+        attempt < attemptsLimit &&
+        !/^(?:1|true)$/i.test(process.env.XASS_LLM_SKIP_WARNING_RETRY ?? "")
+      ) {
+        // Warnings name the row they rejected; route them like validator errors.
+        const warned = { analysis: correctionsFor("analysis", retryableWarnings), domain: correctionsFor("domain", retryableWarnings) };
+        failedTasks = {
+          analysis: warned.analysis.length > 0 || warned.domain.length === 0,
+          domain: warned.domain.length > 0 || warned.analysis.length === 0,
+        };
         corrections = retryableWarnings;
         lastError = `Optional extraction rows failed validation: ${corrections.join("; ")}`;
         errorCode = "llm_group_extraction_failed";
@@ -1678,6 +1780,7 @@ async function extractGroupWithCorrection(
           validation.value.assurance_observations.progress.find((row) =>
             row.source_location?.kind === "xlsx" && !derivedRowKeys.has(progressClaimKey(row)));
         if (structuredModelRow) {
+          failedTasks = { analysis: false, domain: true };
           corrections = ["Structured spreadsheet progress/milestone rows were already derived deterministically; do not re-report them. Return only non-spreadsheet (narrative) observations."];
           lastError = "The domain task re-reported deterministic structured rows.";
           errorCode = "llm_group_extraction_failed";
@@ -1752,12 +1855,12 @@ async function extractGroupWithCorrection(
     }, group);
     if (partial.ok) {
       partial.value.quality_warnings.push(partialNote);
-      return { value: partial.value, attempts: MAX_GROUP_ATTEMPTS };
+      return { value: partial.value, attempts: attemptsLimit };
     }
   }
 
   const error = new Error(lastError) as GroupAttemptError;
-  error.attempts = MAX_GROUP_ATTEMPTS;
+  error.attempts = attemptsLimit;
   error.errorCode = errorCode;
   throw error;
 }
@@ -2034,7 +2137,7 @@ function colNumberToLetters(col: number): string {
   return result;
 }
 
-function isGuardedBlankFormulaCell(
+export function isGuardedBlankFormulaCell(
   chunk: ParsedChunk,
   cell: NonNullable<ParsedChunk["formulaCells"]>[number],
 ): boolean {
@@ -3008,7 +3111,8 @@ async function classifyDocument(
   let corrections: string[] = [];
   let lastErrors = ["The provider did not return a valid document classification."];
 
-  for (let attempt = 1; attempt <= MAX_GROUP_ATTEMPTS; attempt += 1) {
+  const attemptsLimit = maxGroupAttempts();
+  for (let attempt = 1; attempt <= attemptsLimit; attempt += 1) {
     if (providerRequestBlocked(job)) {
       return {
         suggestion: emptySuggestion,
@@ -3132,8 +3236,21 @@ Extraction scope:
 - This request contains group ${group.groupIndex + 1} and global source chunk indexes ${group.chunkStartIndex}-${group.chunkEndIndex} of the document.
 ${group.candidateInterpretation.length ? `\nCandidate sheet interpretation (parser-authored, candidate-only, not accepted fact):\n${group.candidateInterpretation.map((item) => `- ${item}`).join("\n")}\n` : ""}`;
 
-const SOURCE_BLOCKS = (group: ChunkGroup) => `
-SOURCE_REFERENCES_JSON=${JSON.stringify(group.promptReferences)}
+// One line per reference keeps the same source_id/location/text contract the
+// validator resolves against, without repeating every JSON key per reference.
+const SOURCE_BLOCKS = (group: ChunkGroup, references = group.promptReferences) => `
+SOURCE_REFERENCES:
+${references.map((reference) => {
+  const isDrift = Boolean(reference.layout_drift || reference.source_location?.layoutDrift);
+  const location = [
+    `chunk=${reference.chunk_index}`,
+    ...Object.entries(reference.source_location ?? {})
+      .filter(([key, value]) => value !== undefined && value !== null && key !== "layoutDrift")
+      .map(([key, value]) => `${key}=${value}`),
+    ...(isDrift ? ["layout_drift=true"] : []),
+  ].join(";");
+  return `[${reference.source_id}] ${location} | ${reference.text}`;
+}).join("\n")}
 
 ${group.contextSources.length ? `DOCUMENT_CONTEXT_REFERENCES_JSON=${JSON.stringify(group.contextSources.map((context) => ({
   source_id: context.sourceId,
@@ -3149,6 +3266,11 @@ function buildGroupAnalysisPrompt(group: ChunkGroup, corrections: string[]) {
   const correction = corrections.length
     ? `\nPrevious response validation errors:\n${corrections.map((item) => `- ${item}`).join("\n")}\nReturn a corrected JSON object that fixes every listed error.`
     : "";
+  // Fast mode drops the candidate-interpretation schema and instructions even
+  // when the parser flagged ambiguity; the field is optional to the validator.
+  const wantsSheetInterpretation =
+    group.candidateInterpretation.length > 0 &&
+    !/^(?:1|true)$/i.test(process.env.XASS_EXTRACTION_DISABLE_SHEET_INTERPRETATION ?? "");
 
   return `${GROUP_SHARED_PREAMBLE}
 Task: analyze this bounded group's narrative assurance signals.
@@ -3157,11 +3279,10 @@ Task rules:
 - This is the group analysis task; it returns only the narrative fields (facts, summary, health_snapshots, alerts, actions, group_metadata_suggestions). A separate domain evidence task returns cost_observations and assurance_observations. Do not emit cost_observations or assurance_observations here, and do not treat their absence as evidence that no cost or assurance values exist in these sources.
 - Cite each fact, summary source, alert, action, non-insufficient health status, and non-null group metadata suggestion with a source_id from the supplied references. Never copy source text into a citation.
 - original_value must be the exact value or statement copied verbatim, digit for digit, from the cited source text; never paraphrase, round, reformat, or pull a number from a different row of the same table. Keep it to the specific value or statement, not an entire row; a number that does not appear verbatim in the cited excerpt fails validation.
-- A source reference marked "layout_drift" comes from a spreadsheet row whose layout no longer matches its declared header, so its cells carry no column-role labels. Cite its values only as unattributed evidence (facts, alerts, actions, candidate context); never use a layout_drift row for snapshot_date or any value whose meaning depends on a column role, and never guess which column a drifted value belongs to.
 - A progress percentage alone is not a milestone. Use fact_type milestone only for an explicitly stated milestone or delivery event, not a general progress value.
 - Include one or more relevant source IDs for the summary; do not cite every source just to cover the group.
 - This group may suggest document date, reporting period, and workstream only. Artifact type and evidence role are classified once from the document-level preview.
-- Use insufficient_evidence when a health dimension lacks direct evidence; absence of a negative statement is not evidence of green status.
+- A health dimension without an explicit source-reported status is omitted from health_snapshots; absence of a negative statement is not evidence of green status.
 - A source-group health assessment is not a document comparison. Do not claim change or variance unless both values appear in these sources.
 
 Required JSON schema:
@@ -3171,15 +3292,16 @@ Required JSON schema:
   "health_snapshots": [{"dimension":"overall|schedule|cost|risk|governance|audit_readiness","score":null,"status":"green|amber|red|insufficient_evidence","evidence_coverage":null,"status_text":"exact source-reported status phrase or neutral gap","source_summary":"exact cited source phrase or neutral gap","snapshot_date":null,"source_id":null}],
   "alerts": [{"severity":"low|medium|high|critical","impacted_area":"...","explanation":"...","evidence_count":1,"recommended_action":"...","source_id":"..."}],
   "actions": [{"title":"...","owner_name":null,"priority":"low|medium|high","status":"open","source_id":"..."}],
-  "group_metadata_suggestions": {"suggested_document_date":null,"detected_reporting_period":null,"suggested_workstream":null,"source_id":null}${group.candidateInterpretation.length ? `,
+  "group_metadata_suggestions": {"suggested_document_date":null,"detected_reporting_period":null,"suggested_workstream":null,"source_id":null}${wantsSheetInterpretation ? `,
   "sheet_interpretation": {"interpretation_status":"resolved|ambiguous|unknown","structure_type":"table|key_value|timeline_gantt|narrative|instructions_template|mixed|unknown","sheet_name":"...","source_ids":["..."],"header_candidates":[{"label":"exact source header text","source_ids":["..."]}],"column_roles":[{"column":"A","role":"...","source_ids":["..."]}],"candidate_observations":[{"raw_value":"exact source value","normalized_value":null,"value_type":null,"unit":null,"period":null,"source_ids":["..."]}],"warnings":["..."]}` : ""}
 }
 
-Return at most 50 facts, 20 alerts, and 20 actions.
-For health snapshots, return exactly one entry per dimension. Use green, amber, or red only when that dimension has a literal source-reported status field in the cited excerpt (for example, Schedule Status: Green); do not infer a RAG status from narrative, progress, or sentiment. Copy the exact source phrase into status_text and source_summary, and cite it with source_id. Always set score and evidence_coverage to null; no score or evidence coverage is inferred. snapshot_date must be an explicitly cited record/cut-off date sent as ISO YYYY-MM-DD whose digit-for-digit form appears verbatim in the cited excerpt; never a due date, deadline, document date, or a reformatted locale date the source does not literally contain. Without such a verbatim date, return null. Without an explicit dimension status, use insufficient_evidence, null score/coverage/date/source ID, and a neutral explanation.
+Return at most ${maxFactsPerGroup()} facts, ${maxAlertsPerGroup()} alerts, and ${maxActionsPerGroup()} actions.
+For health snapshots, return ONLY the dimensions that have a literal source-reported status field in the cited excerpt (for example, Schedule Status: Green), and return [] when none exist; the worker fills every omitted dimension with insufficient_evidence, so do not emit placeholder entries. Use green, amber, or red only for such an explicit dimension-specific status; do not infer a RAG status from narrative, progress, or sentiment. Copy the exact source phrase into status_text and source_summary, and cite it with source_id. Always set score and evidence_coverage to null; no score or evidence coverage is inferred. snapshot_date must be an explicitly cited record/cut-off date sent as ISO YYYY-MM-DD whose digit-for-digit form appears verbatim in the cited excerpt; never a due date, deadline, document date, or a reformatted locale date the source does not literally contain. Without such a verbatim date, return null.
 Group metadata suggestions are limited to document date, reporting period, and workstream. Every non-null suggestion requires a valid source_id.
 Report document dates as YYYY-MM-DD and reporting periods as their first day YYYY-MM-01.
-sheet_interpretation is candidate-only and may appear only for parser-flagged ambiguous XLSX groups. Never invent cells, sheets, headers, cached values, dates, owners, or formula results. Cite each header, column role, and observation with source_ids from this group. The worker resolves those IDs to parser-authored sheet/cell/range locators; never provide locators yourself. Each header label and observation raw_value must be exact text present in its cited source. Normalized values remain candidates and must not replace raw evidence. If the group is not flagged ambiguous, omit the field.${DOCUMENT_CONTEXT_BLOCK(group)}${GROUP_SCOPE_BLOCK(group)}${SOURCE_BLOCKS(group)}${group.candidateInterpretation.length ? "\nThis group was flagged ambiguous by the parser: include the candidate-only sheet_interpretation field described in the schema.\n" : ""}${correction}`;
+${wantsSheetInterpretation ? `sheet_interpretation is candidate-only and may appear only for parser-flagged ambiguous XLSX groups. Never invent cells, sheets, headers, cached values, dates, owners, or formula results. Cite each header, column role, and observation with source_ids from this group. The worker resolves those IDs to parser-authored sheet/cell/range locators; never provide locators yourself. Each header label and observation raw_value must be exact text present in its cited source. Normalized values remain candidates and must not replace raw evidence.
+` : ""}${DOCUMENT_CONTEXT_BLOCK(group)}${GROUP_SCOPE_BLOCK(group)}${SOURCE_BLOCKS(group)}${group.chunks.some((chunk) => sourceReferencesForChunk(chunk).some((reference) => reference.layoutDrift)) ? `\n- A source reference marked "layout_drift" comes from a spreadsheet row whose layout no longer matches its declared header, so its cells carry no column-role labels. Cite its values only as unattributed evidence (facts, alerts, actions, candidate context); never use a layout_drift row for snapshot_date or any value whose meaning depends on a column role, and never guess which column a drifted value belongs to.` : ""}${wantsSheetInterpretation ? "\nThis group was flagged ambiguous by the parser: include the candidate-only sheet_interpretation field described in the schema.\n" : ""}${correction}`;
 }
 
 function buildDomainEvidencePrompt(
@@ -3200,6 +3322,50 @@ function buildDomainEvidencePrompt(
     ? `\nPrevious response validation errors:\n${corrections.map((item) => `- ${item}`).join("\n")}\nReturn a corrected JSON object that fixes every listed error.`
     : "";
 
+  // Drop structured XLSX rows that are already deterministically covered (either
+  // via full group deterministic coverage or, on mixed budget/risk groups, an
+  // accepted deterministic progress/milestone observation on that exact row)
+  // unless the row carries budget, risk, or explicit RAG/status cues. Never
+  // drop all references from a group that still runs the domain task.
+  let references = group.promptReferences;
+  const groupHasBudgetOrRisk = groupPotentiallyRelevantToDomain(group, "budget") ||
+    groupPotentiallyRelevantToDomain(group, "risk");
+  const acceptedDeterministicRowLocations = groupHasBudgetOrRisk
+    ? new Set(
+        [...deterministicObservations.progress, ...deterministicObservations.milestones]
+          .filter((entry) => entry.source_location?.kind === "xlsx" && entry.source_location.rowStart != null)
+          .map((entry) => `${entry.source_location!.sheetName ?? ""}\0${entry.source_location!.rowStart}`),
+      )
+    : new Set<string>();
+  if (deterministicComplete || acceptedDeterministicRowLocations.size > 0) {
+    const keepStructuredRowIds = new Set<string>();
+    const droppableStructuredRowIds = new Set<string>();
+    for (const chunk of group.chunks) {
+      for (const reference of sourceReferencesForChunk(chunk)) {
+        if (reference.sourceLocation?.kind !== "xlsx" || !reference.rowCells?.length) continue;
+        const rowKey = `${reference.sourceLocation.sheetName ?? ""}\0${reference.sourceLocation.rowStart ?? ""}`;
+        if (!deterministicComplete && !acceptedDeterministicRowLocations.has(rowKey)) continue;
+        droppableStructuredRowIds.add(reference.sourceId);
+        const rowText = [
+          reference.sourceLocation?.sheetName,
+          chunk.sectionLabel,
+          ...reference.rowCells.map((cell) => `${cell.label ?? ""} ${cell.value}`),
+        ].filter(Boolean).join(" ");
+        if (
+          DOMAIN_HEADER_RELEVANCE.budget.test(rowText) ||
+          DOMAIN_HEADER_RELEVANCE.risk.test(rowText) ||
+          /\b(?:rag|status)\b/i.test(rowText)
+        ) {
+          keepStructuredRowIds.add(reference.sourceId);
+        }
+      }
+    }
+    const filtered = group.promptReferences.filter(
+      (reference) => !droppableStructuredRowIds.has(reference.source_id) || keepStructuredRowIds.has(reference.source_id),
+    );
+    if (filtered.length > 0) references = filtered;
+  }
+
   return `${GROUP_SHARED_PREAMBLE}
 Task: collect every source-backed cost and assurance observation in this bounded group, whatever the artifact's primary type.
 
@@ -3212,7 +3378,6 @@ Task rules:
 - Source-reported progress RAG is separate from any computed condition. Return source_rag_claim only when the source explicitly reports a literal progress RAG/status label; cite its exact cell on the same sheet row as the cited percentage, or the same narrative clause. Never infer RAG from the progress value or borrow it from another row, document, or computed rule.
 - Set period_label to null unless the cited source explicitly states a specific period attached to this observation, in wording that appears verbatim in the cited excerpt. A generic document title such as "Weekly report" is not a period, and a stage/phase counter followed by a date (for example "Tahap 2 Januari 2026" or "Phase 3 15 Maret 2026") names a label, not a period — return null then.
 - Set as_of_date to null unless the cited text states an explicit cut-off or record date for the observation; send it as ISO YYYY-MM-DD exactly as the source's date appears in the excerpt. A deadline, due date, document date, or a date you normalize from other wording fails validation — return null instead.
-- A source reference marked "layout_drift" comes from a spreadsheet row whose layout no longer matches its declared header, so its cells carry no column-role labels. Cite its values only as unattributed evidence; for such a row leave as_of_date, period_label, milestone and progress dates, scope_label and scope_source_id, and source_rag_claim null, set measure_kind to unspecified, and never guess which column a drifted value belongs to.
 - Risk: report each item separately with its source risk ID, status, source rating label/value/scale, owner, mitigation, mitigation due date, WBS, and period when stated. raw_value and excerpt must be verbatim source text. A register statement may say no_open_high_or_critical only when it explicitly states that no open high or critical risks exist; otherwise use open_risk_reported only for an explicit open-risk statement.
 - Never derive risk counts, conditions, changes, or dates. Do not turn no extracted rows into a claim that no risks exist. Unsupported values are omitted; the application validates the raw value and computes comparisons.
 - The application decides which cost values are comparable, normalizes amounts, and accepts baselines. Do not compare, calculate a variance, or claim that any value is approved for comparison.
@@ -3231,7 +3396,7 @@ Required JSON schema:
 Use at most ${MAX_COST_OBSERVATIONS_PER_GROUP} cost observations and ${MAX_ASSURANCE_OBSERVATIONS_PER_GROUP} entries in each assurance observation array.
 For cost observations, source_value must be text present in the cited source. WBS scope requires a parser-labelled scope column in the cited row, an explicitly marked WBS/work-package scope in the cited text, or the unique declared-subject context; a task mention alone is not scope proof. For a declared subject, set scope_source_id to its value-cell source_id. Also capture the work package's stated identity from the source: wbs_code (its own code), wbs_parent_code (its parent's code), wbs_name (its name), and scope_description (its stated deliverable or scope). Leave any of these null when the source does not state it, and never invent a code or canonical identity. For a project-total value leave all four null. Report as_of_date as YYYY-MM-DD and leave period_label as the source's own wording. Return [] when these sources state no cost value.
 - Every assurance observation requires an excerpt and citation source_id from this group. Each non-null raw value, label, status, rating, owner, mitigation, WBS, and normalized date/number must be supported by that excerpt. Use null rather than interpreting a formula without a stored cache. Return all four arrays even when empty.
-- DOCUMENT_CONTEXT_REFERENCES_JSON exposes parser-authored key and value cells separately, each with its own source_id, exact cell, and verbatim model-visible text. Their reciprocal paired_source_id fields link only the parser-authored key/value pair. Use them only to establish a work-package scope. For a declared subject, set scope_source_id to the declared_subject value-cell source_id; the paired declared_subject_key cell and the cited sheet_title cell prove the association. Never concatenate key/value text into a citation or use context references for values, dates, facts, or summaries.${DOCUMENT_CONTEXT_BLOCK(group)}${GROUP_SCOPE_BLOCK(group)}${SOURCE_BLOCKS(group)}
+${DOCUMENT_CONTEXT_BLOCK(group)}${GROUP_SCOPE_BLOCK(group)}${SOURCE_BLOCKS(group, references)}${group.chunks.some((chunk) => sourceReferencesForChunk(chunk).some((reference) => reference.layoutDrift)) ? `\n- A source reference marked "layout_drift" comes from a spreadsheet row whose layout no longer matches its declared header, so its cells carry no column-role labels. Cite its values only as unattributed evidence; for such a row leave as_of_date, period_label, milestone and progress dates, scope_label and scope_source_id, and source_rag_claim null, set measure_kind to unspecified, and never guess which column a drifted value belongs to.` : ""}${group.contextSources.length ? "\n- DOCUMENT_CONTEXT_REFERENCES_JSON exposes parser-authored key and value cells separately, each with its own source_id, exact cell, and verbatim model-visible text. Their reciprocal paired_source_id fields link only the parser-authored key/value pair. Use them only to establish a work-package scope. For a declared subject, set scope_source_id to the declared_subject value-cell source_id; the paired declared_subject_key cell and the cited sheet_title cell prove the association. Never concatenate key/value text into a citation or use context references for values, dates, facts, or summaries." : ""}
 ${milestoneRule}
 ${progressRule}${deterministicComplete ? "\nStructured progress and milestone rows in this group were already derived deterministically and validated; do not duplicate them, and you must NOT return milestones or progress whose date, label, or percentage comes from a spreadsheet cell. Your milestone and progress arrays must contain only non-spreadsheet (narrative) observations this group may still hold." : "\nStructured (spreadsheet) progress and milestone rows are yours to report alongside narrative ones; report every row-backed observation the sources state."}${correction}`;
 }
@@ -3318,6 +3483,7 @@ async function requestModel(
     { role: "system", content: system },
     { role: "user", content: prompt },
   ];
+  const reasoningEffort = process.env.XASS_LLM_REASONING_EFFORT?.trim();
   const body = provider.provider === "gemini"
     ? {
         systemInstruction: { parts: [{ text: system }] },
@@ -3329,8 +3495,20 @@ async function requestModel(
           model: provider.model,
           temperature: 0,
           stream: false,
-          response_format: { type: "json_object" },
+          ...(process.env.XASS_LLM_DISABLE_RESPONSE_FORMAT === "1"
+            ? {}
+            : { response_format: { type: "json_object" } }),
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
           messages,
+          // Self-hosted OpenAI-compatible endpoints (e.g. vLLM/SGLang) accept
+          // these chat-template/extras; opt in per deployment so other gateways
+          // never receive unknown fields.
+          ...(provider.provider === "openai-compatible" && /^(?:1|true)$/i.test(process.env.XASS_LLM_DISABLE_THINKING ?? "")
+            ? { chat_template_kwargs: { enable_thinking: false } }
+            : {}),
+          ...(provider.provider === "openai-compatible" && /^(?:1|true)$/i.test(process.env.XASS_LLM_CACHE_PROMPT ?? "")
+            ? { cache_prompt: true }
+            : {}),
         }
       : {
           model: provider.model,
@@ -3362,12 +3540,27 @@ async function requestModel(
     } catch (error) {
       retryable = !(error instanceof Error && error.name === "TimeoutError") && !ownershipSignal?.aborted;
       transientMessage = "The configured AI provider request failed or timed out.";
+      console.warn("Document extraction provider request error", {
+        provider: provider.provider,
+        model: provider.model,
+        retry,
+        retryable,
+        errorName: error instanceof Error ? error.name : typeof error,
+        errorMessage: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
+      });
     }
     if (response && !response.ok) {
       if (response.status === 408 || response.status === 429 || response.status >= 500) {
         transientMessage = `The configured AI provider returned HTTP ${response.status}.`;
         // Quota (429) defers the group at once instead of spending more requests.
         retryable = response.status !== 429;
+        console.warn("Document extraction provider HTTP error", {
+          provider: provider.provider,
+          model: provider.model,
+          status: response.status,
+          retry,
+          retryable,
+        });
         await response.body?.cancel();
       } else {
         throw new Error(`The configured AI provider returned HTTP ${response.status}.`);
@@ -3470,8 +3663,18 @@ function isPlainTrailingCommentary(value: string) {
   return /^\p{L}/u.test(commentary);
 }
 
+// Self-hosted reasoning models may prepend <think>...</think> blocks; strip any
+// leading sequence of them (case-insensitive) before the JSON-only contract
+// applies. Any other leading prose still rejects the response.
+function stripLeadingThinkBlocks(raw: string) {
+  return raw.replace(/^(?:\s*<think>[\s\S]*?<\/think>\s*)+/i, "").trimStart();
+}
+
 function parseModelObject(raw: string): Record<string, unknown> | null {
-  const source = raw.trimStart();
+  let source = stripLeadingThinkBlocks(raw);
+  const trimmedEnd = source.trimEnd();
+  const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmedEnd);
+  if (fenced) source = fenced[1].trimStart();
   if (!source.startsWith("{")) return null;
   const end = jsonObjectEnd(source);
   if (end < 0) return null;
@@ -3653,6 +3856,25 @@ function deterministicCellClaims(group: ChunkGroup): {
         continue;
       }
       const measureKind = progressMeasureKindFromCue(citedProgressMeasureCue(group, target, percentText));
+      const ragMatches =
+        measureKind === "actual" && asOfDate !== null && rowReference
+          ? group.chunks
+              .flatMap((chunk) => sourceReferencesForChunk(chunk))
+              .filter(
+                (source) =>
+                  Boolean(source.cell) &&
+                  source.sourceLocation?.kind === "xlsx" &&
+                  source.sourceLocation.sheetName === cell.sheetName &&
+                  source.sourceLocation.rowStart === rowReference.sourceLocation?.rowStart &&
+                  source.sourceLocation.rowEnd === rowReference.sourceLocation?.rowEnd &&
+                  source.sourceLocation.cellRangeStart === source.cell!.cell &&
+                  source.sourceLocation.cellRangeEnd === source.cell!.cell &&
+                  /\brag\b/iu.test(source.cell!.label ?? "") &&
+                  Boolean(source.cell!.rawValue.trim() || source.cell!.value.trim()) &&
+                  !sourceHasUnavailableFormula(group, source.sourceId),
+              )
+          : [];
+      const ragReference = ragMatches.length === 1 ? ragMatches[0] : null;
       progress.push({
         raw_value: percentText,
         percent: numeric,
@@ -3667,9 +3889,15 @@ function deterministicCellClaims(group: ChunkGroup): {
         // derived row and the validated row can never disagree about what the
         // cited source states.
         measure_kind: measureKind,
-        // A literal progress RAG label is never inferred from a percent cell:
-        // the deterministic pass proves the value, not a source-stated RAG.
-        source_rag_claim: null,
+        // Capture same-row literal/cached RAG labels deterministically without
+        // ever inferring one from percentages or missing formula caches.
+        source_rag_claim: ragReference
+          ? ({
+              label: ragReference.cell!.rawValue.trim() || ragReference.cell!.value.trim(),
+              source_id: ragReference.sourceId,
+              excerpt: ragReference.text,
+            } as unknown as ExtractedProgressObservation["source_rag_claim"])
+          : null,
         period_label: periodFields.period_label ?? null,
         period_basis: progressPeriodBasisForCell(group, target, cell),
         as_of_date: asOfDate,
@@ -4083,7 +4311,7 @@ function groupPotentiallyRelevantToDomain(
 function currencyFromSourceReferenceFormat(
   reference: ParsedSourceReference | undefined,
   sourceValue: string,
-): string | null {
+): string | null | false {
   if (!reference) return null;
   if (reference.cell) return currencyFromNumberFormat(reference.cell.numberFormat);
   if (!reference.rowCells?.length) return null;
@@ -4099,7 +4327,8 @@ function currencyFromSourceReferenceFormat(
       .map((cell) => currencyFromNumberFormat(cell.numberFormat))
       .filter((code): code is string => code !== null),
   )];
-  return currencies.length === 1 ? currencies[0] : null;
+  // Multiple matching cells disagree; distinguish this from no format evidence.
+  return currencies.length > 1 ? false : currencies[0] ?? null;
 }
 
 function validateGroupExtraction(
@@ -4713,8 +4942,8 @@ function validateGroupExtraction(
   };
 
   const facts: ExtractedFact[] = [];
-  if (!Array.isArray(value.facts) || value.facts.length > MAX_FACTS_PER_GROUP) {
-    errors.push(`facts must be an array with at most ${MAX_FACTS_PER_GROUP} entries`);
+  if (!Array.isArray(value.facts) || value.facts.length > maxFactsPerGroup()) {
+    errors.push(`facts must be an array with at most ${maxFactsPerGroup()} entries`);
   } else {
     value.facts.forEach((fact, index) => {
       const path = `facts[${index}]`;
@@ -4822,8 +5051,8 @@ function validateGroupExtraction(
     score: null,
     status: "insufficient_evidence",
     evidence_coverage: null,
-    status_text: "No source-reported health status was validated for this dimension.",
-    source_summary: "No source-reported health status was validated for this dimension.",
+    status_text: "No explicit status reported in this source group.",
+    source_summary: "No explicit status reported in this source group.",
     snapshot_date: null,
     evidence_chunk_index: null,
     excerpt: null,
@@ -4832,6 +5061,8 @@ function validateGroupExtraction(
   const invalidDimensions = new Set<string>();
   if (!Array.isArray(value.health_snapshots)) {
     qualityWarnings.push("health_snapshots was not an array; no health status was accepted.");
+  } else if (value.health_snapshots.length > DIMENSIONS.length) {
+    errors.push(`health_snapshots must be an array with at most ${DIMENSIONS.length} entries`);
   } else {
     value.health_snapshots.forEach((snapshot, index) => {
       const path = `health_snapshots[${index}]`;
@@ -4962,18 +5193,16 @@ function validateGroupExtraction(
       });
     });
   }
-  const snapshots = DIMENSIONS.map((dimension): GroupHealthSnapshot => {
-    const snapshot = snapshotsByDimension.get(dimension);
-    if (snapshot) return snapshot;
-    if (!invalidDimensions.has(dimension)) {
-      qualityWarnings.push(`health_snapshots is missing valid ${dimension}; it is marked insufficient_evidence.`);
-    }
-    return insufficientHealthSnapshot(dimension);
-  });
+  // The model emits only dimensions with an explicit source-reported status;
+  // every other dimension is filled here silently (no warning, so a minimal
+  // response still completes on attempt 1).
+  const snapshots = DIMENSIONS.map((dimension): GroupHealthSnapshot =>
+    snapshotsByDimension.get(dimension) ?? insufficientHealthSnapshot(dimension),
+  );
 
   const alerts: ExtractedAlert[] = [];
-  if (!Array.isArray(value.alerts) || value.alerts.length > MAX_ALERTS_PER_GROUP) {
-    errors.push(`alerts must be an array with at most ${MAX_ALERTS_PER_GROUP} entries`);
+  if (!Array.isArray(value.alerts) || value.alerts.length > maxAlertsPerGroup()) {
+    errors.push(`alerts must be an array with at most ${maxAlertsPerGroup()} entries`);
   } else {
     value.alerts.forEach((alert, index) => {
       const path = `alerts[${index}]`;
@@ -5020,8 +5249,8 @@ function validateGroupExtraction(
   }
 
   const actions: ExtractedAction[] = [];
-  if (!Array.isArray(value.actions) || value.actions.length > MAX_ACTIONS_PER_GROUP) {
-    errors.push(`actions must be an array with at most ${MAX_ACTIONS_PER_GROUP} entries`);
+  if (!Array.isArray(value.actions) || value.actions.length > maxActionsPerGroup()) {
+    errors.push(`actions must be an array with at most ${maxActionsPerGroup()} entries`);
   } else {
     value.actions.forEach((action, index) => {
       const path = `actions[${index}]`;
@@ -5211,17 +5440,16 @@ function validateGroupExtraction(
           warnObservationInvalidRow("budget", path, rowErrors);
           return;
         }
+        const citedCurrency = !costNeedsFormulaReview && citation
+          ? currencyFromSourceReferenceFormat(referenceForCitation(citation), sourceValue!)
+          : null;
         costObservations.push({
           measure: measure as ExtractedCostObservation["measure"],
           source_value: sourceValue!,
           normalized_amount: costNeedsFormulaReview ? null : normalizeCostAmount(sourceValue!),
-          currency: costNeedsFormulaReview
+          currency: costNeedsFormulaReview || citedCurrency === false
             ? null
-            : normalizeCostCurrency(sourceValue!) ??
-              currencyFromSourceReferenceFormat(
-                citation ? referenceForCitation(citation) : undefined,
-                sourceValue!,
-              ),
+            : costCurrencyWithCitedFormat(resolveCostCurrency(sourceValue!), citedCurrency),
           scope_level: scopeLevel as ExtractedCostObservation["scope_level"],
           // A project total has one scope, so a label and any work-package
           // identity there carry no comparison meaning and are dropped to keep
@@ -5861,6 +6089,9 @@ function validateSheetInterpretation(
       : reject("sheet_interpretation was excluded because the group was not flagged ambiguous by the parser.");
   }
   if (value === undefined || value === null) {
+    // Fast mode suppresses the candidate field in the prompt, so its omission
+    // is expected rather than an exclusion warning.
+    if (/^(?:1|true)$/i.test(process.env.XASS_EXTRACTION_DISABLE_SHEET_INTERPRETATION ?? "")) return undefined;
     return reject("The parser flagged an ambiguous XLSX group, but no candidate sheet_interpretation was returned.");
   }
   if (!isRecord(value)) {
@@ -6486,7 +6717,8 @@ async function synthesizeExecutiveSummary(
   let correction: string[] = [];
   let lastError = "The provider did not return a valid prioritized summary.";
 
-  for (let attempt = 1; attempt <= MAX_GROUP_ATTEMPTS; attempt += 1) {
+  const attemptsLimit = maxGroupAttempts();
+  for (let attempt = 1; attempt <= attemptsLimit; attempt += 1) {
     if (providerRequestBlocked(job)) break;
     const attemptStarted = performance.now();
     try {
@@ -6847,6 +7079,12 @@ function costExcerpt(sourceText: string, sourceValue: string) {
 
 function hashContent(buffer: ArrayBuffer) {
   return createHash("sha256").update(new Uint8Array(buffer)).digest("hex");
+}
+
+function maxGroupAttempts() {
+  const configured = Number(process.env.XASS_EXTRACTION_MAX_GROUP_ATTEMPTS ?? DEFAULT_MAX_GROUP_ATTEMPTS);
+  if (!Number.isFinite(configured)) return DEFAULT_MAX_GROUP_ATTEMPTS;
+  return Math.max(1, Math.min(3, Math.trunc(configured)));
 }
 
 function llmTimeoutMs() {

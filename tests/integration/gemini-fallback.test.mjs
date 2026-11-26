@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadWorkerModules } from "./helpers/worker-modules.mjs";
+import { parsePromptSourceReferences } from "./helpers/prompt-references.mjs";
 
 const { extractDocumentGroups } = await loadWorkerModules();
 const DIM = ["overall", "schedule", "cost", "risk", "governance", "audit_readiness"];
@@ -40,7 +41,7 @@ function makeMock(counts, { flashFacts, geminiFacts }) {
     const url = String(_url);
     const body = JSON.parse(String(init.body));
     const prompt = body.messages?.[1]?.content ?? body.contents?.[0]?.parts?.[0]?.text ?? "";
-    const refs = JSON.parse(/^SOURCE_REFERENCES_JSON=(.+)$/m.exec(prompt)?.[1] ?? "[]");
+    const refs = parsePromptSourceReferences(prompt);
     if (prompt.startsWith("Create a concise")) {
       const input = JSON.parse(/^EXECUTIVE_SUMMARY_INPUT_JSON=(.+)$/m.exec(prompt)[1]);
       return modelResponse({ summary_text: "- x", confidence: 0.5, source_indexes: [input.sources[0].source_index] });
@@ -117,7 +118,7 @@ test("a structural failure never triggers the Gemini fallback", async () => {
     const url = String(_url);
     const body = JSON.parse(String(init.body));
     const prompt = body.messages?.[1]?.content ?? body.contents?.[0]?.parts?.[0]?.text ?? "";
-    const refs = JSON.parse(/^SOURCE_REFERENCES_JSON=(.+)$/m.exec(prompt)?.[1] ?? "[]");
+    const refs = parsePromptSourceReferences(prompt);
     if (url.includes("generativelanguage")) { counts.gemini += 1; return geminiResponse(baseOutput([goodFact])); }
     if (prompt.startsWith("Create a concise")) {
       const input = JSON.parse(/^EXECUTIVE_SUMMARY_INPUT_JSON=(.+)$/m.exec(prompt)[1]);

@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { loadWorkerModules, REPO_ROOT } from "./helpers/worker-modules.mjs";
+import { parsePromptSourceReferences } from "./helpers/prompt-references.mjs";
 const require = createRequire(import.meta.url);
 const JSZip = require("jszip");
 
@@ -58,9 +59,9 @@ function job(buffer, overrides = {}) {
 }
 
 function documentContextFromPrompt(prompt) {
-  const match = prompt.match(/^SOURCE_REFERENCES_JSON=(.+)$/m);
-  assert.ok(match, "the model request carries source references");
-  return JSON.parse(match[1]);
+  const references = parsePromptSourceReferences(prompt);
+  assert.ok(references.length, "the model request carries source references");
+  return references;
 }
 
 function documentContextReferencesFromPrompt(prompt) {

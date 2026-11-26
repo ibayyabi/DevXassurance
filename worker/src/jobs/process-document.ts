@@ -1,6 +1,7 @@
 import { parseDocumentBuffer } from "../services/document-parser";
 import {
   extractDocumentGroups,
+  isGuardedBlankFormulaCell,
   type DocumentExtractionContext,
   type DocumentExtractionGroupStore,
   type DocumentSuggestions,
@@ -13,6 +14,17 @@ export type ProcessDocumentJob = DocumentExtractionContext & {
   fileBuffer: ArrayBuffer;
 };
 const MIN_READY_CLASSIFICATION_CONFIDENCE = 0.7;
+
+const NON_BLOCKING_DOCUMENT_WARNING =
+  /(?:sheet_interpretation was excluded because the group was not flagged ambiguous by the parser|\b(?:group_metadata_suggestions|Group metadata)\b)/i;
+const FORMULA_PROVENANCE_WARNING = /\b(?:formula_result_unavailable|formula_cache_review_required)\b/i;
+
+function isBlockingDocumentWarning(warning: string): boolean {
+  return (
+    FORMULA_PROVENANCE_WARNING.test(warning) ||
+    !NON_BLOCKING_DOCUMENT_WARNING.test(warning)
+  );
+}
 
 export async function processDocumentJob(
   job: ProcessDocumentJob,
@@ -41,8 +53,10 @@ export async function processDocumentJob(
   const extraction = result.extraction;
   const classificationNeedsReview = suggestionsNeedReview(job, extraction.document_suggestions);
   const unresolvedFormulaCells = parsed.chunks.flatMap((chunk) =>
-    (chunk.formulaCells ?? []).filter((cell) =>
-      ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus),
+    (chunk.formulaCells ?? []).filter(
+      (cell) =>
+        ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus) &&
+        !isGuardedBlankFormulaCell(chunk, cell),
     ),
   );
   const formulaReviewMessages = unresolvedFormulaCells.length
@@ -57,9 +71,10 @@ export async function processDocumentJob(
   // Layout drift keeps row values visible but strips their column-role labels,
   // so the affected tables are surfaced for review the way formula caches are.
   const layoutDriftWarnings = parserWarnings.filter((warning) => warning.includes("(layout_drift)"));
+  const blockingWarnings = extraction.quality_warnings.filter(isBlockingDocumentWarning);
   const needsReview =
     classificationNeedsReview ||
-    extraction.quality_warnings.length > 0 ||
+    blockingWarnings.length > 0 ||
     unresolvedFormulaCells.length > 0 ||
     extraction.sheet_interpretations.length > 0 ||
     layoutDriftWarnings.length > 0;
@@ -70,7 +85,7 @@ export async function processDocumentJob(
     ...formulaReviewMessages,
     ...interpretationReviewMessages,
     ...layoutDriftWarnings,
-    ...extraction.quality_warnings,
+    ...blockingWarnings,
   ];
   return {
     jobId: job.jobId,

@@ -82,6 +82,11 @@ export type RiskChangeType =
 export type RiskItemFinding = {
   changeType: RiskChangeType;
   canonicalId: string;
+  /**
+   * Unique row key for this finding. `canonicalId` can repeat when separate
+   * registers reuse a local ID; this key namespaces those collisions.
+   */
+  comparisonKey: string;
   previous: RiskSnapshot | null;
   current: RiskSnapshot | null;
   ratingDelta: number | null;
@@ -102,39 +107,213 @@ export type RiskComparison = {
   hasPreviousSnapshot: boolean;
 };
 
-function groupById(
+type RiskCandidate = {
+  snapshot: RiskSnapshot;
+  canonicalId: string;
+  namespace: string | null;
+  section: "register" | "summary" | "other";
+  semanticKey: string;
+  detailRank: number;
+};
+
+type RiskGroup = {
+  canonicalId: string;
+  snapshot: RiskSnapshot;
+  conflicting: boolean;
+  /** Rows this group still treats as evidence; thin summary repeats are dropped. */
+  snapshots: RiskSnapshot[];
+};
+
+function riskSemanticKey(snapshot: RiskSnapshot): string {
+  return JSON.stringify([
+    snapshot.asOfDate?.trim() ?? null,
+    snapshot.periodLabel?.trim() ?? null,
+    snapshot.name,
+    snapshot.description,
+    snapshot.status,
+    snapshot.ratingLabel,
+    snapshot.ratingValue,
+    snapshot.scaleLabel,
+    snapshot.owner,
+    snapshot.mitigation,
+    snapshot.dueDate,
+    snapshot.wbs,
+    snapshot.sourceStatus,
+    snapshot.sourceRatingLabel,
+    snapshot.sourceRatingValue,
+    snapshot.reviewDecision ?? null,
+  ]);
+}
+
+/**
+ * The proven register/package a row belongs to: its source document identity,
+ * else its stated WBS. A risk's own name or description never namespaces it.
+ */
+function riskNamespace(snapshot: RiskSnapshot): string | null {
+  const reference = snapshot.sourceRef;
+  const documentId = reference?.documentId?.trim();
+  if (documentId) return `document:${documentId}`;
+  const documentTitle = reference?.documentTitle?.trim();
+  if (documentTitle) return `document:${documentTitle}`;
+  const wbs = snapshot.wbs?.trim();
+  return wbs ? `wbs:${wbs}` : null;
+}
+
+/** Ridge count of register columns; summary duplicates leave most of them empty. */
+function riskDetailRank(snapshot: RiskSnapshot): number {
+  return [
+    snapshot.description?.trim(),
+    snapshot.status?.trim(),
+    snapshot.ratingLabel?.trim(),
+    snapshot.ratingValue === null ? "" : "value",
+    snapshot.scaleLabel?.trim(),
+    snapshot.owner?.trim(),
+    snapshot.mitigation?.trim(),
+    snapshot.dueDate?.trim(),
+    snapshot.wbs?.trim(),
+  ].filter(Boolean).length;
+}
+
+/**
+ * The section a row was extracted from. A workbook states it as the sheet name
+ * and/or the section label, so both are read; a register signal outranks a
+ * summary word inside the same cited section.
+ */
+function riskSection(snapshot: RiskSnapshot): "register" | "summary" | "other" {
+  const reference = snapshot.sourceRef;
+  const section = [reference?.sectionLabel, reference?.sourceLocation?.sheetName]
+    .filter((value): value is string | number =>
+      typeof value === "string" || typeof value === "number")
+    .map((value) => String(value).trim())
+    .filter(Boolean)
+    .join(" ");
+  if (/issue risk|risk register|risk log/iu.test(section)) return "register";
+  if (/summary/iu.test(section)) return "summary";
+  return "other";
+}
+
+function riskCandidates(
   snapshots: readonly RiskSnapshot[],
   mappings: readonly RiskMapping[],
-): Map<string, { snapshot: RiskSnapshot; conflicting: boolean; semanticKey: string }> {
-  const grouped = new Map<string, { snapshot: RiskSnapshot; conflicting: boolean; semanticKey: string }>();
-  for (const snapshot of snapshots) {
-    if (snapshot.sourceId === null) continue;
-    const canonical = canonicalRiskId(snapshot.sourceId, mappings) as string;
-    const semanticKey = JSON.stringify([
-      snapshot.asOfDate?.trim() ?? null,
-      snapshot.periodLabel?.trim() ?? null,
-      snapshot.name,
-      snapshot.description,
-      snapshot.status,
-      snapshot.ratingLabel,
-      snapshot.ratingValue,
-      snapshot.scaleLabel,
-      snapshot.owner,
-      snapshot.mitigation,
-      snapshot.dueDate,
-      snapshot.wbs,
-      snapshot.sourceStatus,
-      snapshot.sourceRatingLabel,
-      snapshot.sourceRatingValue,
-      snapshot.reviewDecision ?? null,
-    ]);
-    const existing = grouped.get(canonical);
-    if (existing && existing.semanticKey !== semanticKey) existing.conflicting = true;
-    if (!existing) {
-      grouped.set(canonical, { snapshot, conflicting: false, semanticKey });
+): RiskCandidate[] {
+  return snapshots.flatMap((snapshot) => {
+    if (snapshot.sourceId === null) return [];
+    return [{
+      snapshot,
+      canonicalId: canonicalRiskId(snapshot.sourceId, mappings) as string,
+      namespace: riskNamespace(snapshot),
+      section: riskSection(snapshot),
+      semanticKey: riskSemanticKey(snapshot),
+      detailRank: riskDetailRank(snapshot),
+    }];
+  });
+}
+
+/**
+ * A canonical ID is ambiguous inside one role when it carries different stated
+ * content from more than one proven register. Identical rows repeated across
+ * documents remain one risk; a single register keeps ADR 0004 exact matching.
+ */
+function ambiguousCanonicals(candidates: readonly RiskCandidate[]): Set<string> {
+  const byCanonical = new Map<string, RiskCandidate[]>();
+  for (const candidate of candidates) {
+    const list = byCanonical.get(candidate.canonicalId) ?? [];
+    list.push(candidate);
+    byCanonical.set(candidate.canonicalId, list);
+  }
+  const ambiguous = new Set<string>();
+  for (const [canonical, list] of byCanonical) {
+    if (new Set(list.map((candidate) => candidate.semanticKey)).size > 1 &&
+      new Set(list.map((candidate) => candidate.namespace)).size > 1) {
+      ambiguous.add(canonical);
     }
   }
-  return grouped;
+  return ambiguous;
+}
+
+/**
+ * A summary row yields only to a fuller register row in the same proven
+ * namespace. Column count never elects a winner between register rows or
+ * unrelated sections: those keep every stated difference as a contradiction.
+ */
+function effectiveCandidates(list: readonly RiskCandidate[]): RiskCandidate[] {
+  const registers = list.filter((candidate) => candidate.section === "register");
+  return list.filter((candidate) => candidate.section !== "summary" ||
+    !registers.some((register) =>
+      register.namespace === candidate.namespace && register.detailRank > candidate.detailRank));
+}
+
+/**
+ * A reused local ID whose two periods state different explicit packages is not
+ * the same risk, even when the ID itself is unique. Cross-document exact-ID
+ * matching stays valid when no conflicting package is stated.
+ */
+function crossRoleWbsConflicts(
+  previous: readonly RiskCandidate[],
+  current: readonly RiskCandidate[],
+): Set<string> {
+  const wbsByCanonical = (candidates: readonly RiskCandidate[]) => {
+    const stated = new Map<string, Set<string>>();
+    for (const candidate of candidates) {
+      const wbs = candidate.snapshot.wbs?.trim();
+      if (!wbs) continue;
+      const values = stated.get(candidate.canonicalId) ?? new Set<string>();
+      values.add(wbs);
+      stated.set(candidate.canonicalId, values);
+    }
+    return stated;
+  };
+  const authoritative = (candidates: readonly RiskCandidate[]) => {
+    const byCanonical = new Map<string, RiskCandidate[]>();
+    for (const candidate of candidates) {
+      const list = byCanonical.get(candidate.canonicalId) ?? [];
+      list.push(candidate);
+      byCanonical.set(candidate.canonicalId, list);
+    }
+    return [...byCanonical.values()].flatMap(effectiveCandidates);
+  };
+  const previousWbs = wbsByCanonical(authoritative(previous));
+  const currentWbs = wbsByCanonical(authoritative(current));
+  const conflicts = new Set<string>();
+  for (const [canonical, previousValues] of previousWbs) {
+    const currentValues = currentWbs.get(canonical);
+    if (!currentValues) continue;
+    if ([...previousValues].some((left) =>
+      [...currentValues].some((right) => right !== left))) {
+      conflicts.add(canonical);
+    }
+  }
+  return conflicts;
+}
+
+function riskGroups(
+  candidates: readonly RiskCandidate[],
+  ambiguous: ReadonlySet<string>,
+): Map<string, RiskGroup> {
+  const grouped = new Map<string, RiskCandidate[]>();
+  for (const candidate of candidates) {
+    // JSON keeps the pair unambiguous and stays valid inside the persisted
+    // jsonb metadata (PostgreSQL rejects NUL escapes).
+    const key = ambiguous.has(candidate.canonicalId)
+      ? JSON.stringify([candidate.canonicalId, candidate.namespace])
+      : candidate.canonicalId;
+    const list = grouped.get(key) ?? [];
+    list.push(candidate);
+    grouped.set(key, list);
+  }
+
+  const groups = new Map<string, RiskGroup>();
+  for (const [key, list] of grouped) {
+    const effective = effectiveCandidates(list);
+    const chosen = effective[0];
+    groups.set(key, {
+      canonicalId: chosen.canonicalId,
+      snapshot: chosen.snapshot,
+      conflicting: new Set(effective.map((candidate) => candidate.semanticKey)).size > 1,
+      snapshots: effective.map((candidate) => candidate.snapshot),
+    });
+  }
+  return groups;
 }
 
 /**
@@ -214,10 +393,12 @@ function compareRatings(
 /**
  * Item-level comparison of a selected earlier review's current-role snapshot
  * against the current review's current-role snapshot. The approved project
- * baseline is never a previous risk snapshot. Every group in a role must state
- * one consistent cut-off; mixed or ambiguous cut-offs surface as gaps.
+ * baseline is never a previous risk snapshot. Every effective row in a role
+ * must state one consistent cut-off; a thin summary repeat that yields to its
+ * register row does not vote, while mixed or ambiguous cut-offs surface as gaps.
  *
- * IDs match exactly or by reviewer-accepted identity mapping. Directional
+ * IDs match exactly or by reviewer-accepted identity mapping. A reused exact ID
+ * whose periods state different explicit packages is not matched. Directional
  * changes require strictly ordered ISO dates. "New" additionally requires
  * complete prior-source coverage and a complete, single-cutoff prior register
  * so an absent ID has a supported comparison point. Missing later observations
@@ -238,8 +419,15 @@ export function buildRiskComparison(input: {
     previousSnapshots, currentSnapshots, identityMappings, scaleMappings,
     previousCoverageComplete, previousCutoffComplete, currentCoverageComplete,
   } = input;
-  const previous = groupById(previousSnapshots, identityMappings);
-  const current = groupById(currentSnapshots, identityMappings);
+  const previousCandidates = riskCandidates(previousSnapshots, identityMappings);
+  const currentCandidates = riskCandidates(currentSnapshots, identityMappings);
+  const ambiguous = new Set([
+    ...ambiguousCanonicals(previousCandidates),
+    ...ambiguousCanonicals(currentCandidates),
+    ...crossRoleWbsConflicts(previousCandidates, currentCandidates),
+  ]);
+  const previous = riskGroups(previousCandidates, ambiguous);
+  const current = riskGroups(currentCandidates, ambiguous);
   const hasPreviousSnapshot = previousSnapshots.length > 0;
   const groupCutoff = (snapshots: readonly RiskSnapshot[]): string | null | "conflict" => {
     const cutoffs = snapshots.map(statedCutoff);
@@ -252,24 +440,33 @@ export function buildRiskComparison(input: {
     if (cutoffs.some((cutoff) => cutoff === null)) return null;
     return cutoffs[0] ?? null;
   };
-  const previousCutoffGroup = groupCutoff(previousSnapshots);
-  const currentCutoffGroup = groupCutoff(currentSnapshots);
-  const canonicals = [...new Set([...previous.keys(), ...current.keys()])];
+  // A thin summary repeat that lost to its register row must not vote here;
+  // contradiction groups still contribute every row they hold, and rows with
+  // no source ID keep their prior cut-off semantics.
+  const previousCutoffGroup = groupCutoff([
+    ...[...previous.values()].flatMap((group) => group.snapshots),
+    ...previousSnapshots.filter((snapshot) => snapshot.sourceId === null),
+  ]);
+  const currentCutoffGroup = groupCutoff([
+    ...[...current.values()].flatMap((group) => group.snapshots),
+    ...currentSnapshots.filter((snapshot) => snapshot.sourceId === null),
+  ]);
+  const comparisonKeys = [...new Set([...previous.keys(), ...current.keys()])];
   const previousHasUnidentified = previousSnapshots.some((snapshot) => snapshot.sourceId === null);
-  const previousOnlyCount = canonicals.filter(
-    (canonical) => previous.has(canonical) && !current.has(canonical),
+  const previousOnlyCount = comparisonKeys.filter(
+    (key) => previous.has(key) && !current.has(key),
   ).length;
-  const currentOnlyCount = canonicals.filter(
-    (canonical) => current.has(canonical) && !previous.has(canonical),
+  const currentOnlyCount = comparisonKeys.filter(
+    (key) => current.has(key) && !previous.has(key),
   ).length;
   const unmatchedIdsOnBothSides = previousOnlyCount > 0 && currentOnlyCount > 0;
 
   const coverageIncomplete = hasPreviousSnapshot &&
     (!previousCoverageComplete || !currentCoverageComplete);
   const items: RiskItemFinding[] = [];
-  for (const canonical of canonicals) {
-    const previousEntry = previous.get(canonical) ?? null;
-    const currentEntry = current.get(canonical) ?? null;
+  for (const comparisonKey of comparisonKeys) {
+    const previousEntry = previous.get(comparisonKey) ?? null;
+    const currentEntry = current.get(comparisonKey) ?? null;
     const previousItem = previousEntry && !previousEntry.conflicting ? previousEntry.snapshot : null;
     const currentItem = currentEntry && !currentEntry.conflicting ? currentEntry.snapshot : null;
     const previousItemCutoff = previousItem ? statedCutoff(previousItem) : null;
@@ -278,7 +475,14 @@ export function buildRiskComparison(input: {
     const absentPreviousCutoff = previousCutoffGroup === "conflict" ? null : previousCutoffGroup;
     const newRelation = cutoffRelation(absentPreviousCutoff, currentCutoff);
     const previousCutoff = previousItem ? previousItemCutoff : currentItem ? absentPreviousCutoff : null;
-    const base = { canonicalId: canonical, previous: previousItem, current: currentItem, previousCutoff, currentCutoff };
+    const base = {
+      canonicalId: previousEntry?.canonicalId ?? currentEntry?.canonicalId ?? comparisonKey,
+      comparisonKey,
+      previous: previousItem,
+      current: currentItem,
+      previousCutoff,
+      currentCutoff,
+    };
 
     if (previousEntry?.conflicting || currentEntry?.conflicting ||
       previousCutoffGroup === "conflict" || currentCutoffGroup === "conflict" ||

@@ -65,6 +65,8 @@ type RiskChangeType =
 type RiskItemFinding = {
   changeType: RiskChangeType;
   canonicalId: string;
+  /** Present on comparisons that namespace register-local ID collisions. */
+  comparisonKey?: string;
   previous: RiskSnapshot | null;
   current: RiskSnapshot | null;
   ratingDelta: number | null;
@@ -172,7 +174,7 @@ export function RiskSnapshotPanel({
       ) : (
         <ul className="mt-2 space-y-3">
           {items.map((item) => (
-            <li key={item.canonicalId} className="rounded-xl border border-ui-border p-4">
+            <li key={item.comparisonKey ?? item.canonicalId} className="rounded-xl border border-ui-border p-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <p className="font-semibold text-ink">
                   {item.canonicalId}

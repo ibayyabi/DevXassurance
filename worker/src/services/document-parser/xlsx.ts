@@ -90,13 +90,14 @@ export async function parseXlsxDocument(
       const xml = await zip.file(sheet.path)?.async("text");
       if (!xml) throw new Error(`The XLSX workbook is missing worksheet "${sheet.name}".`);
       const document = parseXml(xml, parser);
+      const sharedFormulas = collectSharedFormulaMasters(document);
       const merges = Array.from(document.getElementsByTagNameNS("*", "mergeCell"))
         .map((cell) => cell.getAttribute("ref"))
         .filter((reference): reference is string => Boolean(reference));
       const rows = Array.from(document.getElementsByTagNameNS("*", "row")).map((row, index) => ({
         number: Number(row.getAttribute("r")) || index + 1,
         cells: Array.from(row.getElementsByTagNameNS("*", "c"))
-          .map((cell) => readWorkbookCell(cell, sharedStrings, numberFormats))
+          .map((cell) => readWorkbookCell(cell, sharedStrings, numberFormats, sharedFormulas))
           .filter((cell) => cell.value || cell.formula || cell.formulaCacheStatus !== "not_formula"),
       })).filter((row) => row.cells.length);
       if (!rows.length) continue;
@@ -748,16 +749,118 @@ async function readWorkbookSheets(zip: ZipTextReader, parser: DOMParser) {
   };
 }
 
+type SharedFormulaMaster = {
+  formula: string;
+  anchorCol: number;
+  anchorRow: number;
+  range: { startCol: number; endCol: number; startRow: number; endRow: number } | null;
+};
+
+function parseCellCoords(reference: string): { col: number; row: number } | null {
+  const match = /^\$?([A-Z]{1,3})\$?(\d+)$/i.exec(reference.trim());
+  if (!match) return null;
+  const col = columnNumber(match[1]);
+  const row = Number(match[2]);
+  return col > 0 && row > 0 ? { col, row } : null;
+}
+
+function parseSharedFormulaRange(ref: string | null): SharedFormulaMaster["range"] {
+  if (!ref) return null;
+  const parts = ref.trim().split(":");
+  const start = parseCellCoords(parts[0] ?? "");
+  const end = parseCellCoords(parts[1] ?? parts[0] ?? "");
+  if (!start || !end) return null;
+  return {
+    startCol: Math.min(start.col, end.col),
+    endCol: Math.max(start.col, end.col),
+    startRow: Math.min(start.row, end.row),
+    endRow: Math.max(start.row, end.row),
+  };
+}
+
+function collectSharedFormulaMasters(document: ReturnType<typeof parseXml>): Map<string, SharedFormulaMaster> {
+  const masters = new Map<string, SharedFormulaMaster>();
+  for (const cell of Array.from(document.getElementsByTagNameNS("*", "c"))) {
+    const formulaNode = cell.getElementsByTagNameNS("*", "f")[0] ?? null;
+    if (!formulaNode || formulaNode.getAttribute("t") !== "shared") continue;
+    const si = formulaNode.getAttribute("si");
+    const formula = (formulaNode.textContent ?? "").trim();
+    if (!si || !formula) continue;
+    const coords = parseCellCoords(cell.getAttribute("r") ?? "");
+    if (!coords) continue;
+    masters.set(si, {
+      formula,
+      anchorCol: coords.col,
+      anchorRow: coords.row,
+      range: parseSharedFormulaRange(formulaNode.getAttribute("ref")),
+    });
+  }
+  return masters;
+}
+
+function translateSharedFormula(master: SharedFormulaMaster, targetRef: string): string {
+  const target = parseCellCoords(targetRef);
+  if (!target) return "";
+  if (
+    master.range &&
+    (target.col < master.range.startCol ||
+      target.col > master.range.endCol ||
+      target.row < master.range.startRow ||
+      target.row > master.range.endRow)
+  ) {
+    return "";
+  }
+  const colDelta = target.col - master.anchorCol;
+  const rowDelta = target.row - master.anchorRow;
+  if (colDelta === 0 && rowDelta === 0) return master.formula;
+
+  let outOfBounds = false;
+  const translated = master.formula.replace(
+    /"(?:""|[^"])*"|'(?:''|[^'])*'|(?:^|[^A-Z0-9_.])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Z0-9_(!])/gi,
+    (
+      match,
+      colAbs: string | undefined,
+      colText: string | undefined,
+      rowAbs: string | undefined,
+      rowText: string | undefined,
+    ) => {
+      if (!colText || !rowText) return match;
+      const prefixLength =
+        match.length - (colAbs?.length ?? 0) - colText.length - (rowAbs?.length ?? 0) - rowText.length;
+      const prefix = prefixLength > 0 ? match.slice(0, prefixLength) : "";
+      const baseCol = columnNumber(colText);
+      const baseRow = Number(rowText);
+      const nextCol = colAbs ? baseCol : baseCol + colDelta;
+      const nextRow = rowAbs ? baseRow : baseRow + rowDelta;
+      if (nextCol < 1 || nextCol > 16384 || nextRow < 1 || nextRow > 1_048_576) {
+        outOfBounds = true;
+        return match;
+      }
+      return `${prefix}${colAbs ?? ""}${columnLetters(nextCol)}${rowAbs ?? ""}${nextRow}`;
+    },
+  );
+  return outOfBounds ? "" : translated;
+}
+
 function readWorkbookCell(
   cell: Element,
   sharedStrings: string[],
   numberFormats: Array<{ format?: string; date: boolean }>,
+  sharedFormulas: Map<string, SharedFormulaMaster> = new Map(),
 ): WorkbookCell {
+  const reference = cell.getAttribute("r") ?? "";
   const type = cell.getAttribute("t");
   const valueNode = cell.getElementsByTagNameNS("*", "v")[0] ?? null;
   const rawValue = valueNode?.textContent ?? "";
   const formulaNode = cell.getElementsByTagNameNS("*", "f")[0] ?? null;
-  const formula = formulaNode?.textContent ?? "";
+  let formula = formulaNode?.textContent ?? "";
+  if (!formula.trim() && formulaNode?.getAttribute("t") === "shared") {
+    const si = formulaNode.getAttribute("si");
+    const master = si ? sharedFormulas.get(si) : undefined;
+    if (master) {
+      formula = translateSharedFormula(master, reference);
+    }
+  }
   const value = type === "s" ? sharedStrings[Number(rawValue)] ?? ""
     : type === "inlineStr" ? elementText(cell, "t")
     : type === "b" ? rawValue === "1" ? "TRUE" : "FALSE"
@@ -765,7 +868,7 @@ function readWorkbookCell(
   const format = numberFormats[Number(cell.getAttribute("s"))];
   const formulaCache = classifyFormulaCache(Boolean(formulaNode), type, valueNode, rawValue);
   return {
-    reference: cell.getAttribute("r") ?? "",
+    reference,
     value,
     formula,
     numberFormat: format?.format,

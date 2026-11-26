@@ -262,6 +262,8 @@ async function runOpenAiCompatibleRequest({
     };
   }
 
+  const reasoningEffort = process.env.XASS_LLM_REASONING_EFFORT?.trim();
+
   try {
     const response = await fetch(
       `${baseUrl.replace(/\/$/, "")}/chat/completions`,
@@ -280,7 +282,17 @@ async function runOpenAiCompatibleRequest({
             { role: "system", content: system },
             { role: "user", content: user },
           ],
-          ...(format ? { response_format: { type: "json_object" } } : {}),
+          ...(format && process.env.XASS_LLM_DISABLE_RESPONSE_FORMAT !== "1"
+            ? { response_format: { type: "json_object" } }
+            : {}),
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+          // Self-hosted OpenAI-compatible endpoints only; opt in per deployment.
+          ...(provider === "openai-compatible" && /^(?:1|true)$/i.test(process.env.XASS_LLM_DISABLE_THINKING ?? "")
+            ? { chat_template_kwargs: { enable_thinking: false } }
+            : {}),
+          ...(provider === "openai-compatible" && /^(?:1|true)$/i.test(process.env.XASS_LLM_CACHE_PROMPT ?? "")
+            ? { cache_prompt: true }
+            : {}),
         }),
       },
     );
@@ -386,6 +398,8 @@ async function runGeminiRequest({
 
 export function parseJsonObject(raw: string) {
   const cleaned = raw
+    // Self-hosted reasoning models may prepend one or more <think> blocks.
+    .replace(/^(?:\s*<think>[\s\S]*?<\/think>\s*)+/i, "")
     .replace(/```json/g, "")
     .replace(/```/g, "")
     .trim();

@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadWorkerModules } from "./helpers/worker-modules.mjs";
+import { parsePromptSourceReferences } from "./helpers/prompt-references.mjs";
 
 const { extractDocumentGroups } = await loadWorkerModules();
 const DIM = ["overall", "schedule", "cost", "risk", "governance", "audit_readiness"];
@@ -47,7 +48,7 @@ const saved = globalThis.fetch;
 async function withMock(fixture, factValue, run) {
   globalThis.fetch = async (_url, init = {}) => {
     const prompt = JSON.parse(String(init.body)).messages?.[1]?.content ?? "";
-    const refs = JSON.parse(/^SOURCE_REFERENCES_JSON=(.+)$/m.exec(prompt)?.[1] ?? "[]");
+    const refs = parsePromptSourceReferences(prompt);
     if (prompt.startsWith("Create a concise")) return modelResponse({ summary_text: "- x", confidence: 0.5, source_indexes: [0] });
     if (prompt.startsWith("Classify")) return modelResponse({ document_suggestions: { suggested_document_type: "progress_report", suggested_evidence_role: "current", classification_confidence: 0.9, classification_reason: "x", source_id: refs[0]?.source_id }, quality_warning: null });
     return modelResponse({

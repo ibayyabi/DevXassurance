@@ -28,8 +28,9 @@ supported evidence files and calls the configured LLM when available.
 - The same grouped extraction call also collects project cost evidence
   (approved baseline, actual to date, committed, and reported EAC) from any
   document type into `cost_observations`, keeping the source wording and its
-  exact location. Amount and currency are normalized deterministically and stay
-  null when the source wording is ambiguous.
+  exact location. Amounts include scientific notation and carry explicit
+  currency from unambiguous Excel accounting formats; ambiguous values remain
+  unnormalized.
 - Project Budget assurance compares a reviewer-accepted baseline
   (`cost_baselines`) only with an explicitly reported EAC in the same currency.
   A document's own "approved" label does not activate a baseline, missing EAC is
@@ -52,8 +53,12 @@ supported evidence files and calls the configured LLM when available.
 - Processed documents feed the Documents, Dashboard, Anomalies, Advisor, and
   Reports pages through shared Supabase records.
 - Dashboard can be refreshed from current evidence without a new upload.
-- Reports can be generated, edited, marked reviewed, exported, and downloaded
-  from recent exports.
+- Management reports default to the most recent published cut-off, preferring
+  automatic assessment on ties. Automatic drafts pin findings, milestone dates,
+  scoped progress and RAG, and reported risk status. Approval and PDF/DOCX
+  export use the pinned draft even after a newer snapshot is published.
+  New progress RAG approvals supersede the previous rule in one database
+  transaction; a failed replacement leaves the prior rule active.
 - Project members can be viewed, added by Supabase Auth email, role-updated,
   and removed from a project by project managers/admins.
 

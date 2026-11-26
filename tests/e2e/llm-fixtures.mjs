@@ -1,3 +1,5 @@
+import { parsePromptSourceReferences } from "../integration/helpers/prompt-references.mjs";
+
 const DIMENSIONS = ["overall", "schedule", "cost", "risk", "governance", "audit_readiness"];
 
 // Both decomposed group tasks (group analysis and domain evidence) keep the
@@ -30,12 +32,12 @@ export function fixtureModelResponse(requestBody, requestPath) {
 }
 
 function extractionFixture(prompt) {
-  // Decomposed task prompts carry SOURCE_REFERENCES_JSON; the synthetic
-  // provider test still exercises the legacy SOURCE_CHUNKS_JSON shape.
-  const referencesJson = prompt.includes("SOURCE_REFERENCES_JSON=")
-    ? between(prompt, "SOURCE_REFERENCES_JSON=", "\n\n")
-    : between(prompt, "SOURCE_CHUNKS_JSON=", "\n\nRequired JSON schema");
-  const chunks = JSON.parse(referencesJson);
+  // Decomposed task prompts carry SOURCE_REFERENCES (one line per reference);
+  // the synthetic provider test still exercises the legacy SOURCE_CHUNKS_JSON
+  // shape, and older fixtures may still send SOURCE_REFERENCES_JSON.
+  const chunks = /^SOURCE_REFERENCES(?:_JSON)?=/m.test(prompt) || /^SOURCE_REFERENCES:$/m.test(prompt)
+    ? parsePromptSourceReferences(prompt)
+    : JSON.parse(between(prompt, "SOURCE_CHUNKS_JSON=", "\n\nRequired JSON schema"));
   const source = chunks.find((chunk) => typeof chunk.text === "string" && chunk.text.trim());
   if (!source) throw new Error("Fixture provider received no source chunk.");
   const sourceId = source.source_id ?? `chunk_${source.chunk_index}`;

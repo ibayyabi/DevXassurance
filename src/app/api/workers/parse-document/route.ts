@@ -315,6 +315,11 @@ export async function POST(request: NextRequest) {
         : terminalFailureResponse(supabase, failure, 502);
     }
 
+    // TODO(temporary-dev): Opsi B temporary auto-confirm for local testing only;
+    // keep XASS_DEV_AUTO_CONFIRM_METADATA unset in production on Supabase.
+    if (process.env.XASS_DEV_AUTO_CONFIRM_METADATA === "1") {
+      await devAutoConfirmDocumentMetadata(supabase, projectId, document, result);
+    }
 
     workerOutcome = "success";
     return NextResponse.json({
@@ -753,4 +758,174 @@ async function markJobForRetry(
   } catch {
     return null;
   }
+}
+
+const DEV_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DEV_MONTH_MAP: Record<string, string> = {
+  januari: "01", january: "01", jan: "01",
+  februari: "02", february: "02", feb: "02",
+  maret: "03", march: "03", mar: "03",
+  april: "04", apr: "04",
+  mei: "05", may: "05",
+  juni: "06", june: "06", jun: "06",
+  juli: "07", july: "07", jul: "07",
+  agustus: "08", august: "08", ags: "08", aug: "08",
+  september: "09", sept: "09", sep: "09",
+  oktober: "10", october: "10", okt: "10", oct: "10",
+  nopember: "11", november: "11", nov: "11",
+  desember: "12", december: "12", des: "12", dec: "12",
+};
+
+function isValidIsoDateString(value: unknown): value is string {
+  if (typeof value !== "string" || !DEV_ISO_DATE_RE.test(value.trim())) return false;
+  const trimmed = value.trim();
+  const parsed = new Date(`${trimmed}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === trimmed;
+}
+
+function extractFilenameDate(fileName: string): string | null {
+  const isoMatch = /(?:^|[^\d])(20\d{2}-\d{2}-\d{2})(?:[^\d]|$)/.exec(fileName);
+  if (isoMatch && isValidIsoDateString(isoMatch[1])) return isoMatch[1];
+  const monthMatch = new RegExp(
+    `(?:^|[^\\da-z])(\\d{1,2})\\s+(${Object.keys(DEV_MONTH_MAP).join("|")})[a-z]*\\s+(20\\d{2})(?:$|[^\\da-z])`,
+    "i",
+  ).exec(fileName);
+  if (monthMatch) {
+    const day = monthMatch[1].padStart(2, "0");
+    const month = DEV_MONTH_MAP[monthMatch[2].toLowerCase()];
+    const candidate = `${monthMatch[3]}-${month}-${day}`;
+    if (isValidIsoDateString(candidate)) return candidate;
+  }
+  return null;
+}
+
+// TODO(temporary-dev): Opsi B temporary auto-confirm for local development testing.
+// Populates only missing confirmed_evidence_role and confirmed_reporting_period so
+// bulk uploads automatically flow into automatic snapshots without per-file clicks.
+// Never overwrites human-confirmed fields; keep disabled (unset) in production.
+async function devAutoConfirmDocumentMetadata(
+  supabase: SupabaseClient,
+  projectId: string,
+  document: StoredDocument,
+  result: {
+    parserMetadata?: Record<string, unknown> | null;
+    document_suggestions?: {
+      suggested_evidence_role?: unknown;
+      detected_reporting_period?: unknown;
+      suggested_document_date?: unknown;
+    } | null;
+    assurance_observations?: {
+      progress?: Array<{ as_of_date?: string | null }>;
+      risk_snapshots?: Array<{ as_of_date?: string | null }>;
+      milestones?: Array<{ date?: string | null }>;
+    } | null;
+  },
+) {
+  const { data: existing, error: readError } = await supabase
+    .from("documents")
+    .select("confirmed_evidence_role, confirmed_reporting_period")
+    .eq("id", document.id)
+    .eq("project_id", projectId)
+    .maybeSingle();
+  if (readError || !existing) return;
+
+  const existingRow = existing as {
+    confirmed_evidence_role: string | null;
+    confirmed_reporting_period: string | null;
+  };
+  if (existingRow.confirmed_evidence_role && existingRow.confirmed_reporting_period) return;
+
+  const nameAndTitle = `${document.file_name} ${document.title ?? ""}`;
+  const rawCutoffs = Array.isArray(result.parserMetadata?.reportingCutoffs)
+    ? result.parserMetadata.reportingCutoffs
+    : [];
+  const uniqueParserCutoffs = [
+    ...new Set(
+      rawCutoffs
+        .map((entry) => (entry && typeof entry === "object" ? (entry as { dateIso?: unknown }).dateIso : null))
+        .filter(isValidIsoDateString),
+    ),
+  ];
+
+  let role = existingRow.confirmed_evidence_role;
+  if (!role) {
+    const suggestedRole = result.document_suggestions?.suggested_evidence_role;
+    if (/\b(?:mom|minutes\s+of\s+meeting|notulen)\b/iu.test(nameAndTitle)) {
+      role = "supporting";
+    } else if (
+      uniqueParserCutoffs.length > 0 ||
+      /\b(?:weekly|mingguan|subcontractor|progress\s*report|w[1-9]\d?)\b/iu.test(nameAndTitle)
+    ) {
+      role = "current";
+    } else if (
+      /\b(?:baseline|kegiatan|rab|spesifikasi\s*teknis|perhitungan|pengajuan\s+pembelian|master\s+schedule|kontrak)\b/iu.test(
+        nameAndTitle,
+      )
+    ) {
+      role = "baseline";
+    } else if (
+      suggestedRole === "baseline" ||
+      suggestedRole === "current" ||
+      suggestedRole === "supporting"
+    ) {
+      role = suggestedRole;
+    }
+  }
+
+  let cutoff = existingRow.confirmed_reporting_period;
+  if (!cutoff && role) {
+    const suggestions = result.document_suggestions;
+    const progressDates = [
+      ...(result.assurance_observations?.progress ?? []),
+      ...(result.assurance_observations?.risk_snapshots ?? []),
+    ]
+      .map((row) => row.as_of_date)
+      .filter(isValidIsoDateString);
+    const uniqueProgressDates = [...new Set(progressDates)];
+
+    if (uniqueParserCutoffs.length === 1) {
+      cutoff = uniqueParserCutoffs[0];
+    } else if (role === "baseline") {
+      // Keep baseline documents aligned on the same anchor period so a later
+      // baseline cost/meeting date does not supersede KEGIATAN or RAB scopes.
+      cutoff = isValidIsoDateString(suggestions?.detected_reporting_period)
+        ? suggestions!.detected_reporting_period.trim()
+        : `${new Date().getUTCFullYear()}-01-01`;
+    } else if (isValidIsoDateString(suggestions?.detected_reporting_period)) {
+      cutoff = suggestions!.detected_reporting_period.trim();
+    } else if (isValidIsoDateString(suggestions?.suggested_document_date)) {
+      cutoff = suggestions!.suggested_document_date.trim();
+    } else if (uniqueProgressDates.length === 1) {
+      cutoff = uniqueProgressDates[0];
+    } else {
+      cutoff = extractFilenameDate(document.file_name);
+    }
+  }
+
+  const patch: Record<string, string> = {};
+  if (!existingRow.confirmed_evidence_role && role) {
+    patch.confirmed_evidence_role = role;
+  }
+  if (!existingRow.confirmed_reporting_period && cutoff) {
+    patch.confirmed_reporting_period = cutoff;
+  }
+  if (Object.keys(patch).length === 0) return;
+
+  patch.confirmed_at = new Date().toISOString();
+  const { error: updateError } = await supabase
+    .from("documents")
+    .update(patch)
+    .eq("id", document.id)
+    .eq("project_id", projectId);
+  if (updateError) {
+    console.warn("[TEMP DEV] Failed to auto-confirm document metadata", {
+      documentId: document.id,
+      error: updateError.message,
+    });
+    return;
+  }
+  console.warn("[TEMP DEV] Auto-confirmed document metadata", {
+    documentId: document.id,
+    patch,
+  });
 }

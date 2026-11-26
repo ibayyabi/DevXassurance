@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { unlinkSync } from "node:fs";
 import { compileModuleGraph } from "./helpers/worker-modules.mjs";
+import { parsePromptSourceReferences } from "./helpers/prompt-references.mjs";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { createRequire } from "node:module";
@@ -42,9 +43,9 @@ function sourceDocument(prefix, count = 5) {
 }
 
 function documentContextFromPrompt(prompt) {
-  const match = prompt.match(/^SOURCE_REFERENCES_JSON=(.+)$/m);
-  assert.ok(match, "the model request includes source references");
-  return JSON.parse(match[1]);
+  const references = parsePromptSourceReferences(prompt);
+  assert.ok(references.length, "the model request includes source references");
+  return references;
 }
 function executiveSummaryContextFromPrompt(prompt) {
   const match = prompt.match(/^EXECUTIVE_SUMMARY_INPUT_JSON=(.+)$/m);
@@ -253,7 +254,7 @@ test("bounded groups retry only failed work, reuse exact cached outputs, and kee
     assert.equal(partial.status, "completed", `${partial.errorCode}: ${partial.errorMessage}`);
     assert.equal(partial.processing_status, "needs_review");
     assert.match(partial.processing_error, /facts\[0\].*excluded/i);
-    assert.equal(calls, 10);
+    assert.equal(calls, 9);
     assert.ok(maximumActive <= 2);
     // Every group keeps its validated rows; the one that lost a fact to a
     // rejection stays retryable through its checkpointed warnings.
@@ -332,7 +333,7 @@ test("one invalid optional fact preserves validated outputs and marks the docume
     );
     assert.equal(result.status, "completed");
     assert.equal(result.processing_status, "needs_review");
-    assert.equal(calls, 6);
+    assert.equal(calls, 5);
     assert.equal(result.facts.length, 1);
     assert.equal(result.summary.summary_text, "- The project status remains under review.");
     assert.equal(result.document_suggestions.suggested_document_type, "progress_report");
@@ -1577,7 +1578,7 @@ test("trailing commentary does not bypass extraction schema validation", async (
     assert.equal(result.processing_status, "needs_review");
     assert.equal(result.facts.length, 0);
     assert.match(result.processing_error, /facts\[0\]\.confidence/);
-    assert.equal(calls, 6);
+    assert.equal(calls, 5);
   });
 });
 
@@ -1721,6 +1722,171 @@ test("cost currency stays unknown when the cited context has unrelated currency 
   assert.equal(outcome.extraction.cost_observations.length, 1);
   assert.equal(outcome.extraction.cost_observations[0].normalized_amount, 100);
   assert.equal(outcome.extraction.cost_observations[0].currency, null);
+});
+
+// A cited spreadsheet cell carries its own number format. That format may
+// resolve a value whose wording is silent about currency, but it must never
+// overrule wording that names one, never break a tie, and never bypass the
+// formula-freshness guard.
+const rpNumberFormat = '_-[$Rp-421]* #,##0.00_-;\\-[$Rp-421]* #,##0.00_-;_-[$Rp-421]* "-"??_-;_-@';
+const usdNumberFormat = "[$USD] #,##0.00";
+
+function citedCostCell({ value, numberFormat, cell = "B5" }) {
+  return {
+    sheetName: "Cost",
+    tableNumber: 0,
+    row: 5,
+    column: cell.replace(/\d+$/u, ""),
+    cell,
+    label: "Approved Baseline",
+    value,
+    rawValue: value,
+    dateIso: null,
+    numberFormat,
+  };
+}
+
+function citedCostLocation(cellRangeEnd = "B5") {
+  return {
+    kind: "xlsx",
+    sheetName: "Cost",
+    tableNumber: 0,
+    rowStart: 5,
+    rowEnd: 5,
+    cellRangeStart: "B5",
+    cellRangeEnd,
+  };
+}
+
+async function extractCitedCostObservation({ text, reference, formulaCells = [], observation }) {
+  const chunks = [{
+    chunkIndex: 0,
+    chunkText: text,
+    sectionLabel: "Cost",
+    ...(formulaCells.length ? { formulaCells } : {}),
+    sourceReferences: [{ sourceId: "cited", chunkIndex: 0, text, modelText: text, ...reference }],
+  }];
+  const outcome = await withLocalOllama(
+    async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const group = validModelOutput(prompt);
+      if (isExecutiveSummaryPrompt(prompt)) return modelResponse(group);
+      const sourceId = documentContextFromPrompt(prompt)[0].source_id;
+      return modelResponse({
+        ...group,
+        cost_observations: [{
+          scope_level: "project",
+          scope_label: null,
+          period_label: null,
+          as_of_date: null,
+          status_label: null,
+          source_id: sourceId,
+          ...observation,
+        }],
+      });
+    },
+    async () => await extractDocumentGroups(
+      job(text, { fileName: "cost.xlsx", title: "Cost" }),
+      chunks,
+      { parserVersion: "cost-evidence-test-v1" },
+      memoryGroupStore(),
+    ),
+  );
+  assert.equal(outcome.ok, true, `${outcome.errorCode}: ${outcome.errorMessage}`);
+  assert.equal(
+    outcome.extraction.cost_observations.length,
+    1,
+    outcome.extraction.quality_warnings.join(" "),
+  );
+  return outcome.extraction.cost_observations[0];
+}
+
+test("a cited cell number format resolves currency only when the wording is silent", async () => {
+  // Silent wording + Rp format: the format fills the gap.
+  let observation = await extractCitedCostObservation({
+    text: "Approved baseline amount: 100",
+    reference: { sourceLocation: citedCostLocation(), cell: citedCostCell({ value: "100", numberFormat: rpNumberFormat }) },
+    observation: { measure: "approved_baseline", source_value: "100" },
+  });
+  assert.deepEqual([observation.normalized_amount, observation.currency], [100, "IDR"]);
+
+  // Silent wording + dollar format: the format still decides.
+  observation = await extractCitedCostObservation({
+    text: "Approved baseline amount: 100",
+    reference: { sourceLocation: citedCostLocation(), cell: citedCostCell({ value: "100", numberFormat: usdNumberFormat }) },
+    observation: { measure: "approved_baseline", source_value: "100" },
+  });
+  assert.deepEqual([observation.normalized_amount, observation.currency], [100, "USD"]);
+
+  // Named currency + agreeing format.
+  observation = await extractCitedCostObservation({
+    text: "Approved baseline amount: Rp 100",
+    reference: { sourceLocation: citedCostLocation(), cell: citedCostCell({ value: "Rp 100", numberFormat: rpNumberFormat }) },
+    observation: { measure: "approved_baseline", source_value: "Rp 100" },
+  });
+  assert.deepEqual([observation.normalized_amount, observation.currency], [100, "IDR"]);
+
+  // An ambiguous symbol is a stated currency, not silence: the cited format
+  // may not turn it into a code.
+  observation = await extractCitedCostObservation({
+    text: "Approved baseline amount: $ 100",
+    reference: { sourceLocation: citedCostLocation(), cell: citedCostCell({ value: "$ 100", numberFormat: rpNumberFormat }) },
+    observation: { measure: "approved_baseline", source_value: "$ 100" },
+  });
+  assert.deepEqual([observation.normalized_amount, observation.currency], [100, null]);
+
+  // Named currency contradicted by the cited format: neither side is trusted.
+  observation = await extractCitedCostObservation({
+    text: "Approved baseline amount: USD 100",
+    reference: { sourceLocation: citedCostLocation(), cell: citedCostCell({ value: "USD 100", numberFormat: rpNumberFormat }) },
+    observation: { measure: "approved_baseline", source_value: "USD 100" },
+  });
+  assert.deepEqual([observation.normalized_amount, observation.currency], [100, null]);
+
+  // Stored scientific-notation value with an accounting Rp format stays exact.
+  observation = await extractCitedCostObservation({
+    text: "Approved baseline amount: 6.802375321E9",
+    reference: { sourceLocation: citedCostLocation(), cell: citedCostCell({ value: "6.802375321E9", numberFormat: rpNumberFormat }) },
+    observation: { measure: "approved_baseline", source_value: "6.802375321E9" },
+  });
+  assert.deepEqual([observation.normalized_amount, observation.currency], [6_802_375_321, "IDR"]);
+});
+
+test("competing cell formats in a cited row never resolve a currency by first match", async () => {
+  for (const value of ["100"]) {
+    const observation = await extractCitedCostObservation({
+      text: `Approved baseline amount: ${value} | Contingency: 100`,
+      reference: {
+        sourceLocation: { ...citedCostLocation("C5"), cellRangeStart: "B5" },
+        rowCells: [
+          citedCostCell({ value: "100", numberFormat: rpNumberFormat, cell: "B5" }),
+          citedCostCell({ value: "100", numberFormat: usdNumberFormat, cell: "C5" }),
+        ],
+      },
+      observation: { measure: "approved_baseline", source_value: value },
+    });
+    assert.deepEqual([observation.normalized_amount, observation.currency], [100, null], value);
+  }
+});
+
+test("a cached formula result keeps the cost currency null until its freshness is established", async () => {
+  const observation = await extractCitedCostObservation({
+    text: "Approved baseline amount: 100",
+    reference: { sourceLocation: citedCostLocation(), cell: citedCostCell({ value: "100", numberFormat: rpNumberFormat }) },
+    formulaCells: [{
+      sheetName: "Cost",
+      cellReference: "B5",
+      formula: "=VLOOKUP(A5,Lookup!A:B,2,FALSE)",
+      formulaCacheStatus: "cached_value",
+      formulaCacheType: "number",
+      formulaCacheRaw: "100",
+      cacheProvenance: "stored_cached_result",
+      rowStart: 5,
+      rowEnd: 5,
+    }],
+    observation: { measure: "approved_baseline", source_value: "100" },
+  });
+  assert.deepEqual([observation.normalized_amount, observation.currency], [null, null]);
 });
 
 const indonesianCostSource =
@@ -2220,7 +2386,7 @@ test("deterministic-first ownership: derived rows are never dropped, incomplete 
     assert.equal(result.status, "completed", `${result.errorCode ?? ""} ${result.processing_error ?? ""}`);
     return result;
   });
-  assert.ok(run2DomainCalls >= 3, "the failing domain attempt retried instead of failing the group");
+  assert.ok(run2DomainCalls >= 2, "the failing domain attempt retried instead of failing the group");
   assert.equal(run2.assurance_observations.progress.length, 1);
   assert.ok(run2.assurance_observations.progress.some((row) => row.source_location?.kind === "xlsx" && row.percent === 12.5));
   assert.ok(
@@ -2625,6 +2791,234 @@ test("a citation without a column range stays conservative when its row has an u
     assert.match(
       result.extraction.quality_warnings.join(" "),
       /facts\[0\] was excluded because facts\[0\]\.source_id cites formula_result_unavailable/,
+    );
+  });
+});
+
+test("openai-compatible requests forward XASS_LLM_REASONING_EFFORT when configured and omit it when unset", async () => {
+  const envKeys = [
+    "XASS_LLM_PROVIDER",
+    "XASS_CLOUD_LLM_API_KEY",
+    "XASS_CLOUD_LLM_BASE_URL",
+    "XASS_CLOUD_LLM_MODEL",
+    "XASS_LLM_REASONING_EFFORT",
+    "XASS_LLM_DISABLE_RESPONSE_FORMAT",
+  ];
+  const savedEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const savedFetch = globalThis.fetch;
+  try {
+    process.env.XASS_LLM_PROVIDER = "openai-compatible";
+    process.env.XASS_CLOUD_LLM_API_KEY = "test-only-key";
+    process.env.XASS_CLOUD_LLM_BASE_URL = "http://openai-compat.test/v1";
+    process.env.XASS_CLOUD_LLM_MODEL = "deepseek-v4.1-flash";
+    process.env.XASS_LLM_DISABLE_RESPONSE_FORMAT = "1";
+
+    const bodies = [];
+    globalThis.fetch = async (_url, init) => {
+      const request = JSON.parse(init.body);
+      bodies.push(request);
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(validModelOutput(request.messages[1].content)) } }] }),
+        { status: 200 },
+      );
+    };
+
+    delete process.env.XASS_LLM_REASONING_EFFORT;
+    const withoutReasoning = await processDocumentJob(job(sourceDocument("NO-EFFORT", 1)), memoryGroupStore());
+    assert.equal(withoutReasoning.status, "completed");
+    assert.equal(bodies.every((body) => !("reasoning_effort" in body) && !("response_format" in body)), true);
+
+    bodies.length = 0;
+    process.env.XASS_LLM_REASONING_EFFORT = "none";
+    const withReasoning = await processDocumentJob(job(sourceDocument("WITH-EFFORT", 1)), memoryGroupStore());
+    assert.equal(withReasoning.status, "completed");
+    assert.equal(bodies.length > 0 && bodies.every((body) => body.reasoning_effort === "none"), true);
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  }
+});
+
+test("accepts JSON wrapped in an outer markdown fence while still rejecting extra JSON values", async () => {
+  await withLocalOllama(async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    return modelResponseContent(`\`\`\`json\n${JSON.stringify(validModelOutput(prompt))}\n\`\`\``);
+  }, async () => {
+    const result = await processDocumentJob(job(sourceDocument("FENCED", 1)), memoryGroupStore());
+    assert.equal(result.status, "completed");
+    assert.equal(result.facts.length, 1);
+  });
+
+  await withLocalOllama(async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    if (prompt.startsWith("Classify the entire document")) return modelResponse(validModelOutput(prompt));
+    return modelResponseContent(`\`\`\`json\n${JSON.stringify(validModelOutput(prompt))}\n{"extra":true}\n\`\`\``);
+  }, async () => {
+    const rejected = await processDocumentJob(job(sourceDocument("FENCED-EXTRA", 1)), memoryGroupStore());
+    assert.equal(rejected.status, "failed");
+    assert.equal(rejected.errorCode, "llm_group_extraction_failed");
+  });
+});
+
+test("XASS_EXTRACTION_MAX_GROUP_ATTEMPTS=1 and XASS_EXTRACTION_REUSE_PARTIAL_CACHE=1 skip double group retries", async () => {
+  const keys = ["XASS_EXTRACTION_MAX_GROUP_ATTEMPTS", "XASS_EXTRACTION_REUSE_PARTIAL_CACHE"];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.XASS_EXTRACTION_MAX_GROUP_ATTEMPTS = "1";
+    process.env.XASS_EXTRACTION_REUSE_PARTIAL_CACHE = "1";
+    const store = memoryGroupStore();
+    let calls = 0;
+    const text = sourceDocument("SINGLE-ATTEMPT", 1);
+    const mock = async (_url, init) => {
+      calls += 1;
+      const prompt = JSON.parse(init.body).messages[1].content;
+      const output = validModelOutput(prompt);
+      if (!isExecutiveSummaryPrompt(prompt) && !prompt.startsWith("Classify the entire document") && Array.isArray(output.facts)) {
+        output.facts.push({ ...output.facts[0], extracted_text: "x".repeat(5001) });
+      }
+      return modelResponse(output);
+    };
+    const cold = await withLocalOllama(mock, () => processDocumentJob(job(text), store));
+    assert.equal(cold.status, "completed");
+    assert.equal(cold.processing_status, "needs_review");
+    // 1 classify + 2 group calls (analysis + domain, no second correction loop) + 1 summary = 4 calls.
+    assert.equal(calls, 4);
+
+    const warmCallsStart = calls;
+    const warm = await withLocalOllama(mock, () => processDocumentJob(job(text), store));
+    assert.equal(warm.status, "completed");
+    // Warm run reuses the partial completed group: only classify + summary = 2 calls.
+    assert.equal(calls - warmCallsStart, 2);
+  } finally {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+});
+
+test("optional-only group warnings do not demote a document to needs_review", async () => {
+  const store = memoryGroupStore();
+  await withLocalOllama(async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    if (isExecutiveSummaryPrompt(prompt) || prompt.startsWith("Classify the entire document")) {
+      return modelResponse(validModelOutput(prompt));
+    }
+    const sources = documentContextFromPrompt(prompt);
+    const output = validModelOutput(prompt);
+    if (prompt.includes("Task: analyze this bounded group")) {
+      return modelResponse({
+        ...output,
+        sheet_interpretation: {
+          interpretation_status: "resolved",
+          structure_type: "table",
+          sheet_name: "Weekly",
+          source_ids: [sources[0].source_id],
+        },
+      });
+    }
+    return modelResponse(output);
+  }, async () => {
+    const result = await processDocumentJob(
+      job(sourceDocument("OPT-ONLY", 1), {
+        documentTypeHint: "progress_report",
+        documentDateHint: "2026-06-09",
+        reportingPeriodHint: "2026-06-01",
+        workstreamHint: "Electrical",
+      }),
+      store,
+    );
+    assert.equal(result.status, "completed", result.processing_error ?? "");
+    assert.equal(result.processing_status, "completed");
+    assert.equal(result.processing_error, null);
+    const checkpoint = [...store.rows.values()][0];
+    assert.match(checkpoint.result.quality_warnings.join(" "), /sheet_interpretation/);
+  });
+});
+
+test("guarded-blank cached_empty formulas do not trigger needs_review", async () => {
+  const JSZip = require("jszip");
+  const cell = (reference, value) => `<c r="${reference}" t="inlineStr"><is><t>${value}</t></is></c>`;
+  const sheetXml = `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+    `<row r="1">${cell("A1", "Weekly progress report")}</row>` +
+    `<row r="3">${["Subsystem / Scope", "Week", "Cut-off Date", "Actual %", "Variance"]
+      .map((value, index) => cell(`${String.fromCharCode(65 + index)}3`, value)).join("")}</row>` +
+    `<row r="4">${cell("A4", "Alarm Kebencanaan")}${cell("B4", "W4")}${cell("C4", "2026-10-09")}${cell("D4", "12.5%")}<c r="E4"><f>IF(D4="","",D4-0.1)</f><v>0.025</v></c></row>` +
+    `<row r="5"><c r="E5" t="str"><f>IF(D5="","",D5-C5)</f><v></v></c></row>` +
+    `</sheetData></worksheet>`;
+  const zip = new JSZip();
+  zip.file("xl/workbook.xml", `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Weekly" sheetId="1" r:id="rId1"/></sheets></workbook>`);
+  zip.file("xl/_rels/workbook.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`);
+  zip.file("xl/worksheets/sheet1.xml", sheetXml);
+  const workbook = await zip.generateAsync({ type: "nodebuffer" });
+
+  await withLocalOllama(async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    if (isExecutiveSummaryPrompt(prompt) || prompt.startsWith("Classify the entire document")) {
+      return modelResponse(validModelOutput(prompt));
+    }
+    const sources = documentContextFromPrompt(prompt);
+    if (prompt.includes("Task: analyze this bounded group")) {
+      return modelResponse({
+        facts: [],
+        summary: {
+          summary_text: "Alarm Kebencanaan actual progress 12.5% as of 2026-10-09.",
+          confidence: 0.9,
+          quality_warning: null,
+          sources: [{ source_id: sources[0].source_id }],
+        },
+        health_snapshots: ["overall", "schedule", "cost", "risk", "governance", "audit_readiness"].map((dimension) => ({
+          dimension,
+          score: null,
+          status: "insufficient_evidence",
+          evidence_coverage: 0,
+          status_text: "none",
+          source_summary: "none",
+          snapshot_date: null,
+          source_id: null,
+        })),
+        alerts: [],
+        actions: [],
+        group_metadata_suggestions: {
+          suggested_document_date: null,
+          detected_reporting_period: null,
+          suggested_workstream: null,
+          source_id: null,
+        },
+      });
+    }
+    return modelResponse({
+      cost_observations: [],
+      assurance_observations: {
+        milestones: [],
+        progress: [],
+        risk_snapshots: [],
+        risk_register_statements: [],
+      },
+    });
+  }, async () => {
+    const result = await processDocumentJob(
+      job(workbook, {
+        fileName: "guarded-blank.xlsx",
+        title: "Guarded Blank Weekly",
+        documentTypeHint: null,
+        documentDateHint: null,
+        reportingPeriodHint: null,
+        workstreamHint: null,
+      }),
+      memoryGroupStore(),
+    );
+    assert.equal(result.status, "completed", result.processing_error ?? "");
+    assert.equal(result.processing_status, "completed", result.processing_error ?? "");
+    assert.equal(result.processing_error, null);
+    assert.ok(
+      result.chunks.some((chunk) =>
+        (chunk.parser_metadata.formulaCells ?? []).some((formula) => formula.formulaCacheStatus === "cached_empty"),
+      ),
+      "guarded-blank cached_empty cell was still parsed",
     );
   });
 });
