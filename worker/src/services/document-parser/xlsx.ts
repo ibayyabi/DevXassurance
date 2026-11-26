@@ -28,7 +28,14 @@ import type {
 // A key-value row whose key names the artifact's own subject (for example
 // "Subsystem" or "Work Package"). Read only as a document-level fallback when
 // the workbook declares exactly one such value.
-const SUBJECT_KEY_CUE = /\b(?:sub[\s-]?system|component|work\s*package|discipline|package|scope)\b/i;
+const SUBJECT_KEY_CUE = /\b(?:sub[\s-]?system|subsistem|sub[\s-]?sistem|component|komponen|work\s*package|paket(?:\s+kerja)?|discipline|disiplin|package|scope|lingkup)\b/i;
+const REPORTING_CUTOFF_KEY_CUE = /\b(?:cut[\s-]?off|reporting\s+cut[\s-]?off|as[\s-]?of(?:\s+date)?|report(?:ing)?\s+date|tanggal\s+cut[\s-]?off|periode\s+pelaporan)\b/i;
+
+function isIsoDateLiteral(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
 const SHEET_TITLE_CUE =
   /\b(?:project|program(?:me)?|progress|weekly|monthly|periodic|report|status|subcontractor|contractor|work\s*package|scope|overview|dashboard|schedule|plan|minutes)\b/i;
 const TITLE_METADATA_VALUE_CUE =
@@ -65,6 +72,13 @@ export async function parseXlsxDocument(
     // scope column and the workbook declares exactly one subject.
     const workbookSubjects: Array<{
       value: string;
+      key: string;
+      sheetName: string;
+      keyCell: string;
+      valueCell: string;
+    }> = [];
+    const workbookReportingCutoffs: Array<{
+      dateIso: string;
       key: string;
       sheetName: string;
       keyCell: string;
@@ -416,7 +430,7 @@ export async function parseXlsxDocument(
           groupKey: `sheet:${sheet.name}:table:${tableIndex}`,
           sectionLabel: sheet.name,
         });
-        for (const diagnostic of diagnoseTableAmbiguity(sheet.name, tableRows, headerCount, merges, headerLabels)) {
+        for (const diagnostic of diagnoseTableAmbiguity(sheet.name, tableRows, headerCount, merges, headerLabels, headers)) {
           warnings.push(diagnostic);
         }
         const { driftRows, warning: driftWarning } = detectLayoutDriftRows(sheet.name, tableRows, headerCount, headers);
@@ -487,6 +501,7 @@ export async function parseXlsxDocument(
                 value: compactValue,
                 rawValue: cell.value,
                 dateIso: isoDate ?? null,
+                numberFormat: cell.numberFormat ?? null,
               } satisfies ParsedSourceCell,
             };
           });
@@ -527,6 +542,35 @@ export async function parseXlsxDocument(
               keyCell: keyCell.reference,
               valueCell: subjectCell.reference,
             });
+          }
+          if (
+            !driftedRow &&
+            keyCell?.textual &&
+            !keyCell.formula &&
+            REPORTING_CUTOFF_KEY_CUE.test(keyCell.value) &&
+            subjectCells.length === 1 &&
+            !subjectCells[0].formula
+          ) {
+            const cutoffCell = subjectCells[0];
+            const cutoffSource = cells[row.cells.indexOf(cutoffCell)]?.sourceCell;
+            const candidateIso = cutoffSource?.dateIso ??
+              (cutoffCell.textual && isIsoDateLiteral(cutoffCell.value.trim())
+                ? cutoffCell.value.trim()
+                : null);
+            if (
+              candidateIso &&
+              !workbookReportingCutoffs.some(
+                (entry) => entry.dateIso === candidateIso && entry.sheetName === sheet.name,
+              )
+            ) {
+              workbookReportingCutoffs.push({
+                dateIso: candidateIso,
+                key: keyCell.value.trim(),
+                sheetName: sheet.name,
+                keyCell: keyCell.reference,
+                valueCell: cutoffCell.reference,
+              });
+            }
           }
           if (row.cells.some((cell) => cell.dateFormat)) {
             warnings.push(`Sheet "${sheet.name}" contains date-formatted raw values; recognized dates are normalized and invalid or unavailable values need review.`);
@@ -585,6 +629,7 @@ export async function parseXlsxDocument(
         textLength: chunks.reduce((length, chunk) => length + chunk.chunkText.length, 0),
         warnings: [...new Set(warnings)],
         subjects: workbookSubjects,
+        reportingCutoffs: workbookReportingCutoffs,
         sheetTitles,
       },
     };
@@ -743,7 +788,21 @@ type AmbiguityReason =
   | "unresolved_formula_columns"
   | "inconsistent_cell_types";
 
-const AMBIGUITY_PERIOD_PATTERN = /(week|month|quarter|period|w\d+|m\d+|q\d+|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i;
+const AMBIGUITY_PERIOD_PATTERN = /\b(?:week|month|quarter|period|w\d+|m\d+|q\d+|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i;
+const NARRATIVE_COLUMN_WORDS = /\b(?:completed|plan|work|summary|description|action|issue|blocker|notes?|deliverable|evidence|decision|support)\b/i;
+const ISO_DATE_OR_TIMESTAMP_LITERAL = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?$/;
+const GANTT_MARKER_VALUE = /^(?:1|0|1\.0|0\.0|■|▪|█|x|✓)$/iu;
+
+function isDateLikeCell(cell: WorkbookCell): boolean {
+  if (!cell.textual && cell.dateFormat) return true;
+  if (cell.textual && ISO_DATE_OR_TIMESTAMP_LITERAL.test(cell.value.trim())) return true;
+  return false;
+}
+
+function isPlainNonDateTextCell(cell: WorkbookCell): boolean {
+  return Boolean(cell.value.trim()) && cell.textual && !cell.dateFormat && !ISO_DATE_OR_TIMESTAMP_LITERAL.test(cell.value.trim());
+}
+
 // Formula cache problems remain review diagnostics, not candidate triggers.
 const AMBIGUITY_TRIGGER_REASONS: Partial<Record<AmbiguityReason, true>> = {
   multi_row_header: true,
@@ -760,6 +819,7 @@ function diagnoseTableAmbiguity(
   headerCount: number,
   merges: string[],
   headerLabels: string[],
+  headers: Map<number, string> = new Map(),
 ): string[] {
   const reasons = new Set<AmbiguityReason>();
   const headerRows = tableRows.slice(0, headerCount);
@@ -778,19 +838,8 @@ function diagnoseTableAmbiguity(
       if (column) dataColumns.add(column);
     }
   }
-
-  if (headerCount > 1) {
-    const firstColumns = new Set(headerRows[0].cells.map((cell) => columnNumber(cell.reference)));
-    if (headerRows.slice(1).some((row) => {
-      const columns = new Set(row.cells.map((cell) => columnNumber(cell.reference)));
-      return columns.size !== firstColumns.size || [...columns].some((column) => !firstColumns.has(column));
-    })) reasons.add("multi_row_header");
-  }
-  if (merges.length && headerRows.some((row) => row.cells.some((cell) =>
-    merges.some((merge) => merge.split(":")[0] === cell.reference),
-  ))) reasons.add("merged_header");
-  if (dataRows.length && dataRows.every((row) => row.cells.length <= 1)) reasons.add("key_value_shape");
-  if (headerLabels.filter((label) => AMBIGUITY_PERIOD_PATTERN.test(label)).length > 1) reasons.add("date_period_columns");
+  const allColumns = new Set([...headerColumns, ...dataColumns]);
+  const sortedAllColumns = [...allColumns].sort((a, b) => a - b);
   const mergeCovers = (reference: string, merge: string) => {
     const [start, end] = merge.split(":");
     const referenceColumn = columnNumber(reference);
@@ -807,6 +856,113 @@ function diagnoseTableAmbiguity(
       referenceColumn >= Math.min(startColumn, endColumn) &&
       referenceColumn <= Math.max(startColumn, endColumn);
   };
+  const headerIsSingleMergedBanner =
+    headerRows.length === 1 &&
+    (headerColumns.size === 1 ||
+      (headerRows[0].cells.length > 1 &&
+        new Set(headerRows[0].cells.map((cell) => cell.value.trim().toLocaleLowerCase()).filter(Boolean)).size === 1 &&
+        headerRows[0].cells.every((cell) => merges.some((merge) => mergeCovers(cell.reference, merge)))));
+
+  const isBannerOverTwoColKeyValue =
+    headerIsSingleMergedBanner &&
+    dataColumns.size === 2 &&
+    dataRows.length > 0 &&
+    dataRows.length <= 15 &&
+    dataRows.every((row) => {
+      const firstCell = row.cells.find((cell) => columnNumber(cell.reference) === sortedAllColumns[0]);
+      return Boolean(firstCell && isPlainNonDateTextCell(firstCell));
+    });
+
+  const firstColLabels = sortedAllColumns.length === 2
+    ? [
+        ...(headerRows.length === 1 && headerColumns.size === 2 ? headerRows : []),
+        ...dataRows,
+      ].map((row) => row.cells.find((cell) => columnNumber(cell.reference) === sortedAllColumns[0]))
+    : [];
+  const isTwoColKeyValueBlock =
+    sortedAllColumns.length === 2 &&
+    dataRows.length > 0 &&
+    tableRows.length <= 15 &&
+    firstColLabels.every((cell) => Boolean(cell && isPlainNonDateTextCell(cell))) &&
+    new Set(firstColLabels.map((cell) => cell!.value.trim().toLocaleLowerCase())).size === firstColLabels.length;
+
+  if (headerCount > 1) {
+    const firstColumns = new Set(headerRows[0].cells.map((cell) => columnNumber(cell.reference)).filter(Boolean));
+    const isTwoRowPeriodBand = headerCount === 2 && (() => {
+      const secondColumns = new Set(headerRows[1].cells.map((cell) => columnNumber(cell.reference)).filter(Boolean));
+      const secondSubsetDate =
+        [...secondColumns].every((col) => firstColumns.has(col)) &&
+        headerRows[1].cells.every((cell) => isDateLikeCell(cell));
+      if (secondSubsetDate) return true;
+      const secondCellByCol = new Map(
+        headerRows[1].cells.map((cell) => [columnNumber(cell.reference), cell]),
+      );
+      return (
+        [...firstColumns].every((col) => secondColumns.has(col)) &&
+        headerRows[0].cells.length > 0 &&
+        headerRows[0].cells.every((cell) => {
+          const text = cell.value.trim();
+          const col = columnNumber(cell.reference);
+          const second = col ? secondCellByCol.get(col) : undefined;
+          const serialNum = second && !second.textual ? Number(second.value) : NaN;
+          const secondIsDateOrSerial = Boolean(
+            second && (isDateLikeCell(second) || (Number.isInteger(serialNum) && serialNum >= 36526 && serialNum <= 73050)),
+          );
+          return (
+            text.length > 0 &&
+            text.length <= 20 &&
+            AMBIGUITY_PERIOD_PATTERN.test(text) &&
+            secondIsDateOrSerial
+          );
+        })
+      );
+    })();
+    if (!isTwoRowPeriodBand && headerRows.slice(1).some((row) => {
+      const columns = new Set(row.cells.map((cell) => columnNumber(cell.reference)));
+      return columns.size !== firstColumns.size || [...columns].some((column) => !firstColumns.has(column));
+    })) reasons.add("multi_row_header");
+  }
+  if (merges.length && headerRows.some((row) => row.cells.some((cell) =>
+    merges.some((merge) => merge.split(":")[0] === cell.reference),
+  ))) reasons.add("merged_header");
+  const isSingleColTextOnly =
+    allColumns.size === 1 &&
+    dataRows.every((row) => row.cells.every((cell) => cell.textual && !cell.dateFormat));
+  if (!isSingleColTextOnly && dataRows.length && dataRows.every((row) => row.cells.length <= 1)) {
+    reasons.add("key_value_shape");
+  }
+  const periodHeaderEntries = (headers.size
+    ? [...headers.entries()]
+    : headerLabels.map((label, idx): [number, string] => [-(idx + 1), label]))
+    .map(([col, label]) => [col, label.trim()] as const)
+    .filter(
+      ([, label]) =>
+        label.length <= 20 &&
+        !NARRATIVE_COLUMN_WORDS.test(label) &&
+        AMBIGUITY_PERIOD_PATTERN.test(label),
+    );
+  const uniquePeriodHeaders = new Set(
+    periodHeaderEntries.map(([, label]) => label.toLocaleLowerCase()),
+  );
+  const periodColumnNumbers = new Set(
+    periodHeaderEntries.map(([col]) => col).filter((col) => col > 0),
+  );
+  const pureGanttPeriodColumns =
+    periodColumnNumbers.size > 0 &&
+    dataRows.every((row) =>
+      row.cells.every((cell) => {
+        const col = columnNumber(cell.reference);
+        if (!col || !periodColumnNumbers.has(col)) return true;
+        if (["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus)) {
+          return true;
+        }
+        const trimmed = cell.value.trim();
+        return !trimmed || GANTT_MARKER_VALUE.test(trimmed);
+      }),
+    );
+  if (dataRows.length > 0 && uniquePeriodHeaders.size > 1 && !pureGanttPeriodColumns) {
+    reasons.add("date_period_columns");
+  }
   for (const row of headerRows) {
     const referencesByLabel = new Map<string, string[]>();
     for (const cell of row.cells) {
@@ -828,24 +984,42 @@ function diagnoseTableAmbiguity(
       break;
     }
   }
-  if (headerColumns.size > 0 && dataColumns.size > 0 && ![...dataColumns].every((column) => headerColumns.has(column))) {
+  if (!isBannerOverTwoColKeyValue && headerColumns.size > 0 && dataColumns.size > 0 && ![...dataColumns].every((column) => headerColumns.has(column))) {
     reasons.add("non_square_header");
   }
+  const skipValueColumnTypeCheck = (isTwoColKeyValueBlock || isBannerOverTwoColKeyValue) ? sortedAllColumns[1] : null;
   const dataTypesByColumn = new Map<number, Set<string>>();
+  const dateFormattedColumn = new Map<number, boolean>();
   for (const row of dataRows) {
     for (const cell of row.cells) {
       if (["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus)) continue;
       const column = columnNumber(cell.reference);
-      if (!column) continue;
-      const type = cell.formulaCacheStatus === "cached_value"
-        ? cell.formulaCacheType ?? "unknown"
-        : cell.textual ? "text" : "number";
+      if (!column || column === skipValueColumnTypeCheck) continue;
+      const type = isDateLikeCell(cell)
+        ? "date"
+        : cell.formulaCacheStatus === "cached_value"
+          ? cell.formulaCacheType ?? "unknown"
+          : cell.textual ? "text" : "number";
       const types = dataTypesByColumn.get(column) ?? new Set<string>();
       types.add(type);
       dataTypesByColumn.set(column, types);
+      const prevDateFmt = dateFormattedColumn.get(column);
+      dateFormattedColumn.set(column, (prevDateFmt ?? true) && Boolean(cell.dateFormat));
     }
   }
-  if ([...dataTypesByColumn.values()].some((types) => types.size > 1)) reasons.add("inconsistent_cell_types");
+  const hasMixedTypes = [...dataTypesByColumn.entries()].some(([column, types]) => {
+    if (types.size <= 1) return false;
+    // Date-formatted / date-labelled columns that contain literal placeholder/name
+    // text on inactive rows (e.g., "Due Date" mixing ISO dates with owner text)
+    // still get rejected by date-validation gates rather than becoming numeric.
+    const label = headers.get(column) ?? "";
+    const onlyDateAndText = types.size === 2 && types.has("date") && types.has("text");
+    if (onlyDateAndText && (dateFormattedColumn.get(column) || /\b(?:date|due|cut[\s-]?off|finish|start|target|tanggal)\b/i.test(label))) {
+      return false;
+    }
+    return true;
+  });
+  if (hasMixedTypes) reasons.add("inconsistent_cell_types");
   const unresolvedColumns = new Set<number>();
   for (const row of dataRows) {
     for (const cell of row.cells) {

@@ -30,14 +30,42 @@ export type AutomaticSnapshotState = {
     progress: {
       scopeLevel: "project" | "wbs" | "unknown";
       scopeLabel: string | null;
+      documentId: string | null;
+      documentTitle: string | null;
       asOfDate: string | null;
       periodLabel: string | null;
       plannedPercent: number | null;
       actualPercent: number | null;
+      priorActualPercent: number | null;
+      deltaActualPercentPoints: number | null;
+      priorCutoff: string | null;
       variancePercentPoints: number | null;
       condition: string;
       reason: string | null;
     }[];
+    milestoneSummary: {
+      total: number;
+      onTrack: number;
+      delayed: number;
+      unassessed: number;
+      maxDelayDays: number | null;
+      items: {
+        label: string;
+        baselineDate: string | null;
+        currentDate: string | null;
+        delayDays: number | null;
+        condition: string;
+      }[];
+    } | null;
+    riskSummary: {
+      total: number;
+      open: number;
+      newCount: number;
+      closedCount: number;
+      ratingChangedCount: number;
+      increasedCount: number;
+      unidentifiedCount: number;
+    } | null;
     /** True only when the project's progress RAG rule carries an approval. */
     progressRuleApproved: boolean;
     actions: { domain: string; title: string; priority: string | null; status: string | null }[];
@@ -81,11 +109,51 @@ type RawProgressStatus = {
   scopeLabel?: unknown;
   asOfDate?: unknown;
   periodLabel?: unknown;
-  planned?: { percent?: unknown } | null;
-  actual?: { percent?: unknown } | null;
+  planned?: {
+    percent?: unknown;
+    sourceRef?: { documentId?: unknown; documentTitle?: unknown } | null;
+  } | null;
+  actual?: {
+    percent?: unknown;
+    sourceRef?: { documentId?: unknown; documentTitle?: unknown } | null;
+  } | null;
   variancePercentPoints?: unknown;
   condition?: unknown;
   reason?: unknown;
+};
+
+type RawProgressScopeResult = {
+  scopeLevel?: unknown;
+  scopeLabel?: unknown;
+  measureKind?: unknown;
+  current?: {
+    asOfDate?: unknown;
+    sourceRef?: { documentId?: unknown } | null;
+  } | null;
+  prior?: {
+    percent?: unknown;
+    asOfDate?: unknown;
+    periodLabel?: unknown;
+  } | null;
+  deltaPercentPoints?: unknown;
+};
+
+type RawMilestoneComparison = {
+  canonicalLabel?: unknown;
+  condition?: unknown;
+  delayDays?: unknown;
+  baseline?: { date?: unknown } | null;
+  current?: { date?: unknown } | null;
+};
+
+type RawRiskItemFinding = {
+  changeType?: unknown;
+  current?: { status?: unknown } | null;
+};
+
+type RawUnidentifiedRisk = {
+  role?: unknown;
+  snapshot?: { status?: unknown } | null;
 };
 
 function numberOrNull(value: unknown): number | null {
@@ -96,19 +164,123 @@ function textOrNull(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
-function mapProgressStatus(row: RawProgressStatus): SnapshotProgressRow {
+function isRiskClosedStatus(status: string | null): boolean {
+  if (!status) return false;
+  const normalized = status.toLocaleLowerCase();
+  if (/\b(?:not|no longer|never)\s+(?:closed|resolved|mitigated)\b/iu.test(normalized)) return false;
+  return /\b(?:not|no longer|never)\s+open\b|\b(?:closed|resolved|mitigated|complete|completed|cancelled|inactive|ditutup|selesai|teratasi)\b/iu.test(
+    normalized,
+  );
+}
+
+function isRiskOpenStatus(status: string | null): boolean {
+  if (!status) return false;
+  const normalized = status.toLocaleLowerCase();
+  if (isRiskClosedStatus(status)) return false;
+  return /\b(?:open|active|ongoing|unmitigated|terbuka|aktif|berjalan)\b/iu.test(normalized);
+}
+
+function mapProgressStatus(
+  row: RawProgressStatus,
+  actualScopes: readonly RawProgressScopeResult[],
+): SnapshotProgressRow {
   const scopeLevel =
     row.scopeLevel === "project" || row.scopeLevel === "wbs" ? row.scopeLevel : "unknown";
+  const scopeLabel = textOrNull(row.scopeLabel);
+  const asOfDate = textOrNull(row.asOfDate);
+  const documentId =
+    textOrNull(row.actual?.sourceRef?.documentId) ??
+    textOrNull(row.planned?.sourceRef?.documentId);
+  const documentTitle =
+    textOrNull(row.actual?.sourceRef?.documentTitle) ??
+    textOrNull(row.planned?.sourceRef?.documentTitle);
+  const matchedDelta =
+    actualScopes.find(
+      (entry) =>
+        documentId !== null && textOrNull(entry.current?.sourceRef?.documentId) === documentId,
+    ) ??
+    actualScopes.find(
+      (entry) =>
+        entry.scopeLevel === scopeLevel &&
+        textOrNull(entry.scopeLabel) === scopeLabel &&
+        textOrNull(entry.current?.asOfDate) === asOfDate,
+    ) ??
+    null;
   return {
     scopeLevel,
-    scopeLabel: textOrNull(row.scopeLabel),
-    asOfDate: textOrNull(row.asOfDate),
+    scopeLabel,
+    documentId,
+    documentTitle,
+    asOfDate,
     periodLabel: textOrNull(row.periodLabel),
     plannedPercent: numberOrNull(row.planned?.percent),
     actualPercent: numberOrNull(row.actual?.percent),
+    priorActualPercent: numberOrNull(matchedDelta?.prior?.percent),
+    deltaActualPercentPoints: numberOrNull(matchedDelta?.deltaPercentPoints),
+    priorCutoff:
+      textOrNull(matchedDelta?.prior?.asOfDate) ?? textOrNull(matchedDelta?.prior?.periodLabel),
     variancePercentPoints: numberOrNull(row.variancePercentPoints),
     condition: textOrNull(row.condition) ?? "unassessed",
     reason: textOrNull(row.reason),
+  };
+}
+
+function mapMilestoneSummary(
+  raw: unknown,
+): NonNullable<AutomaticSnapshotState["snapshot"]>["milestoneSummary"] {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const items = (raw as RawMilestoneComparison[]).map((entry) => ({
+    label: textOrNull(entry.canonicalLabel) ?? "Milestone",
+    baselineDate: textOrNull(entry.baseline?.date),
+    currentDate: textOrNull(entry.current?.date),
+    delayDays: numberOrNull(entry.delayDays),
+    condition: textOrNull(entry.condition) ?? "more_evidence_required",
+  }));
+  const delays = items
+    .map((item) => item.delayDays)
+    .filter((days): days is number => days !== null && days > 0);
+  return {
+    total: items.length,
+    onTrack: items.filter((item) => item.condition === "on_track").length,
+    delayed: items.filter(
+      (item) => item.condition === "needs_attention" || item.condition === "critical",
+    ).length,
+    unassessed: items.filter(
+      (item) =>
+        item.condition !== "on_track" &&
+        item.condition !== "needs_attention" &&
+        item.condition !== "critical",
+    ).length,
+    maxDelayDays: delays.length ? Math.max(...delays) : null,
+    items,
+  };
+}
+
+function mapRiskSummary(
+  rawFindings: unknown,
+  rawUnidentified: unknown,
+): NonNullable<AutomaticSnapshotState["snapshot"]>["riskSummary"] {
+  const findings = Array.isArray(rawFindings) ? (rawFindings as RawRiskItemFinding[]) : [];
+  const unidentified = Array.isArray(rawUnidentified)
+    ? (rawUnidentified as RawUnidentifiedRisk[])
+    : [];
+  const unidentifiedCurrent = unidentified.filter((entry) => entry.role === "current");
+  if (findings.length === 0 && unidentifiedCurrent.length === 0) return null;
+  const openFindings = findings.filter((item) => {
+    const status = textOrNull(item.current?.status);
+    return item.current && isRiskOpenStatus(status);
+  }).length;
+  const openUnidentified = unidentifiedCurrent.filter((entry) =>
+    isRiskOpenStatus(textOrNull(entry.snapshot?.status)),
+  ).length;
+  return {
+    total: findings.filter((item) => item.current !== null && item.current !== undefined).length + unidentifiedCurrent.length,
+    open: openFindings + openUnidentified,
+    newCount: findings.filter((item) => item.changeType === "new").length,
+    closedCount: findings.filter((item) => item.changeType === "closed").length,
+    ratingChangedCount: findings.filter((item) => item.changeType === "rating_changed").length,
+    increasedCount: findings.filter((item) => item.changeType === "increased").length,
+    unidentifiedCount: unidentifiedCurrent.length,
   };
 }
 
@@ -116,8 +288,15 @@ function mapSnapshot(row: SnapshotRow): NonNullable<AutomaticSnapshotState["snap
   const results = (
     row.metadata as { results?: Record<string, unknown> } | null | undefined
   )?.results ?? {};
+  const actualScopes = Array.isArray(results.progress_observations)
+    ? (results.progress_observations as RawProgressScopeResult[]).filter(
+        (entry) => entry.measureKind === "actual",
+      )
+    : [];
   const progressStatuses = Array.isArray(results.progress_computed_statuses)
-    ? (results.progress_computed_statuses as RawProgressStatus[]).map(mapProgressStatus)
+    ? (results.progress_computed_statuses as RawProgressStatus[]).map((entry) =>
+        mapProgressStatus(entry, actualScopes),
+      )
     : [];
   const rule = results.progress_rag_rule as
     | { rule_version?: unknown; approved_by?: unknown; approved_at?: unknown }
@@ -132,6 +311,8 @@ function mapSnapshot(row: SnapshotRow): NonNullable<AutomaticSnapshotState["snap
     fingerprint: row.fingerprint,
     findings: Array.isArray(row.findings) ? (row.findings as SnapshotFinding[]) : [],
     progress: progressStatuses,
+    milestoneSummary: mapMilestoneSummary(results.schedule_milestone_comparisons),
+    riskSummary: mapRiskSummary(results.risk_item_findings, results.risk_unidentified_items),
     progressRuleApproved: Boolean(
       rule &&
         textOrNull(rule.rule_version) &&

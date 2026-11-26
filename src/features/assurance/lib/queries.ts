@@ -600,6 +600,25 @@ function sourceLocationRecord(value: Record<string, unknown> | null): Record<str
   return entries.length ? Object.fromEntries(entries) : null;
 }
 
+export type ActiveProgressRagRule = {
+  id: string;
+  ruleVersion: string;
+  amberBelowPp: number;
+  redBelowPp: number;
+  note: string | null;
+  approvedBy: string;
+  approvedAt: string;
+};
+
+type ProgressRagRuleRow = {
+  id: string;
+  rule_version: string;
+  thresholds: { amber_below_pp?: unknown; red_below_pp?: unknown } | null;
+  note: string | null;
+  approved_by: string;
+  approved_at: string;
+};
+
 export async function getAssuranceWorkspace(projectId: string) {
   const { supabase, membership } = await requireProjectMembership(projectId);
   const [
@@ -610,6 +629,7 @@ export async function getAssuranceWorkspace(projectId: string) {
     milestoneMappingResult,
     riskIdentityResult,
     riskScaleResult,
+    ragRuleResult,
   ] = await Promise.all([
     supabase
       .from("cost_observations")
@@ -650,6 +670,12 @@ export async function getAssuranceWorkspace(projectId: string) {
       .select(riskMappingColumns)
       .eq("project_id", projectId)
       .order("created_at", { ascending: false }),
+    supabase
+      .from("progress_rag_rules")
+      .select("id, rule_version, thresholds, note, approved_by, approved_at")
+      .eq("project_id", projectId)
+      .eq("state", "active")
+      .maybeSingle(),
   ]);
   if (costResult.error) throw new Error(costResult.error.message);
   if (baselineResult.error) throw new Error(baselineResult.error.message);
@@ -658,6 +684,23 @@ export async function getAssuranceWorkspace(projectId: string) {
   if (milestoneMappingResult.error) throw new Error(milestoneMappingResult.error.message);
   if (riskIdentityResult.error) throw new Error(riskIdentityResult.error.message);
   if (riskScaleResult.error) throw new Error(riskScaleResult.error.message);
+  if (ragRuleResult.error) throw new Error(ragRuleResult.error.message);
+
+  const ragRow = (ragRuleResult.data ?? null) as ProgressRagRuleRow | null;
+  const amberThreshold = Number(ragRow?.thresholds?.amber_below_pp);
+  const redThreshold = Number(ragRow?.thresholds?.red_below_pp);
+  const activeProgressRagRule: ActiveProgressRagRule | null =
+    ragRow && Number.isFinite(amberThreshold) && Number.isFinite(redThreshold)
+      ? {
+          id: ragRow.id,
+          ruleVersion: ragRow.rule_version,
+          amberBelowPp: amberThreshold,
+          redBelowPp: redThreshold,
+          note: ragRow.note,
+          approvedBy: ragRow.approved_by,
+          approvedAt: ragRow.approved_at,
+        }
+      : null;
 
   const costObservations = ((costResult.data ?? []) as CostObservationRow[]).map(
     mapCostObservationRow,
@@ -807,6 +850,7 @@ export async function getAssuranceWorkspace(projectId: string) {
       milestoneMappings,
       riskIdentityMappings,
       riskScaleMappings,
+      activeProgressRagRule,
     };
   }
 
@@ -902,5 +946,6 @@ export async function getAssuranceWorkspace(projectId: string) {
     milestoneMappings,
     riskIdentityMappings,
     riskScaleMappings,
+    activeProgressRagRule,
   };
 }

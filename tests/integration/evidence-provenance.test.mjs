@@ -541,12 +541,12 @@ test("W4/W5 workbooks preserve literal actual provenance under a prompt-derived 
       await processDocumentJob(job(buffer), store),
     );
     assert.equal(jobResult.status, "completed", jobResult.processing_error);
-    assert.equal(jobResult.parser_version, "document-parser/25");
+    assert.equal(jobResult.parser_version, "document-parser/26");
     // The literal actual row survives with its full period/cut-off provenance,
     // alongside the deterministic-first % Complete rows the pass now derives
     // from the Workplan sheet's percent-formatted numeric cells.
     const actualProgressRows = jobResult.assurance_observations.progress.filter((row) =>
-      row.excerpt.includes(`Actual %: ${spec.percent}%`));
+      row.measure_kind === "actual" && row.excerpt.includes(`Actual %: ${spec.percent}%`));
     assert.equal(actualProgressRows.length, 1, "exactly one literal actual row survives");
     assert.equal(actualProgressRows[0].as_of_date, spec.cutOff);
     assert.ok(
@@ -941,7 +941,7 @@ test("a generated XLSX keeps a literal cell while a sibling formula has no cache
     ),
   );
   assert.equal(result.status, "completed", result.processing_error);
-  assert.equal(result.parser_version, "document-parser/25");
+  assert.equal(result.parser_version, "document-parser/26");
   assert.equal(result.processing_status, "needs_review");
   assert.match(result.processing_error ?? "", /Formula results are unavailable/);
   assert.ok(groupCalls > 0);

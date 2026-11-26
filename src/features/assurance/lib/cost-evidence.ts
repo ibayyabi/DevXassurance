@@ -494,3 +494,36 @@ function formatAmount(value: number, currency: string) {
 function formatPercent(value: number) {
   return `${value.toFixed(1)}%`;
 }
+
+/**
+ * Extracts a 3-letter ISO currency code from an Excel cell number format when
+ * unambiguous. Rupiah patterns run before "$" because Excel formats like
+ * `_-[$Rp-421]* #,##0.00_-` contain a literal `$` inside the currency token.
+ */
+export function currencyFromNumberFormat(format: string | null | undefined): string | null {
+  if (!format) return null;
+  const cleaned = format.replace(/\\(.)/g, "$1");
+  if (
+    /\[\$(?:Rp|IDR)(?:-[^\]]+)?\]/i.test(cleaned) ||
+    /"(?:Rp\.?|IDR)"/i.test(cleaned) ||
+    /\b(?:IDR|Rp\.?)\b/i.test(cleaned)
+  ) {
+    return "IDR";
+  }
+  if (/\[\$(?:USD|US\$)(?:-[^\]]+)?\]/i.test(cleaned) || /\[\$\$[^\]]*\]/i.test(cleaned) || /"\$"/.test(cleaned)) {
+    return "USD";
+  }
+  if (/\[\$(?:SGD|S\$)(?:-[^\]]+)?\]/i.test(cleaned) || /\bSGD\b/i.test(cleaned)) {
+    return "SGD";
+  }
+  if (/\[\$(?:MYR|RM)(?:-[^\]]+)?\]/i.test(cleaned) || /\bMYR\b/i.test(cleaned)) {
+    return "MYR";
+  }
+  if (/\[\$€(?:-[^\]]+)?\]/i.test(cleaned) || /€/.test(cleaned) || /\bEUR\b/i.test(cleaned)) {
+    return "EUR";
+  }
+  if (/\[\$£(?:-[^\]]+)?\]/i.test(cleaned) || /£/.test(cleaned) || /\bGBP\b/i.test(cleaned)) {
+    return "GBP";
+  }
+  return null;
+}

@@ -55,7 +55,7 @@ async function DashboardContent({
   const automaticProgressReported = Boolean(
     automatic.snapshot?.progress.some(
       (row) =>
-        row.scopeLevel === "project" &&
+        (row.scopeLevel === "project" || (row.scopeLevel === "wbs" && Boolean(row.scopeLabel))) &&
         row.asOfDate === automatic.snapshot?.cutoff,
     ),
   );
@@ -69,7 +69,13 @@ async function DashboardContent({
             selectedCutoff={assessmentParam ?? automatic.cutoff}
             periods={automaticPeriods}
           />
-          {automatic.status !== "none" && <AutomaticSnapshotOverview assessment={automatic} />}
+          {automatic.status !== "none" && (
+            <AutomaticSnapshotOverview
+              assessment={automatic}
+              projectId={projectId}
+              documents={documents}
+            />
+          )}
         </div>
       )}
       <UsableOverview

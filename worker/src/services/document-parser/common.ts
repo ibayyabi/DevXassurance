@@ -14,7 +14,10 @@ const MAX_OFFICE_PACKAGE_EXPANDED_BYTES = 100 * 1024 * 1024;
 // groups are keyed by this version, so older rows are never reused.
 // /23: layout-drift rows render without column-role labels and carry a
 // layoutDrift flag plus a layout_drift parser warning.
-export const PARSER_VERSION = "document-parser/25";
+// /26: fix false date_period_columns ambiguity on single-row titles and
+// narrative labels, add Indonesian subject cues, expose cell numberFormat, and
+// collect workbook-declared reportingCutoffs.
+export const PARSER_VERSION = "document-parser/26";
 
 export class OfficePackageError extends Error {
   constructor(

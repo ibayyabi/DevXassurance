@@ -675,7 +675,7 @@ const documentRef = (documentId, documentTitle) => ({
   documentId,
   documentTitle,
   sourceContentHash: "c".repeat(64),
-  parserVersion: "document-parser/25",
+  parserVersion: "document-parser/26",
   contractVersion: "pmo-assurance-observations/1",
   evidenceChunkIndex: 0,
   pageNumber: null,

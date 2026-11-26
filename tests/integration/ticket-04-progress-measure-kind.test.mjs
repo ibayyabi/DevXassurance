@@ -446,7 +446,9 @@ test("a model claim the citation does not prove never becomes the stored kind", 
     row.source_location?.sheetName === WEEKLY &&
     row.source_location.rowStart === rowSource.sourceLocation.rowStart);
   assert.deepEqual(
-    rows.map((row) => [row.measure_kind, row.percent]),
+    rows
+      .map((row) => [row.measure_kind, row.percent])
+      .sort(([a], [b]) => a.localeCompare(b)),
     [["actual", 20.4], ["planned", 18.13]],
   );
   assert.ok(

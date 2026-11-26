@@ -4,6 +4,7 @@ import { SectionCard } from "@/components/ui/section-card";
 import { StatusPill, type StatusTone } from "@/components/ui/status-pill";
 import type { AutomaticSnapshotState } from "@/features/dashboard/lib/queries";
 import { AutomaticProgressComparison } from "@/features/dashboard/components/automatic-progress-comparison";
+import { documentDisplayName } from "@/features/dashboard/lib/document-display-name";
 import {
   findingHeadlineLabel,
   groupEvidenceGaps,
@@ -45,6 +46,29 @@ const domainLabels: Record<string, string> = {
   progress: "Progres",
 };
 
+const documentProcessingLabels: Record<string, { label: string; tone: StatusTone }> = {
+  completed: { label: "Siap dipantau", tone: "ok" },
+  needs_review: { label: "Perlu diperiksa", tone: "warn" },
+  queued: { label: "Dalam antrean", tone: "neutral" },
+  uploaded: { label: "Menunggu proses", tone: "neutral" },
+  processing: { label: "Sedang diproses", tone: "neutral" },
+  failed: { label: "Gagal diproses", tone: "critical" },
+};
+
+const milestoneConditionLabels: Record<string, { label: string; tone: StatusTone }> = {
+  on_track: { label: "Sesuai jadwal", tone: "ok" },
+  needs_attention: { label: "Terlambat ringan", tone: "warn" },
+  critical: { label: "Terlambat berat", tone: "critical" },
+  more_evidence_required: { label: "Belum dinilai", tone: "neutral" },
+};
+
+type SubmittedDocumentSummary = {
+  id: string;
+  title: string;
+  fileName?: string | null;
+  processingStatus: string;
+};
+
 /**
  * Published automatic assessment for the project: one result per cut-off,
  * computed from eligible published evidence without any user action. Every
@@ -53,8 +77,12 @@ const domainLabels: Record<string, string> = {
  */
 export function AutomaticSnapshotOverview({
   assessment,
+  projectId,
+  documents = [],
 }: {
   assessment: AutomaticSnapshotState;
+  projectId?: string;
+  documents?: SubmittedDocumentSummary[];
 }) {
   const snapshot = assessment.snapshot;
   const status = snapshot ? snapshotStatusLabels[snapshot.status] : null;
@@ -147,7 +175,112 @@ export function AutomaticSnapshotOverview({
           cutoff={snapshot.cutoff}
           cutoffLabel={formatCutoff(snapshot.cutoff)}
           ruleApproved={snapshot.progressRuleApproved}
+          projectId={projectId}
         />
+      )}
+
+      {snapshot?.milestoneSummary && (
+        <div className="mt-4 rounded-xl border border-ui-border bg-base/40 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-ink">Ringkasan Tonggak Jadwal</h3>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <StatusPill tone="ok" dot>{snapshot.milestoneSummary.onTrack} sesuai jadwal</StatusPill>
+              {snapshot.milestoneSummary.delayed > 0 && (
+                <StatusPill tone="warn" dot>
+                  {snapshot.milestoneSummary.delayed} terlambat
+                  {snapshot.milestoneSummary.maxDelayDays !== null
+                    ? ` (maks ${snapshot.milestoneSummary.maxDelayDays} hari)`
+                    : ""}
+                </StatusPill>
+              )}
+              {snapshot.milestoneSummary.unassessed > 0 && (
+                <StatusPill tone="neutral" dot>{snapshot.milestoneSummary.unassessed} belum dinilai</StatusPill>
+              )}
+            </div>
+          </div>
+          {snapshot.milestoneSummary.items.length > 0 && (
+            <ul className="mt-2 grid gap-2 sm:grid-cols-2">
+              {snapshot.milestoneSummary.items.map((item, idx) => {
+                const tone =
+                  milestoneConditionLabels[item.condition] ?? milestoneConditionLabels.more_evidence_required;
+                return (
+                  <li
+                    key={`${item.label}-${idx}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-ui-border bg-surface px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-ink">{item.label}</p>
+                      <p className="text-ink-muted">
+                        Baseline {item.baselineDate ? formatCutoff(item.baselineDate) : "—"} · Saat ini{" "}
+                        {item.currentDate ? formatCutoff(item.currentDate) : "—"}
+                        {item.delayDays !== null && item.delayDays !== 0
+                          ? ` (${item.delayDays > 0 ? `+${item.delayDays}` : item.delayDays}h)`
+                          : ""}
+                      </p>
+                    </div>
+                    <StatusPill tone={tone.tone}>{tone.label}</StatusPill>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {snapshot?.riskSummary && (
+        <div className="mt-4 rounded-xl border border-ui-border bg-base/40 p-4">
+          <h3 className="text-sm font-semibold text-ink">Ringkasan Risiko &amp; Kendala</h3>
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+            <StatusPill tone="neutral" dot>{snapshot.riskSummary.total} tercatat</StatusPill>
+            <StatusPill tone={snapshot.riskSummary.open > 0 ? "warn" : "ok"} dot>
+              {snapshot.riskSummary.open} terbuka
+            </StatusPill>
+            {snapshot.riskSummary.newCount > 0 && (
+              <StatusPill tone="warn" dot>{snapshot.riskSummary.newCount} baru</StatusPill>
+            )}
+            {snapshot.riskSummary.closedCount > 0 && (
+              <StatusPill tone="ok" dot>{snapshot.riskSummary.closedCount} ditutup</StatusPill>
+            )}
+            {snapshot.riskSummary.ratingChangedCount > 0 && (
+              <StatusPill tone="warn" dot>{snapshot.riskSummary.ratingChangedCount} peringkat berubah</StatusPill>
+            )}
+            {snapshot.riskSummary.unidentifiedCount > 0 && (
+              <StatusPill tone="critical" dot>{snapshot.riskSummary.unidentifiedCount} tanpa ID baku</StatusPill>
+            )}
+          </div>
+        </div>
+      )}
+
+      {documents.length > 0 && (
+        <details className="mt-4 text-xs text-ink-muted" open>
+          <summary className="min-h-9 cursor-pointer font-semibold text-ink">
+            Status Dokumen Terkirim ({documents.length} file)
+          </summary>
+          <ul className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {documents.map((doc) => {
+              const sourceMatch = snapshot?.sourceVersions.find((src) => src.document_id === doc.id);
+              const meta = documentProcessingLabels[doc.processingStatus] ?? {
+                label: doc.processingStatus,
+                tone: "neutral" as StatusTone,
+              };
+              const label = documentDisplayName(doc.title) ?? doc.fileName ?? doc.title;
+              return (
+                <li
+                  key={doc.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-ui-border bg-surface px-3 py-2"
+                >
+                  <span className="truncate font-medium text-ink" title={doc.fileName ?? doc.title}>
+                    {label}
+                    {sourceMatch?.role ? ` (${sourceMatch.role === "baseline" ? "Baseline" : "Berjalan"})` : ""}
+                  </span>
+                  <StatusPill tone={meta.tone} dot>
+                    {meta.label}
+                  </StatusPill>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
       )}
 
       {snapshot && snapshot.evidenceGaps.length > 0 && (

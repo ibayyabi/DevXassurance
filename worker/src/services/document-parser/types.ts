@@ -13,6 +13,7 @@ export type ParsedSourceCell = {
   value: string;
   rawValue: string;
   dateIso: string | null;
+  numberFormat?: string | null;
 };
 
 export type ParsedSourceReference = {

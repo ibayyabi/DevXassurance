@@ -427,9 +427,33 @@ export function buildPreviousRiskSnapshot(snapshot?: PriorRiskSnapshotClaim): Pr
       gapReason: snapshot.gap_reason ?? "no_prior_current_review",
     };
   }
-  const coverageComplete = sources.every((source) =>
-    source.assurance_observation_coverage.length > 0 &&
-    source.assurance_observation_coverage.every((row) => row.state === "processed"));
+  const riskCoverageRows = (source: AssuranceSource) =>
+    source.assurance_observation_coverage.filter((row) => row.domain === "risk");
+  const isCleanlyAbsentRiskSource = (source: AssuranceSource) => {
+    const rows = riskCoverageRows(source);
+    return (
+      rows.length > 0 &&
+      rows.every(
+        (row) =>
+          row.state === "absent" &&
+          row.total_groups > 0 &&
+          row.processed_groups === row.total_groups,
+      )
+    );
+  };
+  const coverageComplete = sources.every((source) => {
+    const rows = riskCoverageRows(source);
+    return (
+      rows.length > 0 &&
+      rows.every(
+        (row) =>
+          row.state === "processed" ||
+          (row.state === "absent" &&
+            row.total_groups > 0 &&
+            row.processed_groups === row.total_groups),
+      )
+    );
+  });
   const snapshots = buildReviewExtraction(sources, decisions).extraction.riskItems.currentSnapshots;
   const sourceDocumentsWithRisk = new Set(snapshots
     .map((risk) => risk.sourceRef?.documentId)
@@ -437,7 +461,9 @@ export function buildPreviousRiskSnapshot(snapshot?: PriorRiskSnapshotClaim): Pr
   const statedCutoffs = snapshots.map((risk) =>
     risk.asOfDate?.trim() || risk.periodLabel?.trim() || "");
   const cutoffComplete = coverageComplete &&
-    sources.every((source) => sourceDocumentsWithRisk.has(source.document_id)) &&
+    sources.every((source) =>
+      sourceDocumentsWithRisk.has(source.document_id) || isCleanlyAbsentRiskSource(source),
+    ) &&
     snapshots.length > 0 &&
     statedCutoffs.every(validRiskCutoff) &&
     new Set(statedCutoffs).size === 1;
@@ -794,7 +820,14 @@ export function buildRiskAssessment(
   coverage: ObservationCoverageByRole,
   reportingPeriodEndDate: string,
 ): ReviewExtraction["risk"] {
-  const currentSnapshots = extraction.riskItems.currentSnapshots;
+  // Deduplicate canonical risk snapshots across current documents using the
+  // resolved comparison output while keeping unidentified snapshots visible.
+  const currentSnapshots = [
+    ...comparison.items.flatMap((item) => (item.current ? [item.current] : [])),
+    ...comparison.unidentified
+      .filter((entry) => entry.role === "current")
+      .map((entry) => entry.snapshot),
+  ];
   const currentStatements = riskStatements.current;
   const baselineStatements = riskStatements.baseline;
   const explicitlyNoOpenHighRisk = currentStatements.some(

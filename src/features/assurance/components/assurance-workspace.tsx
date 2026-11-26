@@ -25,6 +25,7 @@ import {
 import { CostBaselinePanel } from "@/features/assurance/components/cost-baseline-panel";
 import { WbsComparisonPanel } from "@/features/assurance/components/wbs-comparison-panel";
 import { ScheduleProgressPanel } from "@/features/assurance/components/schedule-progress-panel";
+import { ProgressRagRulePanel } from "@/features/assurance/components/progress-rag-rule-panel";
 import { RiskSnapshotPanel } from "@/features/assurance/components/risk-snapshot-panel";
 import type {
   CostBaseline,
@@ -36,6 +37,7 @@ import type { RiskMapping } from "@/features/assurance/lib/risk-comparison";
 import { ProcessingRefresh } from "@/features/assurance/components/processing-refresh";
 import { ObservationReviewPanel } from "@/features/assurance/components/observation-review-panel";
 import type {
+  ActiveProgressRagRule,
   AssuranceDocument,
   AssuranceFinding,
   AssuranceObservationReview,
@@ -81,6 +83,7 @@ export function AssuranceWorkspace({
   milestoneMappings,
   riskIdentityMappings,
   riskScaleMappings,
+  activeProgressRagRule = null,
   canApproveBaseline,
 }: {
   projectId: string;
@@ -95,6 +98,7 @@ export function AssuranceWorkspace({
   milestoneMappings: MilestoneMapping[];
   riskIdentityMappings: RiskMapping[];
   riskScaleMappings: RiskMapping[];
+  activeProgressRagRule?: ActiveProgressRagRule | null;
   canApproveBaseline: boolean;
 }) {
   const activeProcessing = documents.some((document) =>
@@ -103,44 +107,51 @@ export function AssuranceWorkspace({
 
   if (!review) {
     return (
-      <section className="mx-auto max-w-3xl rounded-2xl border border-ui-border bg-surface p-6 shadow-sm md:p-8">
-        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-plan-track text-ink-muted">
-          <FileCheck2 className="h-6 w-6" />
-        </div>
-        <h2 className="mt-5 text-2xl font-semibold text-ink">
-          Mulai satu tinjauan assurance yang jelas
-        </h2>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-muted">
-          Satu tinjauan menilai proyek pada satu tanggal cut-off. Periode ini
-          adalah patokan waktu, bukan penyaring: bukti tidak otomatis dibuang
-          berdasarkan tanggalnya; bukti yang periodenya tercatat dan berada di
-          luar cut-off ditandai agar tidak tercampur diam-diam.
-        </p>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-muted">
-          <span className="font-semibold text-ink">Baseline</span> adalah patokan
-          yang disetujui reviewer, referensi pembandingnya;{" "}
-          <span className="font-semibold text-ink">Current</span> adalah bukti
-          pada cut-off yang sedang dinilai. Selanjutnya Anda mendapatkan tiga
-          kondisi: Anggaran, Jadwal, dan Risiko.
-        </p>
-        <form action={createAssuranceReview} className="mt-6 flex max-w-md flex-col gap-3 sm:flex-row sm:items-end">
-          <input type="hidden" name="projectId" value={projectId} />
-          <label className="flex-1 text-sm font-medium text-ink-muted">
-            Tanggal cut-off
-            <Input
-              type="date"
-              name="reportingDate"
-              defaultValue={new Date().toISOString().slice(0, 10)}
-              required
-              className="mt-1"
-            />
-          </label>
-          <Button type="submit">
-            Mulai tinjauan
-            <ArrowRight className="h-4 w-4" />
-          </Button>
-        </form>
-      </section>
+      <div className="space-y-5">
+        <section className="mx-auto max-w-3xl rounded-2xl border border-ui-border bg-surface p-6 shadow-sm md:p-8">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-plan-track text-ink-muted">
+            <FileCheck2 className="h-6 w-6" />
+          </div>
+          <h2 className="mt-5 text-2xl font-semibold text-ink">
+            Mulai satu tinjauan assurance yang jelas
+          </h2>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-muted">
+            Satu tinjauan menilai proyek pada satu tanggal cut-off. Periode ini
+            adalah patokan waktu, bukan penyaring: bukti tidak otomatis dibuang
+            berdasarkan tanggalnya; bukti yang periodenya tercatat dan berada di
+            luar cut-off ditandai agar tidak tercampur diam-diam.
+          </p>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-muted">
+            <span className="font-semibold text-ink">Baseline</span> adalah patokan
+            yang disetujui reviewer, referensi pembandingnya;{" "}
+            <span className="font-semibold text-ink">Current</span> adalah bukti
+            pada cut-off yang sedang dinilai. Selanjutnya Anda mendapatkan tiga
+            kondisi: Anggaran, Jadwal, dan Risiko.
+          </p>
+          <form action={createAssuranceReview} className="mt-6 flex max-w-md flex-col gap-3 sm:flex-row sm:items-end">
+            <input type="hidden" name="projectId" value={projectId} />
+            <label className="flex-1 text-sm font-medium text-ink-muted">
+              Tanggal cut-off
+              <Input
+                type="date"
+                name="reportingDate"
+                defaultValue={new Date().toISOString().slice(0, 10)}
+                required
+                className="mt-1"
+              />
+            </label>
+            <Button type="submit">
+              Mulai tinjauan
+              <ArrowRight className="h-4 w-4" />
+            </Button>
+          </form>
+        </section>
+        <ProgressRagRulePanel
+          projectId={projectId}
+          activeRule={activeProgressRagRule}
+          canApprove={canApproveBaseline}
+        />
+      </div>
     );
   }
 
@@ -255,6 +266,12 @@ export function AssuranceWorkspace({
         review={review}
         wbsScopeLabels={wbsScopeLabels}
         wbsMappings={wbsMappings}
+        canApprove={canApproveBaseline}
+      />
+
+      <ProgressRagRulePanel
+        projectId={projectId}
+        activeRule={activeProgressRagRule}
         canApprove={canApproveBaseline}
       />
 

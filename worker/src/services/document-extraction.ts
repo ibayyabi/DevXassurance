@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   costMeasures,
+  currencyFromNumberFormat,
   normalizeCostAmount,
   normalizeCostCurrency,
 } from "../../../src/features/assurance/lib/cost-evidence";
@@ -402,6 +403,13 @@ type GroupContextSource = {
   subjectValue: string | null;
   pairedSourceId?: string;
 };
+type WorkbookReportingCutoff = {
+  dateIso: string;
+  key: string;
+  sheetName: string;
+  keyCell: string;
+  valueCell: string;
+};
 type ChunkGroup = {
   groupIndex: number;
   chunkStartIndex: number;
@@ -410,6 +418,9 @@ type ChunkGroup = {
   chunks: ParsedChunk[];
   candidateInterpretation: string[];
   contextSources: GroupContextSource[];
+  declaredCutoff: WorkbookReportingCutoff | null;
+  sheetNumericCells: ReadonlyMap<string, number>;
+  sheetUnresolvedFormulaCells: ReadonlySet<string>;
   // Decomposition inputs shared by both per-group tasks: the job context for
   // the prompt header and the exact compact source references shown to the
   // model, so every task cites the same parser-authored source IDs.
@@ -444,7 +455,7 @@ class ProviderDeferredError extends Error {}
 // fail. They live at module scope so the two can never drift apart.
 const RECORD_DATE_CUE = /\b(?:cut[\s-]?off|as[\s-]?of|report(?:ing|ed)?\s*(?:date|period)|period|periode)\b/i;
 const DUE_DATE_CUE = /\b(?:due|target|start|finish|milestone|planned|actual|baseline|mitigation|submission|delivery|approval)\b/i;
-const SCOPE_COLUMN_CUE = /\b(?:sub[\s-]?system|component|work\s*package|discipline|package|scope|wbs)\b/i;
+const SCOPE_COLUMN_CUE = /\b(?:sub[\s-]?system|component|komponen|subsistem|work\s*package|paket(?:\s*kerja)?|discipline|disiplin|package|scope|lingkup|wbs)\b/i;
 const PERIOD_COLUMN_CUE = /^(?:(?:report(?:ing)?|current|this|last|previous|next|fiscal)\s+)?(?:week(?:ly)?|month(?:ly)?|period|periode|minggu|pekan|bulan|sprint|cycle|quarter)(?:\s*(?:no\.?|number|label|end(?:ing|ed)?|start(?:ing)?))?$/i;
 
 // Column-role classifiers and cell value helpers shared by the fail-closed
@@ -539,7 +550,7 @@ function percentShapedClaimText(cell: ParsedSourceCell): string | null {
 // their plain decimal value, and the formula-cache review marker now also
 // fires for row-cited cached formula results (cell matching accepts the
 // cell's own rendered value); cached /46 rows predate both behaviors.
-export const EXTRACTION_SCHEMA_VERSION = "phase6-document-extraction/47";
+export const EXTRACTION_SCHEMA_VERSION = "phase6-document-extraction/48";
 // Group density is tunable per deployment: smaller groups (fewer chunks each)
 // reduce the model's row-confusion in dense tables at the cost of repeating
 // the prompt scaffolding once more per group. The group key binds the resulting
@@ -1129,6 +1140,54 @@ function buildChunkGroups(
       }),
   );
 
+  const reportingCutoffs = (Array.isArray(parserMetadata.reportingCutoffs) ? parserMetadata.reportingCutoffs : [])
+    .flatMap((entry): WorkbookReportingCutoff[] => {
+      if (!isRecord(entry)) return [];
+      const dateIso = entry.dateIso;
+      const key = entry.key;
+      const sheetName = entry.sheetName;
+      const keyCell = entry.keyCell;
+      const valueCell = entry.valueCell;
+      return typeof dateIso === "string" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(dateIso) &&
+        typeof key === "string" &&
+        typeof sheetName === "string" &&
+        typeof keyCell === "string" &&
+        typeof valueCell === "string"
+        ? [{ dateIso, key, sheetName, keyCell, valueCell }]
+        : [];
+    });
+  const declaredCutoff =
+    new Set(reportingCutoffs.map((entry) => entry.dateIso)).size === 1
+      ? reportingCutoffs[0] ?? null
+      : null;
+
+  const sheetNumericCells = new Map<string, number>();
+  const sheetUnresolvedFormulaCells = new Set<string>();
+  for (const chunk of chunks) {
+    for (const formula of chunk.formulaCells ?? []) {
+      if (
+        ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(formula.formulaCacheStatus) &&
+        !isGuardedBlankFormulaCell(chunk, formula)
+      ) {
+        sheetUnresolvedFormulaCells.add(`${formula.sheetName}!${formula.cellReference}`);
+      }
+    }
+    for (const source of sourceReferencesForChunk(chunk)) {
+      const sheetName = source.sourceLocation?.sheetName;
+      if (!sheetName) continue;
+      for (const cell of source.rowCells ?? []) {
+        if (!cell.rawValue.trim()) continue;
+        const numeric = Number(cell.rawValue);
+        if (Number.isFinite(numeric)) sheetNumericCells.set(`${sheetName}!${cell.cell}`, numeric);
+      }
+      if (source.cell && source.cell.rawValue.trim()) {
+        const numeric = Number(source.cell.rawValue);
+        if (Number.isFinite(numeric)) sheetNumericCells.set(`${sheetName}!${source.cell.cell}`, numeric);
+      }
+    }
+  }
+
   const allReferences = chunks.flatMap((chunk) => chunk.sourceReferences ?? []);
   const referenceAt = (sheetName: string, cell: string) =>
     allReferences.find(
@@ -1277,6 +1336,9 @@ function buildChunkGroups(
       chunks: current,
       candidateInterpretation,
       contextSources,
+      declaredCutoff,
+      sheetNumericCells,
+      sheetUnresolvedFormulaCells,
       taskJob: job,
       promptReferences: current.flatMap((chunk) =>
         sourceReferencesForChunk(chunk).map((source) => ({
@@ -1398,7 +1460,7 @@ async function extractGroupWithCorrection(
   const derivedDeterministic = adjudicateDeterministicObservations(group);
   const deterministicCoverage = deterministicCoverageComplete(group, derivedDeterministic);
   const derivedObservations: DeterministicObservations = derivedDeterministic?.observations ??
-    { progress: [], milestones: [] };
+    { progress: [], milestones: [], risk_snapshots: [] };
 
   // A validator correction is addressed to whichever task owns the failing
   // field; sending it to the other task would ask it to fix fields it does not
@@ -1491,6 +1553,21 @@ async function extractGroupWithCorrection(
           typeof row.source_id !== "string" ||
           findSourceReference(group, row.source_id)?.sourceLocation?.kind !== "xlsx");
       };
+      const derivedRiskLocationAndId = (rows: unknown[]) => {
+        if (deterministicCoverage) return narrativeModelRows(rows);
+        if (!derivedObservations.risk_snapshots.length) return rows;
+        const derivedIds = new Set(
+          derivedObservations.risk_snapshots
+            .map((entry) => `${JSON.stringify(entry.source_location ?? null)}\0${entry.risk_id ?? ""}`),
+        );
+        return rows.filter((row) => {
+          if (!isRecord(row) || typeof row.source_id !== "string") return true;
+          const ref = findSourceReference(group, row.source_id);
+          if (ref?.sourceLocation?.kind !== "xlsx") return true;
+          const id = typeof row.risk_id === "string" ? row.risk_id.trim() : "";
+          return !derivedIds.has(`${JSON.stringify(ref.sourceLocation ?? null)}\0${id}`);
+        });
+      };
       const merged: Record<string, unknown> = {
         facts: analysis.facts,
         summary: analysis.summary,
@@ -1509,7 +1586,9 @@ async function extractGroupWithCorrection(
               progress: Array.isArray(domainAssurance.progress)
                 ? [...derivedObservations.progress, ...narrativeModelRows(domainAssurance.progress)]
                 : domainAssurance.progress,
-              risk_snapshots: domainAssurance.risk_snapshots,
+              risk_snapshots: Array.isArray(domainAssurance.risk_snapshots)
+                ? [...derivedObservations.risk_snapshots, ...derivedRiskLocationAndId(domainAssurance.risk_snapshots)]
+                : domainAssurance.risk_snapshots,
               risk_register_statements: domainAssurance.risk_register_statements,
             },
       };
@@ -1647,7 +1726,10 @@ async function extractGroupWithCorrection(
   // against the unchanged validator must not be lost with it. They are kept as
   // a partial group result that says so; every model-owned field stays empty.
   const firstDerivedReference = group.chunks.flatMap((chunk) => sourceReferencesForChunk(chunk))[0];
-  if (firstDerivedReference && (derivedObservations.progress.length || derivedObservations.milestones.length)) {
+  if (
+    firstDerivedReference &&
+    (derivedObservations.progress.length || derivedObservations.milestones.length || derivedObservations.risk_snapshots.length)
+  ) {
     const partialNote = "The AI analysis of this group failed; only deterministic structured rows are kept.";
     const partial = validateGroupExtraction({
       facts: [],
@@ -1664,7 +1746,7 @@ async function extractGroupWithCorrection(
       assurance_observations: {
         milestones: derivedObservations.milestones,
         progress: derivedObservations.progress,
-        risk_snapshots: [],
+        risk_snapshots: derivedObservations.risk_snapshots,
         risk_register_statements: [],
       },
     }, group);
@@ -1680,6 +1762,18 @@ async function extractGroupWithCorrection(
   throw error;
 }
 
+// When one extractor proves a progress cell without source_rag_claim and another
+// attaches a validated source_rag_claim for the identical row/cell/scope/kind/date,
+// drop the null-RAG duplicate so the cell is never emitted twice.
+function mergeProgressNullRagDuplicates<T extends ExtractedProgressObservation>(rows: T[]): T[] {
+  const baseKey = (r: T) =>
+    `${r.evidence_chunk_index}\0${JSON.stringify(r.source_location ?? null)}\0${JSON.stringify(r.value_source_location ?? null)}\0${r.excerpt}\0${r.raw_value}\0${r.scope_level}\0${r.scope_label ?? ""}\0${r.scope_source_id ?? ""}\0${r.measure_kind}\0${r.period_label ?? ""}\0${r.as_of_date ?? ""}`;
+  const hasClaim = new Set(
+    rows.filter((r) => r.source_rag_claim !== null).map(baseKey),
+  );
+  return rows.filter((r) => r.source_rag_claim !== null || !hasClaim.has(baseKey(r)));
+}
+
 // A scope-unknown row restating a value that a scoped row of the same cell,
 // kind and date already proves adds no evidence; it only lends its period.
 function dropUnscopedDuplicates<T extends ExtractedProgressObservation>(rows: T[]): T[] {
@@ -1690,6 +1784,7 @@ function dropUnscopedDuplicates<T extends ExtractedProgressObservation>(rows: T[
     const twin = r.scope_level === "unknown" ? scoped.get(key(r)) : undefined;
     if (!twin) return [r];
     if (!twin.period_label && r.period_label) twin.period_label = r.period_label;
+    if (!twin.source_rag_claim && r.source_rag_claim) twin.source_rag_claim = r.source_rag_claim;
     return [];
   });
 }
@@ -1919,6 +2014,49 @@ function verifyCachedFormulaResult(
   return outcome;
 }
 
+function colLettersToNumber(letters: string): number {
+  let n = 0;
+  const upper = letters.toUpperCase();
+  for (let i = 0; i < upper.length; i += 1) {
+    n = n * 26 + (upper.charCodeAt(i) - 64);
+  }
+  return n;
+}
+
+function colNumberToLetters(col: number): string {
+  let n = col;
+  let result = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    result = String.fromCharCode(65 + rem) + result;
+    n = Math.floor((n - 1) / 26);
+  }
+  return result;
+}
+
+function isGuardedBlankFormulaCell(
+  chunk: ParsedChunk,
+  cell: NonNullable<ParsedChunk["formulaCells"]>[number],
+): boolean {
+  if (cell.formulaCacheStatus !== "cached_empty" || !cell.formula) return false;
+  const formula = cell.formula.trim();
+  const guardMatch = formula.match(/^=?\s*IF\(\s*\$?([A-Z]{1,3})\$?(\d+)\s*=\s*""\s*,\s*""\s*,/i);
+  if (guardMatch) {
+    const targetRef = `${guardMatch[1].toUpperCase()}${guardMatch[2]}`;
+    const refCells = sourceReferencesForChunk(chunk).flatMap((source) =>
+      [...(source.rowCells ?? []), ...(source.cell ? [source.cell] : [])],
+    );
+    const guardCell = refCells.find(
+      (candidate) => candidate.sheetName === cell.sheetName && candidate.cell === targetRef,
+    );
+    if (!guardCell || !guardCell.value.trim()) return true;
+  }
+  if (/^=?\s*IF\((?:AND\([^)]+\)|[^,]+),\s*(?:1|"1"|"■"|"▪"|"x"|"X")\s*,\s*""\s*\)$/i.test(formula)) {
+    return true;
+  }
+  return false;
+}
+
 function computeVerifiedFormulaOutcome(
   group: ChunkGroup,
   cited: { chunk: ParsedChunk; reference: ParsedSourceReference },
@@ -1934,21 +2072,30 @@ function computeVerifiedFormulaOutcome(
   if (!formulaEntry?.formula || formulaEntry.formulaCacheRaw === null) return "not_verifiable";
   const body = formulaEntry.formula.replace(/^\s*=/, "").trim();
   if (!body) return "not_verifiable";
-  // Tokenize: cell references, numbers, operators, parentheses. Any other
-  // shape (function names, cross-sheet "!", strings, commas) is unsafe.
-  const tokenPattern = /(\$?[A-Z]{1,3}\$?\d+)|(\d+(?:\.\d+)?)|([+\-*/()])|(\s+)/giy;
+  // Tokenize: SUM, cell references, numbers, operators, range colons, commas,
+  // parentheses. Any other shape (other functions, cross-sheet "!", strings)
+  // remains unsafe and not verifiable.
+  const tokenPattern = /(SUM)|(\$?[A-Z]{1,3}\$?\d+)|(\d+(?:\.\d+)?)|([+\-*/(),:])|(\s+)/giy;
   const tokens: string[] = [];
   let position = 0;
   while (position < body.length) {
     tokenPattern.lastIndex = position;
     const match = tokenPattern.exec(body);
     if (!match || match.index !== position) return "not_verifiable";
-    tokens.push(match[0].trim());
+    const trimmed = match[0].trim();
+    if (trimmed) tokens.push(trimmed);
     position = tokenPattern.lastIndex;
   }
-  // Resolve referenced cell values from every source reference in the group.
-  const cellValues = new Map<string, number>();
+  // Resolve referenced cell values across the document sheet first, then let
+  // same-group cells override. Track unresolved formula cells so SUM fails closed.
+  const cellValues = new Map<string, number>(group.sheetNumericCells);
+  const unresolvedCells = new Set<string>(group.sheetUnresolvedFormulaCells);
   for (const chunk of group.chunks) {
+    for (const formula of chunk.formulaCells ?? []) {
+      if (["missing_cache", "cached_empty", "cached_error", "unknown"].includes(formula.formulaCacheStatus)) {
+        unresolvedCells.add(`${formula.sheetName}!${formula.cellReference}`);
+      }
+    }
     for (const source of sourceReferencesForChunk(chunk)) {
       const sheetName = source.sourceLocation?.sheetName;
       if (!sheetName) continue;
@@ -1963,11 +2110,65 @@ function computeVerifiedFormulaOutcome(
     }
   }
   let cursor = 0;
-  const peek = () => tokens[cursor];
+  const peek = (offset = 0) => tokens[cursor + offset];
+  const evalRange = (startToken: string, endToken: string): number | null => {
+    const m1 = startToken.match(/^\$?([A-Z]{1,3})\$?(\d+)$/i);
+    const m2 = endToken.match(/^\$?([A-Z]{1,3})\$?(\d+)$/i);
+    if (!m1 || !m2) return null;
+    const c1 = colLettersToNumber(m1[1]);
+    const r1 = Number(m1[2]);
+    const c2 = colLettersToNumber(m2[1]);
+    const r2 = Number(m2[2]);
+    if (c1 > c2 || r1 > r2 || (c2 - c1 + 1) * (r2 - r1 + 1) > 5000) return null;
+    let sum = 0;
+    for (let c = c1; c <= c2; c += 1) {
+      const colStr = colNumberToLetters(c);
+      for (let r = r1; r <= r2; r += 1) {
+        const key = `${sourceCell.sheetName}!${colStr}${r}`;
+        if (unresolvedCells.has(key)) return null;
+        sum += cellValues.get(key) ?? 0;
+      }
+    }
+    return sum;
+  };
   const parseFactor = (): number | null => {
     const token = peek();
     if (token === undefined) return null;
     if (token === "-") { cursor += 1; const value = parseFactor(); return value === null ? null : -value; }
+    if (token.toUpperCase() === "SUM" && peek(1) === "(") {
+      cursor += 2;
+      if (peek() === ")") return null;
+      let total = 0;
+      while (true) {
+        const first = peek();
+        const second = peek(1);
+        const third = peek(2);
+        if (
+          first && second === ":" && third &&
+          /^\$?[A-Z]{1,3}\$?\d+$/i.test(first) &&
+          /^\$?[A-Z]{1,3}\$?\d+$/i.test(third)
+        ) {
+          cursor += 3;
+          const rangeSum = evalRange(first, third);
+          if (rangeSum === null) return null;
+          total += rangeSum;
+        } else {
+          const exprVal = parseExpr();
+          if (exprVal === null) return null;
+          total += exprVal;
+        }
+        if (peek() === ",") {
+          cursor += 1;
+          continue;
+        }
+        if (peek() === ")") {
+          cursor += 1;
+          break;
+        }
+        return null;
+      }
+      return total;
+    }
     if (token === "(") {
       cursor += 1;
       const value = parseExpr();
@@ -1975,9 +2176,11 @@ function computeVerifiedFormulaOutcome(
       cursor += 1;
       return value;
     }
-    if (/^\$?[A-Z]{1,3}\$?\d+$/.test(token)) {
+    if (/^\$?[A-Z]{1,3}\$?\d+$/i.test(token)) {
       cursor += 1;
-      return cellValues.get(`${sourceCell.sheetName}!${token.replace(/\$/g, "")}`) ?? null;
+      const key = `${sourceCell.sheetName}!${token.replace(/\$/g, "").toUpperCase()}`;
+      if (unresolvedCells.has(key)) return null;
+      return cellValues.get(key) ?? null;
     }
     if (/^\d+(?:\.\d+)?$/.test(token)) { cursor += 1; return Number(token); }
     return null;
@@ -2010,7 +2213,7 @@ function computeVerifiedFormulaOutcome(
   if (computed === null || !Number.isFinite(computed) || cursor !== tokens.length) return "not_verifiable";
   const cached = Number(formulaEntry.formulaCacheRaw);
   if (!Number.isFinite(cached)) return "not_verifiable";
-  return Math.abs(computed - cached) <= Number.EPSILON * Math.max(1, Math.abs(computed), Math.abs(cached)) * 4
+  return Math.abs(computed - cached) <= Number.EPSILON * Math.max(1, Math.abs(computed), Math.abs(cached)) * 32
     ? "match"
     : "mismatch";
 }
@@ -2531,7 +2734,7 @@ function sourceRagClaimFromCandidate(
     candidate.excerpt ?? null,
     `${path}.source_rag_claim.excerpt`,
     errors,
-    1200,
+    5000,
   );
   if (excerpt && citation && !citation.excerpt.includes(excerpt)) {
     errors.push(`${path}.source_rag_claim.excerpt is not present in the cited source`);
@@ -2982,7 +3185,7 @@ sheet_interpretation is candidate-only and may appear only for parser-flagged am
 function buildDomainEvidencePrompt(
   group: ChunkGroup,
   corrections: string[],
-  deterministicObservations: DeterministicObservations = { progress: [], milestones: [] },
+  deterministicObservations: DeterministicObservations = { progress: [], milestones: [], risk_snapshots: [] },
   deterministicComplete = false,
 ) {
   const derivedMilestones = deterministicObservations.milestones.length;
@@ -3298,6 +3501,7 @@ function parseModelObject(raw: string): Record<string, unknown> | null {
 type DeterministicObservations = {
   progress: ExtractedProgressObservation[];
   milestones: ExtractedMilestoneObservation[];
+  risk_snapshots: ExtractedRiskSnapshot[];
 };
 
 // Per-claim adjudication result: the derived rows the UNCHANGED fail-closed
@@ -3319,6 +3523,8 @@ const progressClaimKey = (row: ExtractedProgressObservation) =>
   `p\0${row.evidence_chunk_index}\0${JSON.stringify(row.source_location ?? null)}\0${row.excerpt}\0${row.raw_value}\0${row.percent}\0${row.as_of_date ?? ""}`;
 const milestoneClaimKey = (row: ExtractedMilestoneObservation) =>
   `m\0${row.evidence_chunk_index}\0${JSON.stringify(row.source_location ?? null)}\0${row.excerpt}\0${row.label}\0${row.raw_date}\0${row.as_of_date ?? ""}`;
+const riskSnapshotClaimKey = (row: ExtractedRiskSnapshot) =>
+  `r\0${row.evidence_chunk_index}\0${JSON.stringify(row.source_location ?? null)}\0${row.excerpt}\0${row.risk_id ?? ""}\0${row.status ?? ""}\0${row.rating_label ?? ""}\0${row.as_of_date ?? ""}`;
 
 // The observation citation points at the anchor cell's own per-cell reference
 // when one exists, otherwise at the row reference that carries the cell in its
@@ -3365,20 +3571,28 @@ function deterministicCitationForCell(group: ChunkGroup, cell: ParsedSourceCell)
 function deterministicCellClaims(group: ChunkGroup): {
   progress: ExtractedProgressObservation[];
   milestones: ExtractedMilestoneObservation[];
+  risk_snapshots: ExtractedRiskSnapshot[];
   progressCells: ParsedSourceCell[];
   milestoneLabelCells: Array<ParsedSourceCell | null>;
   milestoneDateCells: ParsedSourceCell[];
+  riskRowReferences: ParsedSourceReference[];
 } {
   const progress: ExtractedProgressObservation[] = [];
   const progressCells: ParsedSourceCell[] = [];
   const milestones: ExtractedMilestoneObservation[] = [];
   const milestoneLabelCells: Array<ParsedSourceCell | null> = [];
   const milestoneDateCells: ParsedSourceCell[] = [];
+  const riskSnapshots: ExtractedRiskSnapshot[] = [];
+  const riskRowReferences: ParsedSourceReference[] = [];
   // Naive enumeration can explode on wide real-world tables (every label ×
   // date × as-of variant). Past the validator's own array cap the gate
   // payload can never validate, so stop early: the pass fails closed and the
   // model route owns the group.
   let overCap = false;
+  const declaredSubjects = group.contextSources.filter(
+    (entry) => entry.kind === "declared_subject" && Boolean(entry.subjectValue),
+  );
+  const uniqueDeclaredSubject = declaredSubjects.length === 1 ? declaredSubjects[0] : null;
   const citationFor = (cell: ParsedSourceCell) => {
     const anchored = deterministicCitationForCell(group, cell);
     return anchored
@@ -3394,7 +3608,7 @@ function deterministicCellClaims(group: ChunkGroup): {
     cell: ParsedSourceCell,
     asOfDates: Array<string | null>,
     datedCount: number,
-    scopeFields: { scope_level?: "wbs"; scope_label?: string } = {},
+    scopeFields: { scope_level?: "wbs"; scope_label?: string; scope_source_id?: string } = {},
     periodFields: { period_label?: string } = {},
   ) => {
     // The claim's raw_value is the percent-shaped text the cited excerpt
@@ -3447,6 +3661,7 @@ function deterministicCellClaims(group: ChunkGroup): {
         scope_level: scopeFields.scope_level ??
           (asOfDate !== null && measureKind !== "unspecified" ? "project" : "unknown"),
         scope_label: scopeFields.scope_label ?? null,
+        ...(scopeFields.scope_source_id ? { scope_source_id: scopeFields.scope_source_id } : {}),
         // The measurement kind and the period basis are derived with exactly
         // the proofs the validator applies to this same citation, so the
         // derived row and the validated row can never disagree about what the
@@ -3478,6 +3693,7 @@ function deterministicCellClaims(group: ChunkGroup): {
     asOfDates: Array<string | null>,
     scopeFields: { scope_level?: "wbs"; scope_label?: string } = {},
     periodFields: { period_label?: string } = {},
+    isMilestoneRegisterRow = false,
   ) => {
     // The claim's raw wording must be present in the cited text: the row
     // modelText shows a date-formatted cell as its normalized ISO value, so
@@ -3510,7 +3726,7 @@ function deterministicCellClaims(group: ChunkGroup): {
         label: labelCell?.value.trim() || rawDate,
         raw_date: rawDate,
         date: null,
-        scope_level: scopeFields.scope_level ?? "unknown",
+        scope_level: scopeFields.scope_level ?? (isMilestoneRegisterRow ? "project" : "unknown"),
         scope_label: scopeFields.scope_label ?? null,
         period_label: periodFields.period_label ?? null,
         as_of_date: asOfDate,
@@ -3568,15 +3784,114 @@ function deterministicCellClaims(group: ChunkGroup): {
           : !label.trim() || PROGRESS_METRIC_LABEL.test(label) || PLANNED_PROGRESS_LABEL.test(label) ||
             /^\s*(?:%|percent(?:age)?|persen)\s*$/iu.test(label);
       });
+      const progressScopeFields = scopeCell
+        ? scopeFields
+        : uniqueDeclaredSubject
+          ? {
+              scope_level: "wbs" as const,
+              scope_label: uniqueDeclaredSubject.subjectValue!,
+              scope_source_id: uniqueDeclaredSubject.sourceId,
+            }
+          : {};
       for (const cell of percentCells) {
-        pushProgressClaim(cell, asOfCandidates, recordDatedCells.length, scopeFields, periodFields);
+        pushProgressClaim(cell, asOfCandidates, recordDatedCells.length, progressScopeFields, periodFields);
       }
+      const idCell = rowCells.find(
+        (cell) => cell.label !== null && /^(?:risk[\s_-]?id|id)$/i.test(cell.label.trim()) && cell.value.trim(),
+      );
+      const isMilestoneRegisterRow =
+        (typeof reference.sourceLocation?.sheetName === "string" &&
+          /\bmilestone/i.test(reference.sourceLocation.sheetName)) ||
+        Boolean(idCell && /^M\d+/i.test(idCell.value.trim()));
       const labelCells = anchorCells.filter((cell) =>
         cell.label !== null && /^\s*milestone\s*$/iu.test(cell.label) && cell.value.trim(),
       );
       if (labelCells.length === 1) {
         for (const dateCell of datedCells.filter(isDueDateColumn)) {
-          pushMilestoneClaim(dateCell, labelCells[0], asOfCandidates, scopeFields, periodFields);
+          pushMilestoneClaim(
+            dateCell,
+            labelCells[0],
+            asOfCandidates,
+            scopeFields,
+            periodFields,
+            isMilestoneRegisterRow,
+          );
+        }
+      }
+      const isRiskRow =
+        (typeof reference.sourceLocation?.sheetName === "string" &&
+          /\b(?:risk|risiko)\b/i.test(reference.sourceLocation.sheetName)) ||
+        Boolean(idCell && /^R[-_][A-Z0-9]/i.test(idCell.value.trim()));
+      if (isRiskRow && idCell && reference.text.trim()) {
+        const descCell = rowCells.find(
+          (cell) =>
+            cell.label !== null &&
+            /^(?:description|risk(?:\s*description|\s*event|\s*title)?|deskripsi|uraian)$/i.test(cell.label.trim()) &&
+            cell.value.trim(),
+        );
+        const statusCell = rowCells.find(
+          (cell) => cell.label !== null && /^status$/i.test(cell.label.trim()) && cell.value.trim(),
+        );
+        const primaryRatingCell = rowCells.find(
+          (cell) =>
+            cell.label !== null &&
+            /^(?:priority|risk[\s_-]?rating|rating|severity|level|peringkat)$/i.test(cell.label.trim()) &&
+            cell.value.trim(),
+        );
+        const ratingCell = primaryRatingCell ?? rowCells.find(
+          (cell) => cell.label !== null && /^(?:impact|dampak)$/i.test(cell.label.trim()) && cell.value.trim(),
+        );
+        if (descCell && (statusCell || ratingCell) && recordDatedCells.length <= 1) {
+          const asOfDate =
+            recordDatedCells.length === 1
+              ? parsedCellDateValue(recordDatedCells[0])
+              : group.declaredCutoff?.dateIso ?? null;
+          const ownerCell = rowCells.find(
+            (cell) => cell.label !== null && /^(?:owner|pic|penanggung\s*jawab)$/i.test(cell.label.trim()) && cell.value.trim(),
+          );
+          const mitigationCell = rowCells.find(
+            (cell) =>
+              cell.label !== null &&
+              /^(?:mitigation(?:\s*\/\s*corrective\s*action)?|corrective\s*action|action\s*plan|rencana\s*mitigasi)$/i.test(cell.label.trim()) &&
+              cell.value.trim(),
+          );
+          const dueCell = rowCells.find(
+            (cell) =>
+              cell.label !== null &&
+              /^(?:target\s*date|due\s*date|mitigation\s*due(?:\s*date)?)$/i.test(cell.label.trim()) &&
+              parsedCellDateValue(cell) !== null,
+          );
+          const dueIso = dueCell ? parsedCellDateValue(dueCell) : null;
+          const validDueIso = dueIso && reference.text.includes(dueIso) ? dueIso : null;
+          const descText = descCell.value.trim();
+          const rawValue = descText.length <= 1200 ? descText : idCell.value.trim();
+          if (riskSnapshots.length >= MAX_DETERMINISTIC_CLAIMS_PER_ARRAY) {
+            overCap = true;
+          } else {
+            riskSnapshots.push({
+              risk_id: idCell.value.trim(),
+              name: descText.slice(0, 500),
+              description: descText.slice(0, 2000),
+              status: statusCell?.value.trim() ?? null,
+              rating_label: ratingCell?.value.trim() ?? null,
+              rating_value: null,
+              scale_label: ratingCell?.label?.trim() ?? null,
+              owner: ownerCell?.value.trim() ?? null,
+              mitigation: mitigationCell?.value.trim().slice(0, 2000) ?? null,
+              mitigation_due_date: validDueIso,
+              raw_mitigation_due_date: validDueIso,
+              wbs: scopeFields.scope_label ?? null,
+              period_label: periodFields.period_label ?? null,
+              as_of_date: asOfDate,
+              raw_value: rawValue,
+              source_id: reference.sourceId,
+              evidence_chunk_index: reference.chunkIndex,
+              excerpt: reference.text,
+              model_excerpt: reference.modelText,
+              source_location: reference.sourceLocation,
+            } as ExtractedRiskSnapshot);
+            riskRowReferences.push(reference);
+          }
         }
       }
     }
@@ -3585,11 +3900,13 @@ function deterministicCellClaims(group: ChunkGroup): {
     ? {
         progress: [],
         milestones: [],
+        risk_snapshots: [],
         progressCells: [],
         milestoneLabelCells: [],
         milestoneDateCells: [],
+        riskRowReferences: [],
       }
-    : { progress, milestones, progressCells, milestoneLabelCells, milestoneDateCells };
+    : { progress, milestones, risk_snapshots: riskSnapshots, progressCells, milestoneLabelCells, milestoneDateCells, riskRowReferences };
 }
 
 // Enumerates the group's structured XLSX row references.
@@ -3635,8 +3952,8 @@ function adjudicateDeterministicObservations(
 ): DeterministicOutcome | null {
   const derived = deterministicCellClaims(group);
   const coveredCells = new Set<string>();
-  let observations: DeterministicObservations = { progress: [], milestones: [] };
-  if (derived.progress.length || derived.milestones.length) {
+  let observations: DeterministicObservations = { progress: [], milestones: [], risk_snapshots: [] };
+  if (derived.progress.length || derived.milestones.length || derived.risk_snapshots.length) {
     // The gate payload needs a schema-valid summary; its citation must resolve
     // to a real source reference of this group.
     const firstReference = group.chunks.flatMap((chunk) => sourceReferencesForChunk(chunk))[0];
@@ -3656,7 +3973,7 @@ function adjudicateDeterministicObservations(
       assurance_observations: {
         milestones: derived.milestones,
         progress: derived.progress,
-        risk_snapshots: [],
+        risk_snapshots: derived.risk_snapshots,
         risk_register_statements: [],
       },
     } as const;
@@ -3678,9 +3995,15 @@ function adjudicateDeterministicObservations(
         .filter((row) => row.scope_level !== "unknown")
         .map(milestoneClaimKey),
     );
+    const acceptedRiskSnapshots = new Set(
+      validation.value.assurance_observations.risk_snapshots.map(riskSnapshotClaimKey),
+    );
     observations = {
       progress: derived.progress.filter((row) => acceptedProgress.has(progressClaimKey(row))),
       milestones: derived.milestones.filter((row) => acceptedMilestones.has(milestoneClaimKey(row))),
+      risk_snapshots: derived.risk_snapshots.filter((row) =>
+        acceptedRiskSnapshots.has(riskSnapshotClaimKey(row)),
+      ),
     };
     derived.progress.forEach((row, index) => {
       if (acceptedProgress.has(progressClaimKey(row))) coveredCells.add(cellKey(derived.progressCells[index]));
@@ -3692,6 +4015,12 @@ function adjudicateDeterministicObservations(
       coveredCells.add(cellKey(derived.milestoneDateCells[index]));
       const labelCell = derived.milestoneLabelCells[index];
       if (labelCell) coveredCells.add(cellKey(labelCell));
+    });
+    derived.risk_snapshots.forEach((row, index) => {
+      if (!acceptedRiskSnapshots.has(riskSnapshotClaimKey(row))) return;
+      for (const cell of derived.riskRowReferences[index]?.rowCells ?? []) {
+        coveredCells.add(cellKey(cell));
+      }
     });
   }
   // No claims at all is not a failure: the structured surface proved empty
@@ -3707,6 +4036,70 @@ function adjudicateDeterministicObservations(
         (reference.rowCells ?? []).every((cell) => coveredCells.has(cellKey(cell)))),
     ),
   };
+}
+
+const CANDIDATE_AMBIGUITY_COVERAGE_REASON =
+  "This group contains a candidate-only ambiguous worksheet interpretation.";
+
+const DOMAIN_HEADER_RELEVANCE: Record<AssuranceObservationDomain, RegExp> = {
+  budget: /\b(?:budget|cost|biaya|harga|rab|eac|bac|actual\s*cost|spend|procurement|hardware|pembelian|estimasi|total|idr|usd|rp)\b/i,
+  schedule: /\b(?:schedule|jadwal|milestone|gantt|workplan|timeline|task|kegiatan|start|finish|due\s*date|deadline|target\s*date)\b/i,
+  progress: /\b(?:progress|progres|weekly\s*report|actual\s*%|planned\s*%|%\s*complete|capaian|realisasi|variance|rag)\b/i,
+  risk: /\b(?:risk|risiko|issue|mitigasi|mitigation|likelihood|impact|severity|rating|change\s*log|kendala|blocker)\b/i,
+};
+
+function groupPotentiallyRelevantToDomain(
+  group: ChunkGroup,
+  domain: AssuranceObservationDomain,
+): boolean {
+  const pattern = DOMAIN_HEADER_RELEVANCE[domain];
+  for (const chunk of group.chunks) {
+    if (typeof chunk.sourceLocation?.sheetName === "string" && pattern.test(chunk.sourceLocation.sheetName)) {
+      return true;
+    }
+    if (chunk.sectionLabel && pattern.test(chunk.sectionLabel)) return true;
+    const refs = sourceReferencesForChunk(chunk);
+    let sawHeaderLabels = false;
+    for (const ref of refs) {
+      for (const cell of ref.rowCells ?? []) {
+        if (cell.label) {
+          sawHeaderLabels = true;
+          if (pattern.test(cell.label)) return true;
+        }
+      }
+      if (ref.cell?.label) {
+        sawHeaderLabels = true;
+        if (pattern.test(ref.cell.label)) return true;
+      }
+    }
+    if (!sawHeaderLabels && chunk.chunkText) {
+      const headerSlice = chunk.chunkText.split("\n\n").slice(0, 2).join("\n");
+      if (pattern.test(headerSlice)) return true;
+    }
+  }
+  return false;
+}
+
+function currencyFromSourceReferenceFormat(
+  reference: ParsedSourceReference | undefined,
+  sourceValue: string,
+): string | null {
+  if (!reference) return null;
+  if (reference.cell) return currencyFromNumberFormat(reference.cell.numberFormat);
+  if (!reference.rowCells?.length) return null;
+  const trimmed = sourceValue.trim();
+  const hasNum = containsNumericValue(sourceValue);
+  const matching = reference.rowCells.filter((cell) => {
+    const cv = cell.value.trim();
+    const cr = cell.rawValue.trim();
+    return cv === trimmed || cr === trimmed || (hasNum && citedTextSupportsNumericValue(sourceValue, cell.value));
+  });
+  const currencies = [...new Set(
+    matching
+      .map((cell) => currencyFromNumberFormat(cell.numberFormat))
+      .filter((code): code is string => code !== null),
+  )];
+  return currencies.length === 1 ? currencies[0] : null;
 }
 
 function validateGroupExtraction(
@@ -4060,9 +4453,12 @@ function validateGroupExtraction(
       const matching = cells.filter(
         (cell) => cell.rawValue.trim() === rawDate.trim() || cell.value.trim() === rawDate.trim(),
       );
-      if (matching.length > 1) {
-        return `${path} is ambiguous: more than one cited cell states ${rawDate}`;
-      }
+        if (matching.length > 1) {
+          if (matching.every(isDueColumn)) {
+            return matching.map((cell) => formulaDateReviewError(citation, cell, path)).find(Boolean) ?? null;
+          }
+          return `${path} is ambiguous: more than one cited cell states ${rawDate}`;
+        }
       if (matching.length === 1) {
         const cell = matching[0];
         const owner = reference?.rowCells?.length ? "cited row's" : "cited source's";
@@ -4819,7 +5215,13 @@ function validateGroupExtraction(
           measure: measure as ExtractedCostObservation["measure"],
           source_value: sourceValue!,
           normalized_amount: costNeedsFormulaReview ? null : normalizeCostAmount(sourceValue!),
-          currency: costNeedsFormulaReview ? null : normalizeCostCurrency(sourceValue!),
+          currency: costNeedsFormulaReview
+            ? null
+            : normalizeCostCurrency(sourceValue!) ??
+              currencyFromSourceReferenceFormat(
+                citation ? referenceForCitation(citation) : undefined,
+                sourceValue!,
+              ),
           scope_level: scopeLevel as ExtractedCostObservation["scope_level"],
           // A project total has one scope, so a label and any work-package
           // identity there carry no comparison meaning and are dropped to keep
@@ -4870,7 +5272,7 @@ function validateGroupExtraction(
     // (Variance/RAG of a weekly report); it then proves its own value cell below.
     siblingFormulaTolerated = false,
   ) => {
-    let excerpt = boundedString(item.excerpt, `${path}.excerpt`, rowErrors, 1200);
+    let excerpt = boundedString(item.excerpt, `${path}.excerpt`, rowErrors, 5000);
     if (citation && excerpt && !citation.excerpt.includes(excerpt)) {
       // The model quotes the compact text it saw; publish the canonical text.
       if (citation.model_excerpt?.includes(excerpt)) excerpt = citation.excerpt;
@@ -5175,9 +5577,25 @@ function validateGroupExtraction(
       rowErrors.push(`${path}.source_id cites a stored formula result whose freshness is not established; the risk snapshot requires review (${FORMULA_CACHE_REVIEW_MARKER}).`);
     }
     const mitigationDueDate = checkedDate(item.mitigation_due_date ?? null, excerpt, `${path}.mitigation_due_date`, rowErrors, citation);
-    const asOfDate = checkedDate(item.as_of_date ?? null, excerpt, `${path}.as_of_date`, rowErrors, citation);
+    const citedRef = citation ? referenceForCitation(citation) : undefined;
+    const citedCells = citedRef?.rowCells?.length
+      ? citedRef.rowCells
+      : citedRef?.cell
+        ? [citedRef.cell]
+        : [];
+    const rowHasRecordDate = citedCells.some((cell) => isRecordColumn(cell) && Boolean(cellDateValue(cell)));
+    const usesDeclaredCutoff =
+      typeof item.as_of_date === "string" &&
+      group.declaredCutoff?.dateIso === item.as_of_date &&
+      Boolean(citation) &&
+      !rowHasRecordDate;
+    const asOfDate = usesDeclaredCutoff
+      ? group.declaredCutoff!.dateIso
+      : checkedDate(item.as_of_date ?? null, excerpt, `${path}.as_of_date`, rowErrors, citation);
     checkDate(citation, mitigationDueDate, `${path}.mitigation_due_date`, rowErrors, "due");
-    checkDate(citation, asOfDate, `${path}.as_of_date`, rowErrors, "record");
+    if (!usesDeclaredCutoff) {
+      checkDate(citation, asOfDate, `${path}.as_of_date`, rowErrors, "record");
+    }
     checkPeriodLabel(citation, periodLabel, `${path}.period_label`, rowErrors, rawValue);
     for (const [field, candidate] of [
       ["risk_id", riskId], ["name", name], ["description", description], ["status", status],
@@ -5270,7 +5688,8 @@ function validateGroupExtraction(
   const groupConflicts = assuranceObservationConflictDomains(assuranceObservations, costObservations);
   const unavailableFormula = group.chunks.some((chunk) =>
     (chunk.formulaCells ?? []).some((cell) =>
-      ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus),
+      ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus) &&
+      !isGuardedBlankFormulaCell(chunk, cell),
     ),
   );
   const hasCandidateAmbiguity = group.candidateInterpretation.length > 0;
@@ -5298,7 +5717,7 @@ function validateGroupExtraction(
           : conflicts.length
             ? conflicts.join(" ").slice(0, 1000)
             : hasCandidateAmbiguity
-              ? "This group contains a candidate-only ambiguous worksheet interpretation."
+              ? CANDIDATE_AMBIGUITY_COVERAGE_REASON
               : null;
       return { domain, state, reason };
     });
@@ -5396,7 +5815,7 @@ function assuranceObservationConflictDomains(
   }
   for (const items of groupBy(
     observations.progress,
-    (item) => `${item.scope_level}\0${normalize(item.scope_label)}\0${periodKey(item.period_label, item.as_of_date)}`,
+    (item) => `${item.measure_kind}\0${item.scope_level}\0${normalize(item.scope_label)}\0${periodKey(item.period_label, item.as_of_date)}`,
   ).values()) {
     if (new Set(items.map((item) => item.percent)).size > 1) {
       conflicts.progress.push("Conflicting progress percentages were reported for the same scope and period.");
@@ -5808,11 +6227,11 @@ function aggregateGroups(
       (item) =>
         `${item.evidence_chunk_index}\0${JSON.stringify(item.source_location)}\0${item.excerpt}\0${item.label}\0${item.raw_date}\0${item.scope_level}\0${item.scope_label ?? ""}\0${item.scope_source_id ?? ""}\0${item.period_label}\0${item.as_of_date}`,
     ),
-    progress: dropUnscopedDuplicates(uniqueBy(
+    progress: dropUnscopedDuplicates(mergeProgressNullRagDuplicates(uniqueBy(
       groups.flatMap((group) => group.value.assurance_observations.progress),
       (item) =>
         `${item.evidence_chunk_index}\0${JSON.stringify(item.source_location)}\0${item.excerpt}\0${item.raw_value}\0${item.scope_level}\0${item.scope_label ?? ""}\0${item.scope_source_id ?? ""}\0${item.measure_kind}\0${item.period_label}\0${item.as_of_date}\0${JSON.stringify(item.source_rag_claim)}`,
-    )),
+    ))),
     risk_snapshots: uniqueBy(
       groups.flatMap((group) => group.value.assurance_observations.risk_snapshots),
       (item) =>
@@ -5832,13 +6251,34 @@ function aggregateGroups(
     (["budget", "schedule", "progress", "risk"] as const).map((domain) => {
       const domainCoverage = groups.map((group, index) => ({
         ...group.value.assurance_observation_coverage.find((item) => item.domain === domain)!,
+        groupIndex: index,
         range: `${chunkGroups[index].chunkStartIndex}-${chunkGroups[index].chunkEndIndex}`,
       }));
       const states = domainCoverage.map((item) => item.state);
       const conflictReason = crossGroupConflicts[domain].join(" ");
+      const processedSheetNames = new Set(
+        domainCoverage
+          .filter((item) => item.state === "processed")
+          .flatMap((item) =>
+            chunkGroups[item.groupIndex].chunks
+              .map((chunk) => chunk.sourceLocation?.sheetName)
+              .filter((name): name is string => typeof name === "string" && name.length > 0),
+          ),
+      );
+      const hasBlockingAmbiguity = Boolean(conflictReason) || domainCoverage.some((item) => {
+        if (item.state !== "ambiguous_conflicting") return false;
+        if (item.reason !== CANDIDATE_AMBIGUITY_COVERAGE_REASON) return true;
+        if (!processedSheetNames.size) return true;
+        const chunkGroup = chunkGroups[item.groupIndex];
+        const sharesProcessedSheet = chunkGroup.chunks.some((chunk) =>
+          typeof chunk.sourceLocation?.sheetName === "string" &&
+          processedSheetNames.has(chunk.sourceLocation.sheetName),
+        );
+        return sharesProcessedSheet || groupPotentiallyRelevantToDomain(chunkGroup, domain);
+      });
       const state: AssuranceCoverageState = states.includes("unprocessed")
         ? "unprocessed"
-        : conflictReason || states.includes("ambiguous_conflicting")
+        : hasBlockingAmbiguity
           ? "ambiguous_conflicting"
           : states.includes("processed")
             ? "processed"
@@ -5903,8 +6343,12 @@ function executiveSummaryQualityNotes(
   chunks: ParsedChunk[],
 ) {
   const notes: string[] = [];
-  const unresolvedFormulaCells = chunks.flatMap((chunk) => chunk.formulaCells ?? []).filter((cell) =>
-    ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus),
+  const unresolvedFormulaCells = chunks.flatMap((chunk) =>
+    (chunk.formulaCells ?? []).filter(
+      (cell) =>
+        ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus) &&
+        !isGuardedBlankFormulaCell(chunk, cell),
+    ),
   );
   if (unresolvedFormulaCells.length) {
     notes.push(

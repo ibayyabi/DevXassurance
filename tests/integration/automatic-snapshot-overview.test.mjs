@@ -235,3 +235,103 @@ test("document labels are cleaned for display without touching the stored title"
   assert.equal(documentDisplayName("Total proyek — Actual"), "Total proyek — Actual");
   assert.equal(documentDisplayName(null), null);
 });
+
+test("automatic snapshot lifts document title, delta progress, milestone summary, and risk summary", async () => {
+  const calls = [];
+  const payload = {
+    project_id: projectId,
+    cutoff: "2026-10-16",
+    status: "complete",
+    pending_generation: false,
+    snapshot: {
+      id: "snap-2",
+      cutoff: "2026-10-16",
+      generation: 1,
+      status: "complete",
+      attempt_id: "attempt-10",
+      fingerprint: "e".repeat(64),
+      findings: [],
+      actions: [],
+      evidence_gaps: [],
+      source_versions: [{ document_id: "doc-1", role: "current", content_hash: "a".repeat(64) }],
+      metadata: {
+        results: {
+          progress_rag_rule: {
+            rule_version: "v1",
+            approved_by: "user-1",
+            approved_at: "2026-10-16T10:00:00Z",
+          },
+          progress_computed_statuses: [
+            {
+              scopeLevel: "wbs",
+              scopeLabel: "Alarm Kebencanaan",
+              asOfDate: "2026-10-16",
+              periodLabel: "W5",
+              planned: { percent: 18.13, sourceRef: { documentId: "doc-1", documentTitle: "01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx" } },
+              actual: { percent: 20.4, sourceRef: { documentId: "doc-1", documentTitle: "01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx" } },
+              variancePercentPoints: 2.27,
+              condition: "on_track",
+              reason: null,
+            },
+          ],
+          progress_observations: [
+            {
+              scopeLevel: "wbs",
+              scopeLabel: "Alarm Kebencanaan",
+              measureKind: "actual",
+              current: { percent: 20.4, asOfDate: "2026-10-16", sourceRef: { documentId: "doc-1" } },
+              prior: { percent: 12.5, asOfDate: "2026-10-09", periodLabel: "W4" },
+              deltaPercentPoints: 7.9,
+            },
+          ],
+          schedule_milestone_comparisons: [
+            { canonicalLabel: "Project Kick-off", condition: "on_track", delayDays: 0, baseline: { date: "2026-09-18" }, current: { date: "2026-09-18" } },
+            { canonicalLabel: "Minimum 60% progress", condition: "needs_attention", delayDays: 5, baseline: { date: "2026-10-31" }, current: { date: "2026-11-05" } },
+          ],
+          risk_item_findings: [
+            { changeType: "new", current: { status: "Open" } },
+            { changeType: "closed", current: { status: "Closed (PO terbit)" } },
+            { changeType: "rating_changed", current: { status: "Open" } },
+          ],
+          risk_unidentified_items: [
+            { role: "current", snapshot: { status: "Open" } },
+          ],
+        },
+      },
+      published_at: "2026-10-16T12:00:00Z",
+    },
+  };
+  const queries = load("src/features/dashboard/lib/queries.ts", {
+    "@/features/projects/lib/queries": {
+      requireProjectMembership: async () => ({
+        supabase: membershipSupabase(calls, payload),
+      }),
+    },
+    "@/features/dashboard/lib/constants": { healthDimensions: [] },
+  });
+  const state = await queries.getAutomaticAssessmentSnapshot(projectId);
+  assert.equal(state.snapshot.progressRuleApproved, true);
+  assert.equal(state.snapshot.progress[0].documentId, "doc-1");
+  assert.equal(state.snapshot.progress[0].documentTitle, "01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx");
+  assert.equal(state.snapshot.progress[0].priorActualPercent, 12.5);
+  assert.equal(state.snapshot.progress[0].deltaActualPercentPoints, 7.9);
+  assert.equal(state.snapshot.progress[0].priorCutoff, "2026-10-09");
+  assert.deepEqual(
+    {
+      total: state.snapshot.milestoneSummary.total,
+      onTrack: state.snapshot.milestoneSummary.onTrack,
+      delayed: state.snapshot.milestoneSummary.delayed,
+      maxDelayDays: state.snapshot.milestoneSummary.maxDelayDays,
+    },
+    { total: 2, onTrack: 1, delayed: 1, maxDelayDays: 5 },
+  );
+  assert.deepEqual(state.snapshot.riskSummary, {
+    total: 4,
+    open: 3,
+    newCount: 1,
+    closedCount: 1,
+    ratingChangedCount: 1,
+    increasedCount: 0,
+    unidentifiedCount: 1,
+  });
+});

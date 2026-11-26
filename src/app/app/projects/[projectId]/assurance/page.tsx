@@ -31,6 +31,7 @@ export default async function AssurancePage({
       milestoneMappings={workspace.milestoneMappings}
       riskIdentityMappings={workspace.riskIdentityMappings}
       riskScaleMappings={workspace.riskScaleMappings}
+      activeProgressRagRule={workspace.activeProgressRagRule}
       canApproveBaseline={canApproveAssuranceBaseline(workspace.membership.role)}
     />
   );
