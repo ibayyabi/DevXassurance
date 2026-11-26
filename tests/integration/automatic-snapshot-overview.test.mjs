@@ -219,6 +219,13 @@ test("validator gap text is summarized in Indonesian and grouped per document", 
     ]),
     [{ documentTitle: "A.xlsx", reason: "Periode pelaporan belum dikonfirmasi", count: 2 }],
   );
+  assert.deepEqual(
+    gaps.groupEvidenceGaps([
+      { document_id: "d1", reason: "unknown engine code 1" },
+      { document_id: "d2", reason: "unknown engine code 2" },
+    ]),
+    [{ documentTitle: null, reason: gaps.FALLBACK_GAP_LABEL, count: 2 }],
+  );
 });
 
 test("document labels are cleaned for display without touching the stored title", () => {
@@ -325,7 +332,8 @@ test("automatic snapshot lifts document title, delta progress, milestone summary
     },
     { total: 2, onTrack: 1, delayed: 1, maxDelayDays: 5 },
   );
-  assert.deepEqual(state.snapshot.riskSummary, {
+  const { items: legacyRiskItems, ...legacyRiskCounts } = state.snapshot.riskSummary;
+  assert.deepEqual(legacyRiskCounts, {
     total: 4,
     open: 3,
     newCount: 1,
@@ -334,4 +342,373 @@ test("automatic snapshot lifts document title, delta progress, milestone summary
     increasedCount: 0,
     unidentifiedCount: 1,
   });
+  assert.equal(legacyRiskItems.length, 4);
+});
+
+test("automatic snapshot lifts source RAG without approval rule and baseline IDR budget summary", async () => {
+  const calls = [];
+  const payload = {
+    project_id: projectId,
+    cutoff: "2026-10-09",
+    status: "partial",
+    pending_generation: false,
+    snapshot: {
+      id: "snap-3",
+      cutoff: "2026-10-09",
+      generation: 1,
+      status: "partial",
+      attempt_id: "attempt-11",
+      fingerprint: "f".repeat(64),
+      findings: [],
+      actions: [],
+      evidence_gaps: [],
+      source_versions: [{ document_id: "doc-base", role: "baseline", content_hash: "a".repeat(64) }],
+      metadata: {
+        results: {
+          progress_rag_rule: null,
+          progress_source_rag_claims: [
+            {
+              document_id: "doc-w4",
+              scope_level: "wbs",
+              scope_label: "Kamera Pengawasan",
+              rag_label: "Amber",
+              freshness: "cached_formula_unverified",
+              as_of_date: "2026-10-09",
+            },
+          ],
+          progress_computed_statuses: [
+            {
+              scopeLevel: "wbs",
+              scopeLabel: "Kamera Pengawasan",
+              asOfDate: "2026-10-09",
+              periodLabel: "W4",
+              planned: { percent: 10.09, sourceRef: { documentId: "doc-w4", documentTitle: "02_Kamera_Pengawasan_Subcontractor_Weekly.xlsx" } },
+              actual: { percent: 4.5, sourceRef: { documentId: "doc-w4", documentTitle: "02_Kamera_Pengawasan_Subcontractor_Weekly.xlsx" } },
+              variancePercentPoints: -5.59,
+              condition: "unassessed",
+              reason: "no_approved_rule",
+            },
+          ],
+          progress_observations: [],
+          budget_evidence_summary: {
+            baseline_observations: [
+              {
+                id: "cost-1",
+                document_id: "doc-base",
+                document_title: "Pengajuan Pembelian Hardware 2 Oktober 2026_bahasan meeting 16oct.xlsx",
+                measure: "approved_baseline",
+                source_value: "Rp 1.375.170.793",
+                normalized_amount: 1375170793,
+                currency: "IDR",
+                scope_level: "project",
+                scope_label: null,
+              },
+            ],
+            current_observation_count: 0,
+          },
+        },
+      },
+      published_at: "2026-10-09T12:00:00Z",
+    },
+  };
+  const queries = load("src/features/dashboard/lib/queries.ts", {
+    "@/features/projects/lib/queries": {
+      requireProjectMembership: async () => ({
+        supabase: membershipSupabase(calls, payload),
+      }),
+    },
+    "@/features/dashboard/lib/constants": { healthDimensions: [] },
+  });
+  const state = await queries.getAutomaticAssessmentSnapshot(projectId);
+  assert.equal(state.snapshot.progressRuleApproved, false);
+  assert.equal(state.snapshot.progress[0].sourceRagLabel, "Amber");
+  assert.equal(state.snapshot.progress[0].sourceRagFreshness, "cached_formula_unverified");
+  assert.deepEqual(state.snapshot.budgetSummary, {
+    baselineItems: [
+      {
+        documentTitle: "Pengajuan Pembelian Hardware 2 Oktober 2026_bahasan meeting 16oct.xlsx",
+        measure: "approved_baseline",
+        scopeLabel: null,
+        amount: 1375170793,
+        currency: "IDR",
+        sourceValue: "Rp 1.375.170.793",
+      },
+    ],
+    currentObservationCount: 0,
+    currencies: ["IDR"],
+  });
+
+  const comparisonUi = readFileSync("src/features/dashboard/components/automatic-progress-comparison.tsx", "utf8");
+  assert.match(comparisonUi, /Label RAG ditampilkan langsung dari laporan sumber/);
+  assert.doesNotMatch(comparisonUi, /Setujui aturan RAG/);
+  assert.match(comparisonUi, /Klaim sumber:/);
+  assert.match(comparisonUi, /cache formula yang belum diverifikasi/);
+  const overviewUi = readFileSync("src/features/dashboard/components/automatic-snapshot-overview.tsx", "utf8");
+  assert.match(overviewUi, /Ringkasan Anggaran Baseline/);
+  assert.match(overviewUi, /Forecast belum dilaporkan/);
+  assert.match(overviewUi, /Task Register/);
+});
+
+test("schedule milestone summary separates Milestones from Task Register and preserves gap reasons", async () => {
+  const calls = [];
+  const payload = {
+    project_id: projectId,
+    cutoff: "2026-10-16",
+    status: "partial",
+    pending_generation: false,
+    snapshot: {
+      id: "snap-sched",
+      cutoff: "2026-10-16",
+      generation: 1,
+      status: "partial",
+      attempt_id: "attempt-12",
+      fingerprint: "a".repeat(64),
+      findings: [],
+      actions: [],
+      evidence_gaps: [],
+      source_versions: [],
+      metadata: {
+        results: {
+          schedule_milestone_comparisons: [
+            {
+              canonicalLabel: "Project closeout",
+              condition: "more_evidence_required",
+              delayDays: null,
+              gapReason: "forecast_not_reported",
+              baseline: {
+                date: "2026-12-31",
+                excerpt: "ID: 94.0 | Aktivitas: Project closeout",
+                sourceRef: { sourceLocation: { sheetName: "Task Register" } },
+              },
+              current: null,
+            },
+            {
+              canonicalLabel: "Minimum 60% progress",
+              condition: "more_evidence_required",
+              delayDays: null,
+              gapReason: "forecast_not_reported",
+              baseline: {
+                date: "2026-10-31",
+                excerpt: "ID: M3 | Milestone: Minimum 60% progress",
+                sourceRef: { sourceLocation: { sheetName: "Milestones" } },
+              },
+              current: null,
+            },
+            {
+              canonicalLabel: "Project Kick-off",
+              condition: "more_evidence_required",
+              delayDays: null,
+              gapReason: "forecast_not_reported",
+              baseline: {
+                date: "2026-09-18",
+                excerpt: "ID: M1 | Milestone: Project Kick-off",
+                sourceRef: { sourceLocation: { sheetName: "Milestones" } },
+              },
+              current: null,
+            },
+          ],
+        },
+      },
+      published_at: "2026-10-16T12:00:00Z",
+    },
+  };
+  const queries = load("src/features/dashboard/lib/queries.ts", {
+    "@/features/projects/lib/queries": {
+      requireProjectMembership: async () => ({
+        supabase: membershipSupabase(calls, payload),
+      }),
+    },
+    "@/features/dashboard/lib/constants": { healthDimensions: [] },
+  });
+  const state = await queries.getAutomaticAssessmentSnapshot(projectId);
+  assert.deepEqual(
+    state.snapshot.milestoneSummary.items.map((item) => ({
+      code: item.code,
+      kind: item.kind,
+      label: item.label,
+      baselineDate: item.baselineDate,
+      gapReason: item.gapReason,
+      sourceSheet: item.sourceSheet,
+    })),
+    [
+      {
+        code: "M1",
+        kind: "milestone",
+        label: "Project Kick-off",
+        baselineDate: "2026-09-18",
+        gapReason: "forecast_not_reported",
+        sourceSheet: "Milestones",
+      },
+      {
+        code: "M3",
+        kind: "milestone",
+        label: "Minimum 60% progress",
+        baselineDate: "2026-10-31",
+        gapReason: "forecast_not_reported",
+        sourceSheet: "Milestones",
+      },
+      {
+        code: null,
+        kind: "task",
+        label: "Project closeout",
+        baselineDate: "2026-12-31",
+        gapReason: "forecast_not_reported",
+        sourceSheet: "Task Register",
+      },
+    ],
+  );
+});
+
+function loadComparison() {
+  const path = "src/features/dashboard/components/automatic-progress-comparison.tsx";
+  const loaded = { exports: {} };
+  const code = ts.transpileModule(readFileSync(path, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const dependencies = {
+    "react/jsx-runtime": { jsx: () => null, jsxs: () => null, Fragment: "Fragment" },
+    "@/features/dashboard/lib/gap-reasons": { gapReasonLabel: (v) => v },
+    "@/features/dashboard/lib/document-display-name": { documentDisplayName: (v) => v },
+    "@/components/ui/status-pill": { StatusPill: () => null },
+  };
+  new Function("require", "module", "exports", code)((id) => {
+    if (!(id in dependencies)) throw new Error(`Unexpected dependency: ${id}`);
+    return dependencies[id];
+  }, loaded, loaded.exports);
+  return { exports: loaded.exports, source: readFileSync(path, "utf8") };
+}
+
+function loadQueries(results, cutoff = "2026-10-16") {
+  const payload = {
+    project_id: projectId, cutoff, status: "complete", pending_generation: false,
+    snapshot: {
+      id: "snap-x", cutoff, generation: 1, status: "complete", attempt_id: "attempt-x",
+      fingerprint: "f".repeat(64), findings: [], actions: [], evidence_gaps: [], source_versions: [],
+      metadata: { results }, published_at: `${cutoff}T12:00:00Z`,
+    },
+  };
+  return load("src/features/dashboard/lib/queries.ts", {
+    "@/features/projects/lib/queries": { requireProjectMembership: async () => ({ supabase: membershipSupabase([], payload) }) },
+    "@/features/dashboard/lib/constants": { healthDimensions: [] },
+  }).getAutomaticAssessmentSnapshot(projectId);
+}
+
+test("an unapproved RAG rule never turns variance into a decision; source claims stay separate evidence", async () => {
+  const { source, exports } = loadComparison();
+  assert.equal(exports.DEFAULT_PROGRESS_RAG_THRESHOLDS, undefined);
+  assert.equal(exports.evaluateDefaultProgressCondition, undefined);
+  assert.doesNotMatch(source, /amberBelowPp|redBelowPp|Default sementara|-10 pp/);
+  assert.match(source, /belum disetujui PM/);
+  assert.match(source, /menunggu persetujuan/);
+  assert.match(source, /assurance#progress-rag-rule/);
+  assert.match(source, /Klaim sumber lain/);
+  assert.match(source, /Label RAG ditampilkan langsung dari laporan sumber/);
+  assert.doesNotMatch(source, /Setujui aturan RAG/);
+});
+
+test("risk list keeps all 19 current rows, never merges equal local IDs, and sorts Critical then High", async () => {
+  const findings = Array.from({ length: 18 }, (_, i) => ({
+    changeType: "present",
+    canonicalId: i < 2 ? "R-001" : `R-${100 + i}`,
+    comparisonKey: `pkg-${i}::R-001`,
+    current: {
+      sourceId: "R-001", name: `Risk ${i}`, status: "Open",
+      ratingLabel: i === 3 ? "Critical" : i === 1 ? "High" : i % 2 ? "Medium" : "Low",
+      dueDate: i === 1 ? "2026-11-01" : i === 5 ? "2026-10-20" : null,
+      wbs: `WBS-${i}`, owner: null, sourceRef: { documentId: `d${i}`, documentTitle: `Doc ${i}` },
+    },
+  }));
+  findings.push({ changeType: "closed", canonicalId: "R-900", comparisonKey: "prev-only", current: null });
+  const state = await loadQueries({
+    risk_item_findings: findings,
+    risk_unidentified_items: [
+      { role: "current", snapshot: { name: "Tanpa ID", status: "Open", ratingLabel: "High", sourceRef: { documentId: "u1", documentTitle: "Doc U" } } },
+      { role: "previous", snapshot: { name: "Lama", status: "Open", ratingLabel: "Critical" } },
+    ],
+  });
+  const items = state.snapshot.riskSummary.items;
+  assert.equal(items.length, 19);
+  assert.equal(new Set(items.map((item) => item.key)).size, 19);
+  assert.equal(items.filter((item) => item.riskId === "R-001").length, 2);
+  assert.equal(items[0].ratingClass, "critical");
+  assert.deepEqual(items.slice(1, 3).map((item) => item.label), ["Risk 1", "Tanpa ID"]);
+  assert.equal(items.find((item) => item.label === "Tanpa ID").unidentified, true);
+  assert.ok(!items.some((item) => item.label === "Lama" || item.key === "prev-only"));
+  assert.ok(items.findIndex((item) => item.ratingClass === "other") > items.findLastIndex((item) => item.ratingClass === "high"));
+  const overview = readFileSync("src/features/dashboard/components/automatic-snapshot-overview.tsx", "utf8");
+  assert.match(overview, /Lihat risiko lainnya \(\{others\.length\}\)/);
+  assert.match(overview, /others\.length > 0 &&/);
+  assert.match(overview, /Status: \{item\.status/);
+});
+
+test("progress values cite their own planned and actual documents, only when value and document exist", async () => {
+  const progress = (planned, actual, extra = {}) => ({
+    scopeLevel: "wbs", scopeLabel: "Kamera", asOfDate: "2026-10-16", periodLabel: "W5",
+    planned, actual, variancePercentPoints: -1, condition: "unassessed", reason: "no_approved_rule", ...extra,
+  });
+  const state = await loadQueries({
+    progress_computed_statuses: [
+      progress(
+        { percent: 10, sourceRef: { documentId: "plan-doc", documentTitle: "Plan", sourceLocation: { sheetName: "Weekly", rowStart: 6, rowEnd: 6 } } },
+        { percent: 0, sourceRef: { documentId: "act doc/1", documentTitle: "Actual" } },
+      ),
+      progress({ percent: null, sourceRef: { documentId: "plan-doc" } }, { percent: 5, sourceRef: null }, { scopeLabel: "Alarm" }),
+    ],
+  });
+  const [camera, alarm] = state.snapshot.progress;
+  assert.deepEqual(camera.plannedSource, { documentId: "plan-doc", documentTitle: "Plan", location: "Weekly · baris 6" });
+  assert.equal(camera.actualSource.documentId, "act doc/1");
+  assert.equal(camera.actualPercent, 0);
+  assert.equal(alarm.plannedSource, null);
+  assert.equal(alarm.actualSource, null);
+  const { exports } = loadComparison();
+  assert.equal(
+    exports.evidenceHref("p 1", camera.actualSource),
+    "/app/projects/p%201/documents?document=act%20doc%2F1#document-act%20doc%2F1",
+  );
+  assert.equal(exports.evidenceHref(undefined, camera.actualSource), null);
+  assert.equal(exports.evidenceHref("p", null), null);
+  const { source } = loadComparison();
+  assert.match(source, /Bukti \$\{kind\} \$\{subject\}/);
+});
+
+test("delta and RAG claims require one document + scope + cut-off match and the current role", async () => {
+  const row = (docId) => ({
+    scopeLevel: "wbs", scopeLabel: "Kamera", asOfDate: "2026-10-16", periodLabel: "W5",
+    planned: { percent: 10, sourceRef: { documentId: docId, documentTitle: "T" } },
+    actual: { percent: 5, sourceRef: { documentId: docId, documentTitle: "T" } },
+    variancePercentPoints: -5, condition: "unassessed", reason: "no_approved_rule",
+  });
+  const scope = (docId, delta) => ({
+    scopeLevel: "wbs", scopeLabel: "Kamera", measureKind: "actual",
+    current: { asOfDate: "2026-10-16", sourceRef: { documentId: docId } },
+    prior: { percent: 1, asOfDate: "2026-10-09" }, deltaPercentPoints: delta,
+  });
+  const claim = (docId, label, date, role = "current") => ({
+    document_id: docId, scope_level: "wbs", scope_label: "Kamera", rag_label: label, as_of_date: date, role, freshness: "reported",
+  });
+  const unique = await loadQueries({
+    progress_computed_statuses: [row("doc-a")],
+    progress_observations: [scope("doc-b", 99), scope("doc-a", 4)],
+    progress_source_rag_claims: [claim("doc-b", "Red", "2026-10-16"), claim("doc-a", "Green", "2026-10-16"), claim("doc-a", "Amber", "2026-10-09"), claim("doc-a", "Red", "2026-10-16", "baseline")],
+  });
+  assert.equal(unique.snapshot.progress[0].deltaActualPercentPoints, 4);
+  assert.equal(unique.snapshot.progress[0].sourceRagLabel, "Green");
+  assert.deepEqual(unique.snapshot.progress[0].otherDateRagClaims, [{ label: "Amber", asOfDate: "2026-10-09" }]);
+
+  const ambiguous = await loadQueries({
+    progress_computed_statuses: [row("doc-a")],
+    progress_observations: [scope("doc-a", 4), scope("doc-a", 7)],
+    progress_source_rag_claims: [claim("doc-a", "Green", "2026-10-16"), claim("doc-a", "Red", "2026-10-16")],
+  });
+  assert.equal(ambiguous.snapshot.progress[0].deltaActualPercentPoints, null);
+  assert.equal(ambiguous.snapshot.progress[0].sourceRagLabel, null);
+
+  const otherDocOnly = await loadQueries({
+    progress_computed_statuses: [row("doc-a")],
+    progress_observations: [scope("doc-b", 99)],
+    progress_source_rag_claims: [claim("doc-b", "Green", "2026-10-16")],
+  });
+  assert.equal(otherDocOnly.snapshot.progress[0].deltaActualPercentPoints, null);
+  assert.equal(otherDocOnly.snapshot.progress[0].sourceRagLabel, null);
 });

@@ -54,6 +54,7 @@ const fragmentLabels: [RegExp, string][] = [
   [/candidate-only ambiguous worksheet interpretation/i, "lembar kerja ambigu belum dikonfirmasi"],
   [/candidate-only xlsx sheet interpretation/i, "tafsiran lembar kerja XLSX belum dikonfirmasi"],
   [/a formula result in this source group is unavailable/i, "hasil formula tidak tersedia di grup sumber ini"],
+  [/no budget observations were found/i, "belum ada kolom realisasi/EAC biaya pada laporan mingguan"],
   [/reporting period (?:is )?not confirmed/i, "periode pelaporan belum dikonfirmasi"],
 ];
 
@@ -247,7 +248,7 @@ export function groupEvidenceGaps(
   for (const gap of gaps) {
     const documentTitle = gap.document_title?.trim() || null;
     const reason = gapReasonLabel(gap.reason);
-    const key = `${gap.document_id ?? ""}:${documentTitle ?? ""}::${reason}`;
+    const key = `${documentTitle ?? ""}::${reason}`;
     const entry = counts.get(key) ?? { documentTitle, reason, count: 0 };
     entry.count += 1;
     counts.set(key, entry);

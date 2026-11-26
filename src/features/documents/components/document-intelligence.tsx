@@ -42,7 +42,7 @@ import type {
   ExtractedFact,
 } from "@/features/documents/lib/queries";
 import { formatArchiveMemberState, uploadBatchState } from "@/features/documents/lib/archive-status";
-import { groupUploadBatches } from "@/features/documents/lib/upload-batch";
+import { classifySameNameVersions, groupUploadBatches, type DocumentVersionInfo } from "@/features/documents/lib/upload-batch";
 import { requestJson } from "@/features/documents/lib/request-json";
 import { ExtractedFacts, FileFactReview, documentFacts, extractedCounts, extractionPointer, shortSummary, statedTotal, summaryGaps, type ReviewFacts } from "@/features/documents/components/fact-review";
 import { ProcessingStatusNote } from "@/features/documents/components/processing-status-note";
@@ -184,25 +184,7 @@ export function DocumentIntelligence({
         />
         <div className="min-w-0 space-y-5">
           <div id="evidence-prepare" hidden={step !== "prepare"} tabIndex={-1} className="space-y-5 scroll-mt-24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
-          <UploadDocumentForm
-            projectId={projectId}
-            retryCandidates={[
-              ...documents
-                .filter((document) => ["failed", "uploaded"].includes(document.processingStatus) && document.submissionId)
-                .map((document) => ({
-                  documentId: document.id,
-                  submissionId: document.submissionId!,
-                  fileName: document.fileName,
-                  fileSize: document.fileSize,
-                })),
-              ...uploadSubmissions
-                .filter((submission) => submission.archiveName)
-                .map((submission) => ({
-                  submissionId: submission.id,
-                  fileName: submission.archiveName!,
-                })),
-            ]}
-          />
+          <UploadDocumentForm projectId={projectId} existingDocuments={documents} />
           <details>
             <summary className="cursor-pointer font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">Batch unggahan dan status file</summary>
             <UploadBatchStatus projectId={projectId} documents={documents} submissions={uploadSubmissions} />
@@ -333,7 +315,9 @@ function ArchiveSubmissionStatus({ projectId, submissions }: { projectId: string
                     ? "Unggahan terputus"
                     : status === "uploading"
                       ? "Mengunggah arsip"
-                      : "Siap diimpor";
+                      : status === "superseded"
+                        ? "Digantikan arsip baru"
+                        : "Siap diimpor";
           return (
             <li key={submission.id} className="py-3 first:pt-0 last:pb-0">
               <p className="text-sm font-medium text-ink">{submission.archiveName}</p>
@@ -485,6 +469,7 @@ function DocumentLibrary({
     updateFilters({ type: "all", period: "all", workstream: "all", status: "all" });
     setSearch("");
   }
+  const versionMap = classifySameNameVersions(documents);
   const sortedDocuments = [...documents].sort((left, right) => compareArchiveDocuments(left, right, sort));
   const categoryDocuments = sortedDocuments.filter((document) =>
     document.fileName.toLowerCase().includes(search.trim().toLowerCase()) &&
@@ -647,6 +632,7 @@ function DocumentLibrary({
                 key={document.id}
                 projectId={projectId}
                 document={document}
+                versionInfo={versionMap.get(document.id)}
                 hidden={!visibleIds.has(document.id)}
                 facts={documentFacts(reviewedFacts, document.id)}
                 onReview={onReview}
@@ -673,9 +659,23 @@ function DocumentLibrary({
   );
 }
 
+function versionBadgeLabel(versionInfo: DocumentVersionInfo, withTotal = false) {
+  const base = withTotal ? `v${versionInfo.versionNumber} dari ${versionInfo.totalVersions}` : `v${versionInfo.versionNumber}`;
+  if (versionInfo.contentRelation === "updated_content") return `${base} · Isi diperbarui`;
+  if (versionInfo.contentRelation === "identical_content") return `${base} · Isi identik`;
+  return base;
+}
+
+function versionBadgeTone(versionInfo: DocumentVersionInfo): StatusTone {
+  if (versionInfo.contentRelation === "updated_content") return "brand";
+  if (versionInfo.contentRelation === "identical_content") return "warn";
+  return "neutral";
+}
+
 function DocumentRow({
   projectId,
   document,
+  versionInfo,
   summary,
   hidden,
   facts = [],
@@ -685,6 +685,7 @@ function DocumentRow({
 }: {
   projectId: string;
   document: EvidenceDocument;
+  versionInfo?: DocumentVersionInfo;
   hidden: boolean;
   facts?: ExtractedFact[];
   onReview: ReviewFacts;
@@ -715,7 +716,21 @@ function DocumentRow({
         <button type="button" aria-haspopup="dialog" aria-controls={`document-panel-${document.id}`} onClick={() => panelRef.current?.showModal()} className="grid w-full cursor-pointer text-left grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-3.5 text-sm text-ink hover:bg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand 2xl:grid-cols-[minmax(0,1fr)_8rem_8rem_9rem_11rem]">
           <span className="col-span-2 flex min-w-0 items-center gap-2.5 2xl:col-span-1">
             <FileTypeIcon fileName={document.fileName} mimeType={document.mimeType} />
-            <span className="truncate font-medium" title={document.fileName}>{document.fileName}</span>
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-1.5">
+                <span className="max-w-full truncate font-medium" title={document.fileName}>{document.fileName}</span>
+                {versionInfo && (
+                  <StatusPill tone={versionBadgeTone(versionInfo)}>
+                    {versionBadgeLabel(versionInfo)}
+                  </StatusPill>
+                )}
+              </span>
+              {versionInfo && (
+                <span className="block truncate text-xs text-ink-muted 2xl:hidden">
+                  {document.effectiveReportingPeriod ? periodLabel(document.effectiveReportingPeriod) : formatDate(document.createdAt)}
+                </span>
+              )}
+            </span>
           </span>
           <span className="min-w-0 justify-self-start"><StatusPill tone={documentTypeTone(document.effectiveDocumentType)}>{documentTypeLabels[document.effectiveDocumentType]}</StatusPill></span>
           <span className="hidden truncate text-xs text-ink-muted 2xl:block">{document.effectiveReportingPeriod ? periodLabel(document.effectiveReportingPeriod) : <span aria-label="Reporting period not provided">&#8212;</span>}</span>
@@ -724,7 +739,7 @@ function DocumentRow({
         </button>
       <dialog ref={panelRef} data-document-details id={`document-panel-${document.id}`} aria-labelledby={`document-title-${document.id}`} className="fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-2xl overflow-y-auto overscroll-contain border-l border-ui-border bg-surface p-0 text-ink shadow-xl backdrop:bg-ink/20">
         <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-ui-border bg-surface p-5">
-          <div className="min-w-0"><h3 id={`document-title-${document.id}`} className="text-base font-semibold text-ink [overflow-wrap:anywhere]">{document.fileName}</h3><div className="mt-2"><StatusBadge status={document.processingStatus} /></div><ProcessingStatusNote status={document.processingStatus} diagnostic={document.jobDiagnostic} processingError={document.processingError} /></div>
+          <div className="min-w-0"><h3 id={`document-title-${document.id}`} className="text-base font-semibold text-ink [overflow-wrap:anywhere]">{document.fileName}</h3><div className="mt-2 flex flex-wrap items-center gap-2"><StatusBadge status={document.processingStatus} />{versionInfo && <StatusPill tone={versionBadgeTone(versionInfo)}>{versionBadgeLabel(versionInfo, true)}</StatusPill>}</div><ProcessingStatusNote status={document.processingStatus} diagnostic={document.jobDiagnostic} processingError={document.processingError} /></div>
           <Button type="button" variant="outline" size="sm" className="shrink-0" aria-label="Tutup detail dokumen" onClick={() => panelRef.current?.close()}>Tutup</Button>
         </header>
         <div className="p-5 [overflow-wrap:anywhere]">
@@ -806,6 +821,7 @@ function DocumentRow({
             {document.title !== document.fileName && <p className="mt-1 text-sm text-ink-muted">{document.title}</p>}
             <p className="mt-1 text-xs leading-5 text-ink-muted">
               {fileKindLabel(document.mimeType, document.fileName)} · {formatBytes(document.fileSize)} · {document.effectiveDocumentDate ? `Tanggal dokumen ${formatDate(document.effectiveDocumentDate)}` : "Tanpa tanggal dokumen"} · Diunggah {formatDate(document.createdAt)}
+              {document.contentHash ? ` · ID konten #${document.contentHash.slice(0, 8)}` : ""}
             </p>
             {document.submissionId && (
               <p className="mt-1 text-xs text-ink-muted">

@@ -7,6 +7,42 @@ import {
   type HealthStatus,
 } from "@/features/dashboard/lib/constants";
 
+export type SnapshotValueSource = {
+  documentId: string;
+  documentTitle: string | null;
+  location: string | null;
+};
+
+export type RiskPriorityClass = "critical" | "high" | "other" | "unknown";
+
+export type SnapshotRiskRow = {
+  key: string;
+  riskId: string | null;
+  label: string;
+  rating: string | null;
+  ratingClass: RiskPriorityClass;
+  status: string | null;
+  owner: string | null;
+  dueDate: string | null;
+  changeType: string | null;
+  documentTitle: string | null;
+  /** Register namespace (WBS/package), so two local `R-001` rows stay distinguishable. */
+  wbs: string | null;
+  /** True for a current risk with no stable canonical ID. */
+  unidentified: boolean;
+};
+
+/** Mirrors the assurance rating classification without importing it into this read model. */
+export function riskPriorityClass(label: string | null): RiskPriorityClass {
+  if (!label) return "unknown";
+  const normalized = label.toLocaleLowerCase();
+  if (/\b(?:not|non|below)\s+(?:high|critical)\b/iu.test(normalized)) return "other";
+  if (/\b(?:critical|extreme|very high|kritis|sangat tinggi)\b/iu.test(normalized)) return "critical";
+  if (/\b(?:high|tinggi)\b/iu.test(normalized)) return "high";
+  if (/\b(?:medium|moderate|low|sedang|rendah)\b/iu.test(normalized)) return "other";
+  return "unknown";
+}
+
 /** Live automatic-assessment snapshot for one cut-off, read through RLS. */
 export type AutomaticSnapshotState = {
   cutoff: string | null;
@@ -42,7 +78,26 @@ export type AutomaticSnapshotState = {
       variancePercentPoints: number | null;
       condition: string;
       reason: string | null;
+      sourceRagLabel: string | null;
+      sourceRagFreshness: string | null;
+      /** Source RAG claims for the same document and scope stated for another date. Context only. */
+      otherDateRagClaims: { label: string; asOfDate: string | null }[];
+      /** Evidence behind the planned and actual values; each side keeps its own document. */
+      plannedSource: SnapshotValueSource | null;
+      actualSource: SnapshotValueSource | null;
     }[];
+    budgetSummary: {
+      baselineItems: {
+        documentTitle: string | null;
+        measure: string;
+        scopeLabel: string | null;
+        amount: number | null;
+        currency: string | null;
+        sourceValue: string;
+      }[];
+      currentObservationCount: number;
+      currencies: string[];
+    } | null;
     milestoneSummary: {
       total: number;
       onTrack: number;
@@ -55,6 +110,10 @@ export type AutomaticSnapshotState = {
         currentDate: string | null;
         delayDays: number | null;
         condition: string;
+        kind: "milestone" | "task";
+        code: string | null;
+        gapReason: string | null;
+        sourceSheet: string | null;
       }[];
     } | null;
     riskSummary: {
@@ -65,6 +124,8 @@ export type AutomaticSnapshotState = {
       ratingChangedCount: number;
       increasedCount: number;
       unidentifiedCount: number;
+      /** Current-side risks only, Critical then High first. Rows are never merged by local ID. */
+      items: SnapshotRiskRow[];
     } | null;
     /** True only when the project's progress RAG rule carries an approval. */
     progressRuleApproved: boolean;
@@ -104,6 +165,18 @@ type SnapshotSource = NonNullable<AutomaticSnapshotState["snapshot"]>["sourceVer
 
 type SnapshotProgressRow = NonNullable<AutomaticSnapshotState["snapshot"]>["progress"][number];
 
+type RawValueSourceRef = {
+  documentId?: unknown;
+  documentTitle?: unknown;
+  sourceLocation?: {
+    sheetName?: unknown;
+    rowStart?: unknown;
+    rowEnd?: unknown;
+    pageStart?: unknown;
+    pageEnd?: unknown;
+  } | null;
+} | null;
+
 type RawProgressStatus = {
   scopeLevel?: unknown;
   scopeLabel?: unknown;
@@ -111,11 +184,11 @@ type RawProgressStatus = {
   periodLabel?: unknown;
   planned?: {
     percent?: unknown;
-    sourceRef?: { documentId?: unknown; documentTitle?: unknown } | null;
+    sourceRef?: RawValueSourceRef;
   } | null;
   actual?: {
     percent?: unknown;
-    sourceRef?: { documentId?: unknown; documentTitle?: unknown } | null;
+    sourceRef?: RawValueSourceRef;
   } | null;
   variancePercentPoints?: unknown;
   condition?: unknown;
@@ -142,18 +215,65 @@ type RawMilestoneComparison = {
   canonicalLabel?: unknown;
   condition?: unknown;
   delayDays?: unknown;
-  baseline?: { date?: unknown } | null;
-  current?: { date?: unknown } | null;
+  gapReason?: unknown;
+  baseline?: {
+    date?: unknown;
+    excerpt?: unknown;
+    sourceRef?: { sourceLocation?: { sheetName?: unknown } | null } | null;
+  } | null;
+  current?: {
+    date?: unknown;
+    excerpt?: unknown;
+    sourceRef?: { sourceLocation?: { sheetName?: unknown } | null } | null;
+  } | null;
+};
+
+type RawRiskSnapshot = {
+  sourceId?: unknown;
+  name?: unknown;
+  description?: unknown;
+  status?: unknown;
+  ratingLabel?: unknown;
+  owner?: unknown;
+  dueDate?: unknown;
+  wbs?: unknown;
+  sourceRef?: { documentId?: unknown; documentTitle?: unknown } | null;
 };
 
 type RawRiskItemFinding = {
   changeType?: unknown;
-  current?: { status?: unknown } | null;
+  canonicalId?: unknown;
+  comparisonKey?: unknown;
+  current?: RawRiskSnapshot | null;
 };
 
 type RawUnidentifiedRisk = {
   role?: unknown;
-  snapshot?: { status?: unknown } | null;
+  snapshot?: RawRiskSnapshot | null;
+};
+
+type RawSourceRagClaim = {
+  role?: unknown;
+  document_id?: unknown;
+  scope_level?: unknown;
+  scope_label?: unknown;
+  rag_label?: unknown;
+  freshness?: unknown;
+  as_of_date?: unknown;
+};
+
+type RawBudgetBaselineObs = {
+  document_title?: unknown;
+  measure?: unknown;
+  source_value?: unknown;
+  normalized_amount?: unknown;
+  currency?: unknown;
+  scope_label?: unknown;
+};
+
+type RawBudgetEvidenceSummary = {
+  baseline_observations?: unknown;
+  current_observation_count?: unknown;
 };
 
 function numberOrNull(value: unknown): number | null {
@@ -180,32 +300,68 @@ function isRiskOpenStatus(status: string | null): boolean {
   return /\b(?:open|active|ongoing|unmitigated|terbuka|aktif|berjalan)\b/iu.test(normalized);
 }
 
+function sourceLocationLabel(location: NonNullable<RawValueSourceRef>["sourceLocation"]): string | null {
+  if (!location) return null;
+  const sheet = textOrNull(location.sheetName);
+  const rowStart = numberOrNull(location.rowStart);
+  const rowEnd = numberOrNull(location.rowEnd);
+  const pageStart = numberOrNull(location.pageStart);
+  const pageEnd = numberOrNull(location.pageEnd);
+  const rows = rowStart === null ? null : rowEnd !== null && rowEnd !== rowStart ? `baris ${rowStart}-${rowEnd}` : `baris ${rowStart}`;
+  const pages = pageStart === null ? null : pageEnd !== null && pageEnd !== pageStart ? `halaman ${pageStart}-${pageEnd}` : `halaman ${pageStart}`;
+  const label = [sheet, rows, pages].filter(Boolean).join(" · ");
+  return label || null;
+}
+
+/** A value is only cited when it exists and names the document it was read from. */
+function mapValueSource(value: unknown, ref: RawValueSourceRef | undefined): SnapshotValueSource | null {
+  const documentId = textOrNull(ref?.documentId);
+  if (numberOrNull(value) === null || !documentId) return null;
+  return {
+    documentId,
+    documentTitle: textOrNull(ref?.documentTitle),
+    location: sourceLocationLabel(ref?.sourceLocation),
+  };
+}
+
 function mapProgressStatus(
   row: RawProgressStatus,
   actualScopes: readonly RawProgressScopeResult[],
+  sourceRagClaims: readonly RawSourceRagClaim[],
 ): SnapshotProgressRow {
   const scopeLevel =
     row.scopeLevel === "project" || row.scopeLevel === "wbs" ? row.scopeLevel : "unknown";
   const scopeLabel = textOrNull(row.scopeLabel);
   const asOfDate = textOrNull(row.asOfDate);
-  const documentId =
-    textOrNull(row.actual?.sourceRef?.documentId) ??
-    textOrNull(row.planned?.sourceRef?.documentId);
-  const documentTitle =
-    textOrNull(row.actual?.sourceRef?.documentTitle) ??
-    textOrNull(row.planned?.sourceRef?.documentTitle);
-  const matchedDelta =
-    actualScopes.find(
-      (entry) =>
-        documentId !== null && textOrNull(entry.current?.sourceRef?.documentId) === documentId,
-    ) ??
-    actualScopes.find(
-      (entry) =>
-        entry.scopeLevel === scopeLevel &&
-        textOrNull(entry.scopeLabel) === scopeLabel &&
-        textOrNull(entry.current?.asOfDate) === asOfDate,
-    ) ??
-    null;
+  const plannedSource = mapValueSource(row.planned?.percent, row.planned?.sourceRef);
+  const actualSource = mapValueSource(row.actual?.percent, row.actual?.sourceRef);
+  const documentId = actualSource?.documentId ?? plannedSource?.documentId ?? null;
+  const documentTitle = actualSource?.documentTitle ?? plannedSource?.documentTitle ?? null;
+  // A delta or RAG claim is borrowed only when exactly one candidate shares the
+  // document, scope and cut-off; an ambiguous or partial match stays unlinked.
+  const deltaCandidates = actualScopes.filter(
+    (entry) =>
+      entry.scopeLevel === scopeLevel &&
+      textOrNull(entry.scopeLabel) === scopeLabel &&
+      textOrNull(entry.current?.asOfDate) === asOfDate &&
+      (documentId === null || textOrNull(entry.current?.sourceRef?.documentId) === documentId),
+  );
+  const matchedDelta = deltaCandidates.length === 1 ? deltaCandidates[0] : null;
+  const currentClaims = sourceRagClaims.filter(
+    (claim) =>
+      (typeof claim.role !== "string" || claim.role === "current") &&
+      claim.scope_level === scopeLevel &&
+      textOrNull(claim.scope_label) === scopeLabel &&
+      (documentId === null || textOrNull(claim.document_id) === documentId),
+  );
+  const sameDateClaims = currentClaims.filter((claim) => textOrNull(claim.as_of_date) === asOfDate);
+  const matchedRag = sameDateClaims.length === 1 ? sameDateClaims[0] : null;
+  const otherDateRagClaims = currentClaims
+    .filter((claim) => textOrNull(claim.as_of_date) !== asOfDate && textOrNull(claim.rag_label))
+    .map((claim) => ({
+      label: textOrNull(claim.rag_label) as string,
+      asOfDate: textOrNull(claim.as_of_date),
+    }));
   return {
     scopeLevel,
     scopeLabel,
@@ -222,20 +378,75 @@ function mapProgressStatus(
     variancePercentPoints: numberOrNull(row.variancePercentPoints),
     condition: textOrNull(row.condition) ?? "unassessed",
     reason: textOrNull(row.reason),
+    sourceRagLabel: textOrNull(matchedRag?.rag_label),
+    sourceRagFreshness: textOrNull(matchedRag?.freshness),
+    otherDateRagClaims,
+    plannedSource,
+    actualSource,
   };
+}
+
+function mapBudgetSummary(
+  raw: unknown,
+): NonNullable<AutomaticSnapshotState["snapshot"]>["budgetSummary"] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const summary = raw as RawBudgetEvidenceSummary;
+  const rawBaseline = Array.isArray(summary.baseline_observations)
+    ? (summary.baseline_observations as RawBudgetBaselineObs[])
+    : [];
+  const baselineItems = rawBaseline.map((obs) => ({
+    documentTitle: textOrNull(obs.document_title),
+    measure: textOrNull(obs.measure) ?? "approved_baseline",
+    scopeLabel: textOrNull(obs.scope_label),
+    amount: numberOrNull(obs.normalized_amount),
+    currency: textOrNull(obs.currency),
+    sourceValue: textOrNull(obs.source_value) ?? "—",
+  }));
+  const currentObservationCount = numberOrNull(summary.current_observation_count) ?? 0;
+  if (baselineItems.length === 0 && currentObservationCount === 0) return null;
+  const currencies = [
+    ...new Set(
+      baselineItems.map((item) => item.currency).filter((code): code is string => code !== null),
+    ),
+  ];
+  return { baselineItems, currentObservationCount, currencies };
 }
 
 function mapMilestoneSummary(
   raw: unknown,
 ): NonNullable<AutomaticSnapshotState["snapshot"]>["milestoneSummary"] {
   if (!Array.isArray(raw) || raw.length === 0) return null;
-  const items = (raw as RawMilestoneComparison[]).map((entry) => ({
-    label: textOrNull(entry.canonicalLabel) ?? "Milestone",
-    baselineDate: textOrNull(entry.baseline?.date),
-    currentDate: textOrNull(entry.current?.date),
-    delayDays: numberOrNull(entry.delayDays),
-    condition: textOrNull(entry.condition) ?? "more_evidence_required",
-  }));
+  const items = (raw as RawMilestoneComparison[])
+    .map((entry) => {
+      const sourceSheet =
+        textOrNull(entry.baseline?.sourceRef?.sourceLocation?.sheetName) ??
+        textOrNull(entry.current?.sourceRef?.sourceLocation?.sheetName);
+      const excerpt =
+        textOrNull(entry.baseline?.excerpt) ?? textOrNull(entry.current?.excerpt);
+      const codeMatch = excerpt ? /^ID:\s*(M\d+)\b/i.exec(excerpt) : null;
+      const kind: "milestone" | "task" =
+        sourceSheet && /\btask\b/i.test(sourceSheet) ? "task" : "milestone";
+      return {
+        label: textOrNull(entry.canonicalLabel) ?? "Milestone",
+        baselineDate: textOrNull(entry.baseline?.date),
+        currentDate: textOrNull(entry.current?.date),
+        delayDays: numberOrNull(entry.delayDays),
+        condition: textOrNull(entry.condition) ?? "more_evidence_required",
+        kind,
+        code: codeMatch ? codeMatch[1].toUpperCase() : null,
+        gapReason: textOrNull(entry.gapReason),
+        sourceSheet,
+      };
+    })
+    .sort((first, second) => {
+      const firstDate = first.baselineDate ?? first.currentDate ?? "9999-12-31";
+      const secondDate = second.baselineDate ?? second.currentDate ?? "9999-12-31";
+      return (
+        firstDate.localeCompare(secondDate) ||
+        (first.code ?? "").localeCompare(second.code ?? "", undefined, { numeric: true }) ||
+        first.label.localeCompare(second.label)
+      );
+    });
   const delays = items
     .map((item) => item.delayDays)
     .filter((days): days is number => days !== null && days > 0);
@@ -273,6 +484,33 @@ function mapRiskSummary(
   const openUnidentified = unidentifiedCurrent.filter((entry) =>
     isRiskOpenStatus(textOrNull(entry.snapshot?.status)),
   ).length;
+  const rows: SnapshotRiskRow[] = [
+    ...findings
+      .filter((item) => item.current !== null && item.current !== undefined)
+      .map((item, index) =>
+        mapRiskRow(item.current as RawRiskSnapshot, {
+          key: textOrNull(item.comparisonKey) ?? `finding-${index}`,
+          riskId: textOrNull(item.canonicalId),
+          changeType: textOrNull(item.changeType),
+          unidentified: false,
+        }),
+      ),
+    ...unidentifiedCurrent
+      .filter((entry) => entry.snapshot)
+      .map((entry, index) =>
+        mapRiskRow(entry.snapshot as RawRiskSnapshot, {
+          key: `unidentified-${index}`,
+          riskId: null,
+          changeType: null,
+          unidentified: true,
+        }),
+      ),
+  ].sort(
+    (first, second) =>
+      riskClassRank(first.ratingClass) - riskClassRank(second.ratingClass) ||
+      (first.dueDate ?? "9999-12-31").localeCompare(second.dueDate ?? "9999-12-31") ||
+      first.key.localeCompare(second.key),
+  );
   return {
     total: findings.filter((item) => item.current !== null && item.current !== undefined).length + unidentifiedCurrent.length,
     open: openFindings + openUnidentified,
@@ -281,6 +519,32 @@ function mapRiskSummary(
     ratingChangedCount: findings.filter((item) => item.changeType === "rating_changed").length,
     increasedCount: findings.filter((item) => item.changeType === "increased").length,
     unidentifiedCount: unidentifiedCurrent.length,
+    items: rows,
+  };
+}
+
+function riskClassRank(value: RiskPriorityClass): number {
+  return value === "critical" ? 0 : value === "high" ? 1 : value === "other" ? 2 : 3;
+}
+
+function mapRiskRow(
+  snapshot: RawRiskSnapshot,
+  meta: { key: string; riskId: string | null; changeType: string | null; unidentified: boolean },
+): SnapshotRiskRow {
+  const rating = textOrNull(snapshot.ratingLabel);
+  return {
+    key: meta.key,
+    riskId: meta.riskId ?? textOrNull(snapshot.sourceId),
+    label: textOrNull(snapshot.name) ?? textOrNull(snapshot.description) ?? "Risiko tanpa judul",
+    rating,
+    ratingClass: riskPriorityClass(rating),
+    status: textOrNull(snapshot.status),
+    owner: textOrNull(snapshot.owner),
+    dueDate: textOrNull(snapshot.dueDate),
+    changeType: meta.changeType,
+    documentTitle: textOrNull(snapshot.sourceRef?.documentTitle),
+    wbs: textOrNull(snapshot.wbs),
+    unidentified: meta.unidentified,
   };
 }
 
@@ -293,9 +557,12 @@ function mapSnapshot(row: SnapshotRow): NonNullable<AutomaticSnapshotState["snap
         (entry) => entry.measureKind === "actual",
       )
     : [];
+  const sourceRagClaims = Array.isArray(results.progress_source_rag_claims)
+    ? (results.progress_source_rag_claims as RawSourceRagClaim[])
+    : [];
   const progressStatuses = Array.isArray(results.progress_computed_statuses)
     ? (results.progress_computed_statuses as RawProgressStatus[]).map((entry) =>
-        mapProgressStatus(entry, actualScopes),
+        mapProgressStatus(entry, actualScopes, sourceRagClaims),
       )
     : [];
   const rule = results.progress_rag_rule as
@@ -311,6 +578,7 @@ function mapSnapshot(row: SnapshotRow): NonNullable<AutomaticSnapshotState["snap
     fingerprint: row.fingerprint,
     findings: Array.isArray(row.findings) ? (row.findings as SnapshotFinding[]) : [],
     progress: progressStatuses,
+    budgetSummary: mapBudgetSummary(results.budget_evidence_summary),
     milestoneSummary: mapMilestoneSummary(results.schedule_milestone_comparisons),
     riskSummary: mapRiskSummary(results.risk_item_findings, results.risk_unidentified_items),
     progressRuleApproved: Boolean(
