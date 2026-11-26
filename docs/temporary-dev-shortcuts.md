@@ -12,10 +12,10 @@ Daftar ini mencatat shortcut sementara yang ditambahkan khusus untuk mempercepat
   - Pastikan `XASS_DEV_AUTO_CONFIRM_METADATA` **tidak disetel** (atau bernilai selain `1`) di environment produksi / Supabase.
   - Ganti ke konfirmasi eksplisit oleh reviewer (atau opsi set peran + cut-off sekali per batch upload di UI bulk/ZIP).
 
-## 2. Label RAG Ditampilkan Langsung dari Sumber (Tanpa Approval Rule)
+## 2. Pratinjau Ambang Default RAG di Dashboard (Tanpa Approval Rule)
 - **Lokasi**: [`src/features/dashboard/components/automatic-progress-comparison.tsx`](../src/features/dashboard/components/automatic-progress-comparison.tsx) dan ekstraksi `source_rag_claim` deterministik di [`worker/src/services/document-extraction.ts`](../worker/src/services/document-extraction.ts).
-- **Perilaku**: Saat `progress_rag_rules` proyek belum disetujui (`ruleApproved === false`), Dashboard menampilkan pill label RAG bawaan laporan sumber (`Green` / `Amber` / `Red`) langsung tanpa mewajibkan approval rule.
-- **Tindakan untuk tata kelola penuh PMO**: Panel persetujuan rule RAG di halaman **Jaminan Mutu** ([`progress-rag-rule-panel.tsx`](../src/features/assurance/components/progress-rag-rule-panel.tsx)) tetap aktif; begitu aturan disetujui, kolom status otomatis beralih ke evaluasi ambang batas `Actual − Planned` yang dikelola proyek.
+- **Perilaku**: Saat `progress_rag_rules` proyek belum disetujui (`ruleApproved === false`), Dashboard otomatis memakai pratinjau ambang default (`Perlu perhatian < −5 pp`, `Kritis < −10 pp`) dengan label `Default sementara` tanpa menampilkan banner peringatan persetujuan PM, sambil tetap menampilkan klaim RAG bawaan laporan sumber secara terpisah.
+- **Tindakan untuk tata kelola penuh PMO**: Panel persetujuan rule RAG di halaman **Jaminan Mutu** ([`progress-rag-rule-panel.tsx`](../src/features/assurance/components/progress-rag-rule-panel.tsx)) tetap aktif dan laporan resmi PDF/DOCX tetap mengikuti aturan eksplisit di Jaminan Mutu; begitu aturan disetujui, kolom status Dashboard beralih ke evaluasi aturan proyek.
 
 ## 3. Pengolahan Antrean 100% Lokal Tanpa n8n
 - **Lokasi**: [`tools/run-local-pipeline.mjs`](../tools/run-local-pipeline.mjs)

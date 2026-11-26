@@ -12,6 +12,42 @@ const progressConditionLabels: Record<string, { label: string; tone: StatusTone 
   unassessed: { label: "Belum dinilai", tone: "neutral" },
 };
 
+export const DEFAULT_PROGRESS_RAG_THRESHOLDS = {
+  amberBelowPp: -5,
+  redBelowPp: -10,
+} as const;
+
+/**
+ * Default RAG preview (-5 / -10 pp) on the Dashboard when the project has
+ * not saved a custom rule yet. Applies only when Actual - Planned variance is
+ * present and the sole reason is `no_approved_rule` (or null); real evidence
+ * gaps remain `unassessed`.
+ */
+export function evaluateDefaultProgressCondition(
+  row: Pick<ProgressRow, "condition" | "variancePercentPoints" | "reason">,
+): "on_track" | "needs_attention" | "critical" | "unassessed" {
+  if (
+    row.condition === "on_track" ||
+    row.condition === "needs_attention" ||
+    row.condition === "critical"
+  ) {
+    return row.condition;
+  }
+  if (
+    row.variancePercentPoints === null ||
+    (row.reason !== null && row.reason !== "no_approved_rule")
+  ) {
+    return "unassessed";
+  }
+  if (row.variancePercentPoints < DEFAULT_PROGRESS_RAG_THRESHOLDS.redBelowPp) {
+    return "critical";
+  }
+  if (row.variancePercentPoints < DEFAULT_PROGRESS_RAG_THRESHOLDS.amberBelowPp) {
+    return "needs_attention";
+  }
+  return "on_track";
+}
+
 type ValueSource = ProgressRow["plannedSource"];
 
 /** Only a real value with a known document gets a link; the route anchors the document card, not a cell. */
@@ -122,15 +158,20 @@ export function AutomaticProgressComparison({
 
   if (visible.length === 0) return null;
 
-  // Without an approved rule nothing is decided here: the row stays unassessed
-  // and the source's own RAG claim is shown separately as evidence.
-  const enriched = visible.map((row) => ({
-    row,
-    effectiveBucket: (ruleApproved &&
-    (row.condition === "on_track" || row.condition === "needs_attention" || row.condition === "critical")
-      ? row.condition
-      : "unassessed") as "on_track" | "needs_attention" | "critical" | "unassessed",
-  }));
+  const enriched = visible.map((row) => {
+    const approvedCondition =
+      ruleApproved &&
+      (row.condition === "on_track" ||
+        row.condition === "needs_attention" ||
+        row.condition === "critical")
+        ? row.condition
+        : null;
+    const effectiveBucket = ruleApproved
+      ? approvedCondition ?? "unassessed"
+      : evaluateDefaultProgressCondition(row);
+    const isDefaultPreview = !ruleApproved && effectiveBucket !== "unassessed";
+    return { row, effectiveBucket, isDefaultPreview };
+  });
 
   const counts = {
     on_track: enriched.filter((entry) => entry.effectiveBucket === "on_track").length,
@@ -164,9 +205,6 @@ export function AutomaticProgressComparison({
               {`${counts.unassessed} belum dinilai`}
             </StatusPill>
           )}
-          {!ruleApproved && (
-            <StatusPill tone="warn">Aturan RAG belum disetujui PM</StatusPill>
-          )}
         </div>
       </div>
       <p className="mt-1 text-xs leading-5 text-ink-muted">
@@ -180,20 +218,17 @@ export function AutomaticProgressComparison({
           <span>Status dinilai dengan aturan RAG proyek yang disetujui.</span>
         </p>
       ) : (
-        <p className="mt-2 rounded-lg border border-ui-border bg-base px-3 py-2 text-xs leading-5 text-ink-muted">
-          Aturan RAG progres{" "}
-          <span className="font-semibold text-ink">belum disetujui PM</span>, jadi status dihitung
-          tetap Belum dinilai dan menunggu persetujuan PM. {"Label RAG ditampilkan langsung dari laporan sumber sebagai klaim, bukan hasil penilaian sistem."}
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-xs leading-5 text-ink-muted">
+          <span>
+            Menggunakan ambang default (Perlu perhatian &lt; −5 pp, Kritis &lt; −10 pp) sebagai pratinjau sementara.
+          </span>
           {projectId ? (
-            <>
-              {" "}
-              <a
-                href={`/app/projects/${projectId}/assurance#progress-rag-rule`}
-                className="font-semibold text-ink underline underline-offset-2"
-              >
-                Tinjau &amp; konfirmasi aturan di Assurance
-              </a>
-            </>
+            <a
+              href={`/app/projects/${encodeURIComponent(projectId)}/assurance#progress-rag-rule`}
+              className="font-semibold text-ink underline underline-offset-2"
+            >
+              Sesuaikan di Jaminan Mutu
+            </a>
           ) : null}
         </p>
       )}
@@ -216,15 +251,15 @@ export function AutomaticProgressComparison({
             </tr>
           </thead>
           <tbody>
-            {enriched.map(({ row }, index) => {
+            {enriched.map(({ row, effectiveBucket, isDefaultPreview }, index) => {
               const displayLabel =
                 documentDisplayName(row.scopeLabel ?? row.documentTitle) ?? "Total proyek";
-              const statusMeta = ruleApproved
-                ? progressConditionLabels[row.condition] ?? progressConditionLabels.unassessed
-                : progressConditionLabels.unassessed;
-              const baseNote =
-                !ruleApproved && (row.reason === null || row.reason === "no_approved_rule")
-                  ? "Menunggu persetujuan aturan RAG oleh PM"
+              const statusMeta =
+                progressConditionLabels[effectiveBucket] ?? progressConditionLabels.unassessed;
+              const baseNote = isDefaultPreview
+                ? "Default sementara (−5 / −10 pp)"
+                : !ruleApproved && (row.reason === null || row.reason === "no_approved_rule")
+                  ? ""
                   : row.reason
                     ? gapReasonLabel(row.reason)
                     : "";
@@ -274,6 +309,9 @@ export function AutomaticProgressComparison({
                     <StatusPill tone={statusMeta.tone} dot>
                       {statusMeta.label}
                     </StatusPill>
+                    {isDefaultPreview && (
+                      <span className="mt-0.5 block text-[11px] text-ink-muted">Default sementara</span>
+                    )}
                     {row.sourceRagLabel && (
                       <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-muted">
                         Klaim sumber:{" "}

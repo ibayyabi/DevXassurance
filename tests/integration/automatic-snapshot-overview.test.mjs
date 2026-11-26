@@ -439,7 +439,7 @@ test("automatic snapshot lifts source RAG without approval rule and baseline IDR
   });
 
   const comparisonUi = readFileSync("src/features/dashboard/components/automatic-progress-comparison.tsx", "utf8");
-  assert.match(comparisonUi, /Label RAG ditampilkan langsung dari laporan sumber/);
+  assert.match(comparisonUi, /Menggunakan ambang default/);
   assert.doesNotMatch(comparisonUi, /Setujui aturan RAG/);
   assert.match(comparisonUi, /Klaim sumber:/);
   assert.match(comparisonUi, /cache formula yang belum diverifikasi/);
@@ -593,17 +593,72 @@ function loadQueries(results, cutoff = "2026-10-16") {
   }).getAutomaticAssessmentSnapshot(projectId);
 }
 
-test("an unapproved RAG rule never turns variance into a decision; source claims stay separate evidence", async () => {
+test("without an approved RAG rule, dashboard uses default -5/-10 pp preview without a PM approval warning and keeps source claims separate", async () => {
   const { source, exports } = loadComparison();
-  assert.equal(exports.DEFAULT_PROGRESS_RAG_THRESHOLDS, undefined);
-  assert.equal(exports.evaluateDefaultProgressCondition, undefined);
-  assert.doesNotMatch(source, /amberBelowPp|redBelowPp|Default sementara|-10 pp/);
-  assert.match(source, /belum disetujui PM/);
-  assert.match(source, /menunggu persetujuan/);
+  assert.deepEqual(exports.DEFAULT_PROGRESS_RAG_THRESHOLDS, {
+    amberBelowPp: -5,
+    redBelowPp: -10,
+  });
+  assert.equal(
+    exports.evaluateDefaultProgressCondition({
+      condition: "unassessed",
+      variancePercentPoints: 2.27,
+      reason: "no_approved_rule",
+    }),
+    "on_track",
+  );
+  assert.equal(
+    exports.evaluateDefaultProgressCondition({
+      condition: "unassessed",
+      variancePercentPoints: -5,
+      reason: "no_approved_rule",
+    }),
+    "on_track",
+  );
+  assert.equal(
+    exports.evaluateDefaultProgressCondition({
+      condition: "unassessed",
+      variancePercentPoints: -5.01,
+      reason: null,
+    }),
+    "needs_attention",
+  );
+  assert.equal(
+    exports.evaluateDefaultProgressCondition({
+      condition: "unassessed",
+      variancePercentPoints: -10,
+      reason: "no_approved_rule",
+    }),
+    "needs_attention",
+  );
+  assert.equal(
+    exports.evaluateDefaultProgressCondition({
+      condition: "unassessed",
+      variancePercentPoints: -10.01,
+      reason: "no_approved_rule",
+    }),
+    "critical",
+  );
+  assert.equal(
+    exports.evaluateDefaultProgressCondition({
+      condition: "unassessed",
+      variancePercentPoints: -4,
+      reason: "cutoff_mismatch",
+    }),
+    "unassessed",
+  );
+  assert.equal(
+    exports.evaluateDefaultProgressCondition({
+      condition: "unassessed",
+      variancePercentPoints: null,
+      reason: "no_approved_rule",
+    }),
+    "unassessed",
+  );
+  assert.doesNotMatch(source, /Aturan RAG belum disetujui PM|Menunggu persetujuan aturan RAG/);
+  assert.match(source, /Default sementara/);
   assert.match(source, /assurance#progress-rag-rule/);
   assert.match(source, /Klaim sumber lain/);
-  assert.match(source, /Label RAG ditampilkan langsung dari laporan sumber/);
-  assert.doesNotMatch(source, /Setujui aturan RAG/);
 });
 
 test("risk list keeps all 19 current rows, never merges equal local IDs, and sorts Critical then High", async () => {
