@@ -55,7 +55,6 @@ type ReportPreviewRow = {
   snapshot_id: string | null;
   snapshot_cutoff: string | null;
   snapshot_version: string | null;
-  snapshot_manifest: Partial<ReportManifest> | null;
 };
 
 type ReportExportRow = {
@@ -70,7 +69,7 @@ type ReportExportRow = {
 };
 
 const previewColumns =
-  "id, assurance_review_id, report_type, reporting_period, audience, detail_level, original_sections, edited_sections, included_evidence_counts, provenance, review_state, created_at, snapshot_id, snapshot_cutoff, snapshot_version, snapshot_manifest";
+  "id, assurance_review_id, report_type, reporting_period, audience, detail_level, original_sections, edited_sections, included_evidence_counts, provenance, review_state, created_at, snapshot_id, snapshot_cutoff, snapshot_version";
 
 export async function getReportsWorkspace(projectId: string, selectedPreviewId?: string) {
   const { supabase, membership } = await requireProjectMembership(projectId);
@@ -104,9 +103,20 @@ export async function getReportsWorkspace(projectId: string, selectedPreviewId?:
       : undefined) ??
     previews[0] ??
     null;
+  // The history list does not need the embedded assessment detail.
+  const loadManifest = async () => {
+    if (!preview) return;
+    const { data: row, error } = await supabase.from("report_previews")
+      .select("snapshot_manifest")
+      .eq("project_id", projectId)
+      .eq("id", preview.id)
+      .single();
+    if (error) throw new Error(error.message);
+    preview.snapshotManifest = (row.snapshot_manifest ?? {}) as Partial<ReportManifest>;
+  };
 
   // Storage is signed per row; only the visible history is signed.
-  const exports = await Promise.all(
+  const [exports] = await Promise.all([Promise.all(
     ((exportsData ?? []) as unknown as ReportExportRow[]).map(async (row) => {
       const { data: signed } = await supabase.storage
         .from(row.storage_bucket)
@@ -116,18 +126,17 @@ export async function getReportsWorkspace(projectId: string, selectedPreviewId?:
 
       return mapExport(row, signed?.signedUrl ?? null);
     }),
-  );
+  ), loadManifest()]);
 
   const pinnedSnapshotId = preview?.snapshotId ?? null;
   const pinnedCutoff = preview?.snapshotCutoff ?? null;
   const pinnedReviewId = preview?.reviewId ?? null;
-  const pinnedReview = pinnedReviewId
+  const latestInStream = pinnedReviewId
     ? snapshots.find((snapshot) => snapshot.reviewId === pinnedReviewId)
-    : undefined;
-  // The pinned draft is superseded when its own review published a newer
-  // analysis, or when a snapshot with a later cut-off exists.
+    : snapshots.find((snapshot) => snapshot.reviewId === null && snapshot.cutoff === pinnedCutoff);
+  // A newer publication in the same stream or cut-off never changes the draft.
   const superseded = Boolean(
-    pinnedSnapshotId && pinnedReview && pinnedReview.snapshotId !== pinnedSnapshotId,
+    pinnedSnapshotId && latestInStream && latestInStream.snapshotId !== pinnedSnapshotId,
   );
   const newerCutoff = Boolean(
     pinnedCutoff && (snapshots[0]?.cutoff ?? "") > pinnedCutoff,
@@ -162,7 +171,7 @@ function mapPreview(row: ReportPreviewRow): ReportPreview {
     snapshotId: row.snapshot_id,
     snapshotCutoff: row.snapshot_cutoff,
     snapshotVersion: row.snapshot_version,
-    snapshotManifest: row.snapshot_manifest ?? {},
+    snapshotManifest: {},
   };
 }
 

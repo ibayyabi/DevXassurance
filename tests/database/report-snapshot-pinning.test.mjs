@@ -7,6 +7,7 @@ import { spawnSync, spawn } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { buildReportSections, snapshotFromManifest } from '../../src/features/reports/lib/snapshot.ts';
 
 const port = process.env.XASS_INTEGRITY_PG_PORT;
 const psql = process.env.XASS_TEST_PSQL ?? 'C:/Program Files/PostgreSQL/17/bin/psql.exe';
@@ -237,4 +238,133 @@ test('report drafts pin a published snapshot on a disposable database', { skip: 
     assert.equal(fresh(), 'f');
     assert.equal(sql(`select count(*) from public.report_previews where project_id='${project}'`), previews);
   });
+});
+
+test('automatic reports pin comparison details and export the approved revision', { skip: !port }, () => {
+  const cutoff = '2026-11-16';
+  const snapshotId = id(31);
+  const details = {
+    schedule_milestone_comparisons: [{
+      canonicalLabel: 'Integration Test', scopeLabel: 'Electrical',
+      baseline: { date: '2026-11-10' }, current: { date: '2026-11-15' },
+      delayDays: 5, condition: 'needs_attention',
+    }],
+    progress_computed_statuses: [{
+      scopeLabel: 'Electrical', asOfDate: cutoff, planned: { percent: 80 }, actual: { percent: 72 },
+      variancePercentPoints: -8, condition: 'needs_attention', ruleVersion: 'v1',
+    }],
+    risk_item_findings: [{
+      canonicalId: 'R-007', changeType: 'new', current: { name: 'Delivery delay', status: 'Open', ratingLabel: 'High' },
+    }],
+  };
+  sql(`insert into public.assurance_assessment_snapshots (id, project_id, cutoff, generation, status, attempt_id, fingerprint, findings, metadata)
+    values ('${snapshotId}', '${project}', '${cutoff}', 1, 'partial', '${id(32)}', 'first', ${quoted(findings)}, ${quoted({ results: details })});`);
+  const ref = JSON.parse(call(`select public.get_assessment_report_snapshot('${project}','${cutoff}');`));
+  const options = { audience: 'PMO', detailLevel: 'Standard' };
+  const build = buildReportSections(snapshotFromManifest(ref), options);
+  assert.match(build.sections.key_findings, /Integration Test.*baseline 2026-11-10; current 2026-11-15/);
+  assert.match(build.sections.key_findings, /planned 80%; actual 72%; variance -8 pp; computed Needs Attention \(rule v1\)/);
+  assert.match(build.sections.critical_risks, /R-007: Delivery delay; status: Open; rating: High/);
+  const payload = {
+    audience: options.audience, detail_level: options.detailLevel, sections: build.sections, counts: build.counts,
+    snapshot_cutoff: cutoff, snapshot_version: ref.snapshotVersion,
+  };
+  const create = () => call(`select public.assurance_report_operation('${project}',null,'create_automatic',p_payload=>${quoted(payload)});`);
+  // The database derives the identity; a caller that did not render one may omit it.
+  const draftFromLive = () => JSON.parse(call(`select public.assurance_report_operation('${project}',null,
+    'create_automatic',p_payload=>${quoted({ ...payload, snapshot_version: undefined })});`)).id;
+  const previewId = JSON.parse(create()).id;
+  const operate = (op, data = {}, projectId = project, target = previewId) =>
+    `select public.automatic_report_operation('${projectId}','${target}','${op}',${quoted(data)});`;
+  // A publication supersedes the live row. Same fingerprint is the ordinary
+  // re-publication; a different one means the evidence changed.
+  const republish = (generation, fingerprint = 'first', status = 'complete') =>
+    sql(`update public.assurance_assessment_snapshots set superseded_at=now(), superseded_by=null
+        where project_id='${project}' and cutoff='${cutoff}' and superseded_at is null;
+      insert into public.assurance_assessment_snapshots
+        (project_id, cutoff, generation, status, attempt_id, fingerprint, findings)
+      values ('${project}', '${cutoff}', ${generation}, '${status}', '${id(100 + generation)}',
+        '${fingerprint}', ${quoted(findings)});`);
+
+  assert.throws(() => sql(`${auth(reviewer)} ${operate('approve')}`), /cannot manage reports/);
+  assert.throws(() => call(operate('approve', {}, otherProject)), /No pinned automatic report draft/);
+  assert.throws(() => call(operate('export_check')), /Approve the report before exporting/);
+  // create_automatic never accepts a review: an automatic draft has none.
+  assert.throws(() => call(`select public.assurance_report_operation('${project}','${review}',
+    'create_automatic',p_payload=>${quoted(payload)});`), /not part of an assurance review/);
+  sql(`grant select on public.report_previews, public.project_members to authenticated;`);
+  const edit = (state) => `update public.report_previews set review_state='${state}',
+    edited_sections=${quoted(build.sections)} where id='${previewId}';`;
+  assert.throws(() => call(edit('reviewed')), /row-level security/);
+  call(edit('user_edited'));
+  assert.equal(sql(`select review_state from public.report_previews where id='${previewId}';`), 'user_edited');
+
+  // Ordinary supersession: the pinned generation goes historical while its
+  // evidence is unchanged. Its status stays partial, so it stays usable.
+  republish(2);
+  call(operate('approve'));
+  assert.equal(sql(`select review_state from public.report_previews where id='${previewId}';`), 'reviewed');
+  const checked = JSON.parse(call(operate('export_check')));
+  assert.deepEqual(JSON.parse(previewRow(previewId)).snapshot_manifest.details, ref.details);
+  assert.deepEqual(checked.preview.original_sections, build.sections);
+  assert.throws(create, /not the published automatic assessment/);
+  const latest = JSON.parse(call(`select public.get_assessment_report_snapshot('${project}','${cutoff}');`));
+  assert.equal(latest.details, undefined);
+  assert.match(buildReportSections(snapshotFromManifest(latest), options).sections.key_findings,
+    /Comparison detail is unavailable/);
+  const executive = buildReportSections(snapshotFromManifest(ref), { ...options, detailLevel: 'Executive Summary' });
+  assert.doesNotMatch(executive.sections.key_findings, /Integration Test|planned 80%/);
+  assert.doesNotMatch(executive.sections.critical_risks, /R-007/);
+
+  const fileName = `${previewId}-fixture.pdf`;
+  const path = `${project}/${fileName}`;
+  const exportPayload = {
+    report_fingerprint: checked.report_fingerprint, format: 'pdf',
+    storage_path: path, file_name: fileName, file_size: 123,
+  };
+  assert.throws(() => call(operate('export_finish', exportPayload)), /Invalid report export/);
+  sql(`insert into storage.objects(bucket_id, name) values ('project-reports', '${path}');`);
+  assert.throws(() => call(operate('export_finish', { ...exportPayload, report_fingerprint: 'obsolete' })), /approval changed/);
+  // A second publication during file creation supersedes the pinned row again;
+  // unchanged evidence must not fail the export.
+  republish(3);
+  sql(`${auth(user)} set timezone='Asia/Jakarta'; ${operate('export_finish', exportPayload)}`);
+  assert.equal(sql(`select review_state from public.report_previews where id='${previewId}';`), 'exported');
+  assert.equal(sql(`select storage_path from public.report_exports where report_preview_id='${previewId}';`), path);
+
+  // Invalidation marks the live row stale before any later supersession, so the
+  // row a historical draft is pinned to keeps the stale marker.
+  const invalidated = draftFromLive();
+  sql(`update public.assurance_assessment_snapshots set status='stale'
+    where project_id='${project}' and cutoff='${cutoff}' and superseded_at is null;`);
+  republish(4);
+  assert.throws(() => call(operate('approve', {}, project, invalidated)), /invalidated/);
+
+  // A stale publication cannot open a new draft at all.
+  sql(`update public.assurance_assessment_snapshots set status='stale'
+    where project_id='${project}' and cutoff='${cutoff}' and superseded_at is null;`);
+  assert.throws(draftFromLive, /stale/);
+
+  // A reviewed historical draft refuses check and finish once invalidated.
+  republish(5);
+  const revoked = draftFromLive();
+  call(operate('approve', {}, project, revoked));
+  sql(`update public.assurance_assessment_snapshots set status='stale'
+    where project_id='${project}' and cutoff='${cutoff}' and superseded_at is null;`);
+  assert.throws(() => call(operate('export_check', {}, project, revoked)), /stale/);
+  assert.throws(() => call(operate('export_finish', {}, project, revoked)), /stale/);
+
+  // Evidence changed after an ordinary supersession: the pinned row is still
+  // partial and the live row is complete, but their fingerprints differ.
+  republish(6, 'first');
+  const history = draftFromLive();
+  republish(7, 'second');
+  assert.throws(() => call(operate('approve', {}, project, history)), /evidence changed/);
+
+  // The 0004 null-review approve/export branch is gone; create_automatic is the
+  // only operation this RPC accepts without a review.
+  for (const operation of ['approve', 'export_check', 'export_finish']) {
+    assert.throws(() => call(`select public.assurance_report_operation('${project}',null,
+      '${operation}','${previewId}',null,'{}'::jsonb);`), /automatic_report_operation/);
+  }
 });

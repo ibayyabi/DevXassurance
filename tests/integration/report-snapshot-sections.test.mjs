@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { registerHooks } from "node:module";
+import JSZip from "jszip";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 import {
   buildReportSections,
@@ -140,4 +143,77 @@ test("detail level changes verbosity without changing the pinned snapshot", () =
   assert.match(detailed.sections.key_findings, /assurance_reviews:review-1#attempt-1/);
   assert.match(executive.sections.project_health, /Snapshot: attempt-1/);
   assert.match(detailed.sections.project_health, /Snapshot: attempt-1/);
+});
+
+test("PDF and DOCX keep the pinned automatic findings, milestones, progress and risks", async () => {
+  const constants = new URL("../../src/features/reports/lib/constants.ts", import.meta.url).href;
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      return nextResolve(specifier === "@/features/reports/lib/constants" ? constants : specifier, context);
+    },
+  });
+  const { renderReportDocx, renderReportPdf } = await import("../../src/features/reports/lib/render-report.ts")
+    .finally(() => hook.deregister());
+  const build = buildReportSections(snapshot({
+    cutoff: "2026-10-16",
+    details: {
+      milestones: [{ canonicalLabel: "Handover sign-off", current: { date: "2026-10-20" }, condition: "more_evidence_required" }],
+      progress: [{
+        scopeLevel: "project", asOfDate: "2026-10-16", planned: { percent: 85 },
+        actual: { percent: 0, sourceRef: { documentTitle: "Electrical" } },
+        condition: "unassessed", reason: "no_approved_rule",
+      }],
+      reportedRag: [
+        { scope_label: "Electrical", role: "current", as_of_date: "2026-10-16", rag_label: "Amber" },
+        { scope_label: "Electrical", role: "current", as_of_date: "2026-10-08", rag_label: "Old status" },
+      ],
+      risks: [7, 3, 2, 2, 3, 2].flatMap((count, index) => {
+        const packet = `SB0${index + 1}`;
+        return Array.from({ length: count }, (_, row) => ({
+          canonicalId: `R-00${row + 1}`,
+          changeType: "present",
+          current: {
+            name: "Delivery delay",
+            status: "Open",
+            ratingLabel: packet === "SB05" && row === 0 ? "Critical" : "High",
+            ...(packet === "SB05"
+              ? { sourceRef: { documentTitle: "SB05 risk register" } }
+              : { wbs: packet }),
+          },
+        }));
+      }),
+      unidentifiedRisks: [],
+    },
+  }), options);
+  const input = {
+    projectName: "Smart Building", reportType: "assurance_report", reportingPeriod: "October 2026",
+    generatedAt: new Date("2026-10-16T12:00:00Z"),
+    sections: { key_findings: build.sections.key_findings, ...build.sections },
+    evidenceCounts: build.counts,
+  };
+  const zip = await JSZip.loadAsync(await renderReportDocx(input));
+  const docx = await zip.file("word/document.xml").async("string");
+  const pdf = await getDocument({ data: Uint8Array.from(await renderReportPdf(input)), useSystemFonts: true }).promise;
+  const pdfText = [];
+  try {
+    for (let page = 1; page <= pdf.numPages; page++) {
+      const content = await (await pdf.getPage(page)).getTextContent();
+      pdfText.push(...content.items.map((item) => item.str ?? ""));
+    }
+  } finally {
+    await pdf.destroy();
+  }
+  for (const content of [docx, pdfText.join(" ").replace(/\s+/g, " ")]) {
+    assert.match(content, /Project Condition[\s\S]+Key Findings/);
+    assert.match(content, /Handover sign-off: baseline not reported; current 2026-10-20/);
+    assert.match(content, /Electrical \(2026-10-16\): planned 85%; actual 0%; computed Unassessed/);
+    assert.match(content, /2026-10-16\): Amber/);
+    assert.doesNotMatch(content, /Old status/);
+    assert.equal((content.match(/\[SB0[1-6](?: risk register)?\] R-00[1-7]:/g) ?? []).length, 19);
+    assert.deepEqual(
+      new Set([...content.matchAll(/\[(SB0[1-6])(?: risk register)?\] R-001:/g)].map((match) => match[1])),
+      new Set(["SB01", "SB02", "SB03", "SB04", "SB05", "SB06"]),
+    );
+    assert.match(content, /\[SB05 risk register\] R-001: Delivery delay; status: Open; rating: Critical/);
+  }
 });

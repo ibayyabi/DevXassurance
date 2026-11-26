@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { CheckCircle2, FileDown, Lock, Sparkles } from "lucide-react";
 
+import { approveAutomaticReport, exportAutomaticReport } from "@/features/reports/actions/automatic-report-actions";
 import {
   exportReport,
   generateReportPreview,
@@ -66,8 +67,9 @@ export function ReportWorkspace({
 }) {
   const currentSections = preview?.editedSections ?? preview?.originalSections ?? null;
   const approved = Boolean(preview && ["reviewed", "exported"].includes(preview.reviewState));
+  const automatic = preview?.snapshotId?.startsWith("assessment:") ?? false;
 
-  if (snapshots.length === 0) {
+  if (snapshots.length === 0 && !preview) {
     return (
       <section className="rounded-2xl border border-status-warn bg-status-warn-bg p-7 shadow-sm md:p-10">
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-status-warn-text">
@@ -136,7 +138,7 @@ export function ReportWorkspace({
           ) : null}
 
           {preview && currentSections ? (
-            <form action={saveReportEdits} className="mt-5 grid gap-4">
+            <form key={preview.id} action={saveReportEdits} className="mt-5 grid gap-4">
               <input type="hidden" name="projectId" value={projectId} />
               <input type="hidden" name="previewId" value={preview.id} />
               {Object.entries(sectionMeta).map(([name, meta]) => (
@@ -166,7 +168,7 @@ export function ReportWorkspace({
         </section>
 
         <aside className="space-y-5">
-          {canManage && (
+          {canManage && snapshots.length > 0 && (
             <form
               action={generateReportPreview}
               className="rounded-2xl border border-ui-border bg-surface p-5 shadow-sm"
@@ -183,7 +185,7 @@ export function ReportWorkspace({
                   >
                     {snapshots.map((snapshot) => (
                       <option key={snapshot.snapshotId} value={snapshot.snapshotId}>
-                        {snapshot.reportingPeriod} · cut-off {snapshot.cutoff}
+                        {snapshot.reportingPeriod} · cut-off {snapshot.cutoff} · {snapshot.reviewId ? "Tinjauan" : "Asesmen otomatis"}
                       </option>
                     ))}
                   </select>
@@ -203,6 +205,7 @@ export function ReportWorkspace({
                   Tingkat detail
                   <select
                     name="detailLevel"
+                    defaultValue="Standard"
                     className="h-10 rounded-md border border-ui-border bg-surface px-3 text-sm text-ink shadow-sm"
                   >
                     {detailLevels.map((level) => (
@@ -226,14 +229,14 @@ export function ReportWorkspace({
                 Unduhan terbaru.
               </p>
               <div className="mt-4 grid gap-2">
-                <form action={markReportReviewed}>
+                <form action={automatic ? approveAutomaticReport : markReportReviewed}>
                   <input type="hidden" name="projectId" value={projectId} />
                   <input type="hidden" name="previewId" value={preview?.id ?? ""} />
                   <Button
                     type="submit"
                     variant="outline"
                     className="w-full border-ui-border bg-surface text-ink hover:bg-base"
-                    disabled={!preview}
+                    disabled={!preview || approved}
                   >
                     <CheckCircle2 className="h-4 w-4" />
                     {approved ? "Laporan disetujui" : "Setujui laporan"}
@@ -341,7 +344,7 @@ function ExportButton({
     preview && ["reviewed", "exported"].includes(preview.reviewState),
   );
   return (
-    <form action={exportReport}>
+    <form action={preview?.snapshotId?.startsWith("assessment:") ? exportAutomaticReport : exportReport}>
       <input type="hidden" name="projectId" value={projectId} />
       <input type="hidden" name="previewId" value={preview?.id ?? ""} />
       <input type="hidden" name="format" value={format} />

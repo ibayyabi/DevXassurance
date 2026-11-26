@@ -79,19 +79,19 @@ export async function listPublishedSnapshots(
     status: string | null;
     published_at: string | null;
   }[])
-    .filter((period) => period.status === "partial" || period.status === "complete" || period.status === "stale")
-    .map((period) => ({
-      // Identity mirrors the server-side derivation in 202611050011, which
-      // versions by generation: a new publication between list and resolve
-      // fails loudly instead of pinning the wrong version.
-      snapshotId: `assessment:${period.snapshot_id ?? `cutoff:${period.cutoff}`}`,
-      reviewId: null,
-      cutoff: period.cutoff,
-      version: `assessment:${period.snapshot_id ?? `cutoff:${period.cutoff}`}`,
-      reportingPeriod: formatReportPeriod(period.cutoff),
-      publishedAt: period.published_at,
-    }));
-  return [...reviewRefs, ...automaticRefs].sort((first, second) => second.cutoff.localeCompare(first.cutoff));
+    .flatMap((period) => period.snapshot_id &&
+      (period.status === "partial" || period.status === "complete" || period.status === "stale")
+      ? [{
+          snapshotId: `assessment:${period.snapshot_id}`,
+          reviewId: null,
+          cutoff: period.cutoff,
+          version: `assessment:${period.snapshot_id}`,
+          reportingPeriod: formatReportPeriod(period.cutoff),
+          publishedAt: period.published_at,
+        }]
+      : []);
+  // Prefer the automatic publication when both streams cover the same cut-off.
+  return [...automaticRefs, ...reviewRefs].sort((first, second) => second.cutoff.localeCompare(first.cutoff));
 }
 
 export async function resolveReportSnapshot(
@@ -129,14 +129,14 @@ export async function resolveReportSnapshot(
       gaps: ReportSnapshotGap[];
       actions: ReportSnapshotAction[];
       sources: ReportSnapshotSource[];
+      details?: ReportSnapshot["details"];
     } | null;
     if (!payload) {
       throw new Error(
         "The selected assessment snapshot is not published for this project.",
       );
     }
-    // The server-side identity includes the generation; a fallback cutoff id
-    // (queue row without a published snapshot) never matches and fails loudly.
+    // A publication between list and resolve must not substitute a newer version.
     if (payload.snapshotVersion !== ref.snapshotId) {
       throw new Error(
         "The assessment snapshot changed while the report was prepared. Generate the report again.",
@@ -153,6 +153,7 @@ export async function resolveReportSnapshot(
       values: payload.values ?? [],
       gaps: payload.gaps ?? [],
       actions: payload.actions ?? [],
+      details: payload.details,
       sources: payload.sources ?? [],
     };
   }

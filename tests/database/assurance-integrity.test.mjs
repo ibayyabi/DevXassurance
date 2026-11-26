@@ -240,3 +240,23 @@ test('backend analysis integrity on a disposable database', { skip: !port }, asy
     assert.equal(fresh(),'t');
   });
 });
+
+test('progress RAG approval keeps the active version if replacement fails', { skip: !port }, async () => {
+  const approve = (version, red = -10) =>
+    `select public.approve_progress_rag_rule('${otherProject}','${version}',` +
+    `${quoted({ amber_below_pp: -5, red_below_pp: red })},null,'${user}');`;
+  const serviceCall = (text) => sql(`set role service_role; ${text}`);
+  const active = () => sql(`select rule_version from public.progress_rag_rules
+    where project_id='${otherProject}' and state='active';`);
+
+  assert.throws(() => call(approve('not-authorized')), /permission denied/);
+  serviceCall(approve('v1'));
+  assert.throws(() => serviceCall(approve('v1')), /duplicate key/);
+  assert.throws(() => serviceCall(approve('invalid', -1)), /check constraint/);
+  assert.equal(active(), 'v1');
+  assert.equal(sql(`select count(*) from public.progress_rag_rules where project_id='${otherProject}';`), '1');
+  serviceCall(approve('v2'));
+  assert.equal(active(), 'v2');
+  assert.equal(sql(`select state from public.progress_rag_rules
+    where project_id='${otherProject}' and rule_version='v1' and superseded_at is not null;`), 'superseded');
+});

@@ -29,6 +29,17 @@ const sectionLabels: Record<string, string> = {
   recommended_actions: "Recommended Actions",
 };
 
+const sectionOrder = Object.keys(sectionLabels);
+
+function orderedSections(sections: RenderReportInput["sections"]) {
+  // JSONB does not preserve the form's section order.
+  const rank = (key: string) => {
+    const index = sectionOrder.indexOf(key);
+    return index === -1 ? sectionOrder.length : index;
+  };
+  return Object.entries(sections).sort(([a], [b]) => rank(a) - rank(b));
+}
+
 // Export renderers cannot read browser CSS variables, so these values mirror
 // the global foundation tokens in src/app/globals.css.
 const reportColors = {
@@ -57,7 +68,7 @@ export async function renderReportPdf(input: RenderReportInput): Promise<Buffer>
     document.text(`Generated: ${input.generatedAt.toLocaleString("en-GB")}`);
 
     document.moveDown(1);
-    Object.entries(input.sections).forEach(([key, value]) => {
+    orderedSections(input.sections).forEach(([key, value]) => {
       document.fontSize(13).fillColor(reportColors.text).text(sectionLabels[key] ?? titleCase(key), {
         underline: false,
       });
@@ -95,7 +106,7 @@ export async function renderReportDocx(input: RenderReportInput): Promise<Buffer
     new Paragraph({ text: "" }),
   ];
 
-  Object.entries(input.sections).forEach(([key, value]) => {
+  orderedSections(input.sections).forEach(([key, value]) => {
     children.push(
       new Paragraph({
         text: sectionLabels[key] ?? titleCase(key),

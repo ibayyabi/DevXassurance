@@ -67,7 +67,7 @@ function fixture(options = {}) {
       if (name === 'get_project_assessment_periods') return {data:[],error:null};
       if (input.p_operation === 'context') return {data:context};
       if (input.p_operation === 'export_check') return {data:{attempt_id:'attempt-1',report_fingerprint:'content-1',preview:{
-        report_type:'assurance_report',reporting_period:'October 2026',original_sections:{project_health:'Saved content'},
+        id:'preview-1',report_type:'assurance_report',reporting_period:'October 2026',original_sections:{project_health:'Saved content'},
         edited_sections:null,included_evidence_counts:{review_documents:2}}}};
       return {data:true,error:null};
     },
@@ -76,7 +76,9 @@ function fixture(options = {}) {
       const query = {select(){return this},eq(){return this},in(){return this},order(){return this},limit(){return this},
         maybeSingle(){return Promise.resolve({data:table==='assurance_reviews'
           ? (options.existingReview === false ? null : {reporting_period:'2026-10-01',cutoff_precision:'month'})
-          : table==='report_previews' ? {assurance_review_id:options.legacy?null:'review-1'} : null,error:options.lookupError})},
+          : table==='report_previews'
+            ? (options.missingPreview ? null : {assurance_review_id:options.legacy?null:'review-1'})
+            : null,error:options.lookupError})},
         update(values){mutations.push({table,operation:'update',values});return this},
         delete(){mutations.push({table,operation:'delete'});return this},
         insert(row){mutations.push({table,operation:'insert',row});inserts.push({table,row});return Promise.resolve({data:null,error:options.insertError})},
@@ -105,9 +107,13 @@ function fixture(options = {}) {
     '@/features/reports/lib/snapshot-source':load('src/features/reports/lib/snapshot-source.ts', {'@/features/assurance/lib/review-period':reviewPeriod,'./snapshot':parse('src/features/reports/lib/snapshot.ts')}),
     '@/features/reports/lib/render-report':{renderReportPdf:async(input)=>{renders.push(input);return Buffer.from('PDF')},
       renderReportDocx:async(input)=>{renders.push(input);return Buffer.from('DOCX')}},
+    '@/lib/supabase/service-role':{createServiceRoleClient:()=>supabase},
+    'node:crypto':{randomUUID:()=>'fixture-uuid'},
   };
   return {assurance:load('src/features/assurance/actions/assurance-actions.ts',dependencies),
-    reports:load('src/features/reports/actions/report-actions.ts',dependencies),calls,uploads,removals,renders,inserts,mutations};
+    reports:load('src/features/reports/actions/report-actions.ts',dependencies),
+    automatic:load('src/features/reports/actions/automatic-report-actions.ts',dependencies),
+    calls,uploads,removals,renders,inserts,mutations};
 }
 function form(extra={}) {
   const data=new FormData();
@@ -292,8 +298,34 @@ test('stale report context and stale approval are rejected before further writes
   const f=fixture({rpc:()=>({error:{message:'Analysis is not current'}})});
   await assert.rejects(()=>f.reports.generateReportPreview(form({audience:'PMO',detailLevel:'Standard'})),/not current/);
   await assert.rejects(()=>f.reports.markReportReviewed(form({previewId:'preview-1'})),/not current/);
-  const legacy=fixture({legacy:true});await assert.rejects(()=>legacy.reports.markReportReviewed(form({previewId:'preview-1'})),/published assessment snapshot/);
-  assert.equal(legacy.calls.length,0);
+});
+test('an automatic draft is approved and exported through the automatic action only',async()=>{
+  const f=fixture({legacy:true});
+  await assert.rejects(()=>f.reports.markReportReviewed(form({previewId:'preview-1'})),/Automatic reports are approved/);
+  await assert.rejects(()=>f.reports.exportReport(form({previewId:'preview-1',format:'docx'})),/Automatic reports are exported/);
+  assert.equal(f.calls.length,0,'the review-bound RPC never handles an automatic draft');
+
+  await f.automatic.approveAutomaticReport(form({previewId:'preview-1'}));
+  assert.deepEqual(f.calls.map(call=>[call.name,call.input.p_operation]),[['automatic_report_operation','approve']]);
+  assert.equal(f.calls[0].input.p_project_id,'project-1');
+  assert.equal(f.calls[0].input.p_preview_id,'preview-1');
+
+  const restricted=fixture({legacy:true,role:'pmo_reviewer'});
+  await assert.rejects(()=>restricted.automatic.approveAutomaticReport(form({previewId:'preview-1'})),/cannot manage reports/);
+  assert.equal(restricted.calls.length,0);
+
+  const e=fixture({legacy:true});
+  await e.automatic.exportAutomaticReport(form({previewId:'preview-1',format:'docx'}));
+  assert.deepEqual(e.calls.map(call=>[call.name,call.input.p_operation]),[
+    ['automatic_report_operation','export_check'],['automatic_report_operation','export_finish']]);
+  assert.equal(e.calls[1].input.p_payload.report_fingerprint,'content-1');
+  assert.equal(e.uploads.length,1);assert.deepEqual(e.removals,[]);
+});
+test('a missing report draft is rejected before any RPC',async()=>{
+  const f=fixture({missingPreview:true});
+  await assert.rejects(()=>f.reports.markReportReviewed(form({previewId:'preview-1'})),/published assessment snapshot/);
+  await assert.rejects(()=>f.reports.exportReport(form({previewId:'preview-1',format:'pdf'})),/published assessment snapshot/);
+  assert.equal(f.calls.length,0);
 });
 test('export validates before rendering, revalidates after upload, and cleans obsolete output',async()=>{
   const f=fixture({rpc:(_name,input)=>input.p_operation==='export_finish'?{error:{message:'Analysis changed'}}:null});

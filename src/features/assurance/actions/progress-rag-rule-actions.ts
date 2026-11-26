@@ -50,29 +50,21 @@ export async function approveProgressRagRule(formData: FormData): Promise<void> 
   }
 
   const admin = createServiceRoleClient();
-  const { error: supersedeError } = await admin
-    .from("progress_rag_rules")
-    .update({ state: "superseded", superseded_at: new Date().toISOString() })
-    .eq("project_id", projectId)
-    .eq("state", "active");
-  if (supersedeError) throw new Error(supersedeError.message);
-
-  const { error: insertError } = await admin.from("progress_rag_rules").insert({
-    project_id: projectId,
-    rule_version: ruleVersion,
-    thresholds: {
+  const { error } = await admin.rpc("approve_progress_rag_rule", {
+    p_project_id: projectId,
+    p_rule_version: ruleVersion,
+    p_thresholds: {
       amber_below_pp: amberBelowPp,
       red_below_pp: redBelowPp,
     },
-    note: note || null,
-    state: "active",
-    approved_by: user.id,
+    p_note: note || null,
+    p_approved_by: user.id,
   });
-  if (insertError) {
-    if (insertError.message.includes("progress_rag_rules_project_id_rule_version_key")) {
+  if (error) {
+    if (error.message.includes("progress_rag_rules_project_id_rule_version_key")) {
       throw new Error("That rule version was already approved for this project; enter a new version label.");
     }
-    throw new Error(insertError.message);
+    throw new Error(error.message);
   }
 
   revalidatePath(`/app/projects/${projectId}/assurance`);

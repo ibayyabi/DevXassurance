@@ -97,7 +97,8 @@ export async function saveReportEdits(formData: FormData) {
 
   if (!projectId || !previewId) return;
   const { supabase, user, membership } = await requireProjectMembership(projectId);
-  if (!canManageProject(membership.role)) return;
+  if (!canManageProject(membership.role))
+    throw new Error("Your project role cannot manage reports.");
 
   const { data: before } = await supabase
     .from("report_previews")
@@ -106,11 +107,14 @@ export async function saveReportEdits(formData: FormData) {
     .eq("project_id", projectId)
     .maybeSingle();
 
-  await supabase
+  // The edit is the change; audit and revalidation only describe it. A failed
+  // write must surface instead of reporting a save that did not happen.
+  const { error: saveError } = await supabase
     .from("report_previews")
     .update({ edited_sections: sections, review_state: "user_edited" })
     .eq("id", previewId)
     .eq("project_id", projectId);
+  if (saveError) throw new Error(saveError.message);
 
   await supabase.from("audit_events").insert({
     project_id: projectId,
@@ -146,8 +150,13 @@ export async function markReportReviewed(formData: FormData) {
     .eq("project_id", projectId)
     .maybeSingle();
   if (previewError) throw new Error(previewError.message);
-  if (!preview?.assurance_review_id)
+  if (!preview)
     throw new Error("Generate a report from a published assessment snapshot first.");
+  // Automatic drafts have no review: they live in automatic_report_operation,
+  // which the report workspace calls directly. Never reopen the old nullable
+  // review lifecycle here.
+  if (!preview.assurance_review_id)
+    throw new Error("Automatic reports are approved from their assessment snapshot.");
 
   const { error } = await supabase.rpc("assurance_report_operation", {
     p_project_id: projectId,
@@ -178,12 +187,17 @@ export async function exportReport(formData: FormData) {
     .eq("project_id", projectId)
     .maybeSingle();
   if (associationError) throw new Error(associationError.message);
-  if (!association?.assurance_review_id)
+  if (!association)
     throw new Error("Generate a report from a published assessment snapshot first.");
+  // Automatic drafts have no review and no analysis attempt to echo back;
+  // their export is automatic_report_operation, chosen by the report workspace.
+  const reviewId = association.assurance_review_id;
+  if (!reviewId)
+    throw new Error("Automatic reports are exported from their assessment snapshot.");
 
   const { data: checked, error: checkError } = await supabase.rpc("assurance_report_operation", {
     p_project_id: projectId,
-    p_review_id: association.assurance_review_id,
+    p_review_id: reviewId,
     p_preview_id: previewId,
     p_operation: "export_check",
   });
@@ -247,8 +261,9 @@ export async function exportReport(formData: FormData) {
   // advertise a file from an obsolete analysis or changed report revision.
   const { error: finishError } = await supabase.rpc("assurance_report_operation", {
     p_project_id: projectId,
-    p_review_id: association.assurance_review_id,
+    p_review_id: reviewId,
     p_preview_id: previewId,
+    // A review-bound export echoes the analysis attempt it rendered from.
     p_attempt_id: attemptId,
     p_operation: "export_finish",
     p_payload: {

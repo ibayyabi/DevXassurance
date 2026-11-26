@@ -1,3 +1,6 @@
+import type { RiskItemFinding, UnidentifiedRisk } from "@/features/assurance/lib/risk-comparison";
+import type { MilestoneComparison, ProgressComputedStatus } from "@/features/assurance/lib/schedule-comparison";
+
 // Snapshot identity and draft content for a management report. Everything in
 // this module is pure: the draft sections and the persisted manifest are built
 // from one snapshot descriptor, so a report can be re-derived from its stored
@@ -64,12 +67,29 @@ export type ReportSnapshotAction = {
   status: string;
 };
 
+type AutomaticReportDetails = {
+  milestones: MilestoneComparison[] | null;
+  progress: ProgressComputedStatus[] | null;
+  reportedRag: {
+    role: string;
+    document_title: string | null;
+    rag_label: string;
+    scope_label: string | null;
+    as_of_date: string | null;
+    period_label: string | null;
+    freshness?: string;
+  }[] | null;
+  risks: RiskItemFinding[] | null;
+  unidentifiedRisks: UnidentifiedRisk[] | null;
+};
+
 export type ReportSnapshot = {
   evidenceCount: number;
   values: ReportSnapshotValue[];
   gaps: ReportSnapshotGap[];
   actions: ReportSnapshotAction[];
   sources: ReportSnapshotSource[];
+  details?: AutomaticReportDetails;
 } & ReportSnapshotRef;
 
 /** Frozen structured source of a draft, stored so history never depends on live tables. */
@@ -87,6 +107,7 @@ export type ReportManifest = {
   gaps: ReportSnapshotGap[];
   actions: ReportSnapshotAction[];
   sources: ReportSnapshotSource[];
+  details?: AutomaticReportDetails;
 };
 
 export type ReportBuild = {
@@ -153,6 +174,31 @@ export function buildReportSections(
   if (findingBlocks.length === 0) {
     findingBlocks.push("No finding is recorded in this snapshot.");
   }
+  const showDetails = options.detailLevel !== "Executive Summary";
+  if (showDetails && snapshot.details) {
+    const { milestones, progress, reportedRag } = snapshot.details;
+    findingBlocks.push([
+      "Schedule milestones",
+      ...(milestones?.length ? milestones.map((milestone) =>
+        `- ${milestone.canonicalLabel}${milestone.scopeLabel ? ` (${milestone.scopeLabel})` : ""}: baseline ${milestone.baseline?.date ?? "not reported"}; current ${milestone.current?.date ?? "not reported"}; ${conditionLabel(milestone.condition)}${milestone.delayDays != null ? `; variance ${milestone.delayDays} days` : ""}${milestone.gapReason ? ` (${titleCase(milestone.gapReason)})` : ""}`,
+      ) : ["No milestone comparison is recorded in this snapshot."]),
+    ].join("\n"));
+    const sourceClaims = reportedRag?.filter((claim) => claim.role === "current" &&
+      (!claim.as_of_date || claim.as_of_date === snapshot.cutoff)) ?? [];
+    findingBlocks.push([
+      "Progress by scope",
+      ...(progress?.length ? progress.map((entry) => {
+        const scope = entry.scopeLabel ?? entry.actual?.sourceRef?.documentTitle ??
+          entry.planned?.sourceRef?.documentTitle ?? titleCase(entry.scopeLevel);
+        return `- ${scope} (${entry.asOfDate ?? entry.periodLabel ?? "cut-off not recorded"}): planned ${reportPercent(entry.planned?.percent)}; actual ${reportPercent(entry.actual?.percent)}${entry.variancePercentPoints != null ? `; variance ${entry.variancePercentPoints} pp` : ""}; computed ${entry.condition === "unassessed" ? "Unassessed" : conditionLabel(entry.condition)}${entry.ruleVersion ? ` (rule ${entry.ruleVersion})` : ""}${entry.reason ? ` — ${titleCase(entry.reason)}` : ""}`;
+      }) : ["No scoped progress comparison is recorded in this snapshot."]),
+      ...sourceClaims.map((claim) =>
+        `- Source-reported RAG — ${claim.scope_label ?? claim.document_title ?? "scope not recorded"} (${claim.as_of_date ?? claim.period_label ?? "cut-off not recorded"}): ${claim.rag_label}${claim.freshness === "cached_formula_unverified" ? " (formula cache; freshness unverified)" : ""}`,
+      ),
+    ].join("\n"));
+  } else if (showDetails && snapshot.snapshotId.startsWith("assessment:")) {
+    findingBlocks.push("Comparison detail is unavailable for this published snapshot.");
+  }
   if (options.detailLevel === "Detailed") {
     findingBlocks.push(
       "",
@@ -173,6 +219,17 @@ export function buildReportSections(
           .join("\n\n")
       : // An empty list is a limitation of this snapshot, not a risk clearance.
         "No critical condition is supported by the evidence in this snapshot; this does not establish that no critical risk exists.";
+  const riskLines = showDetails && snapshot.details
+    ? [
+        ...(snapshot.details.risks ?? []).map((item) => {
+          const source = describeRiskSource(item.current ?? item.previous);
+          return `${source}${item.canonicalId}: ${item.current ? describeRisk(item.current) : "not reported in the current snapshot"}; ${titleCase(item.changeType)}`;
+        }),
+        ...(snapshot.details.unidentifiedRisks ?? [])
+          .filter((item) => item.role === "current")
+          .map((item) => `${describeRiskSource(item.snapshot)}Unidentified risk: ${describeRisk(item.snapshot)}`),
+      ]
+    : null;
 
   const recommendedActions =
     actions.length > 0
@@ -188,7 +245,9 @@ export function buildReportSections(
     sections: {
       project_health: health.join("\n"),
       key_findings: findingBlocks.join("\n\n"),
-      critical_risks: criticalRisks,
+      critical_risks: riskLines
+        ? `${criticalRisks}\n\nRisk register changes and reported status\n${riskLines.length ? riskLines.map((line) => `- ${line}`).join("\n") : "No individual risk is recorded in this snapshot."}`
+        : criticalRisks,
       recommended_actions: recommendedActions,
     },
     counts: {
@@ -216,7 +275,7 @@ export function snapshotFromManifest(
   }
   return {
     snapshotId: manifest.snapshotId,
-    reviewId: manifest.reviewId ?? "",
+    reviewId: manifest.reviewId ?? null,
     cutoff: manifest.snapshotCutoff,
     version: manifest.snapshotVersion,
     reportingPeriod: manifest.cutoffLabel || formatReportPeriod(manifest.snapshotCutoff),
@@ -226,7 +285,24 @@ export function snapshotFromManifest(
     gaps: manifest.gaps ?? [],
     actions: manifest.actions ?? [],
     sources: manifest.sources ?? [],
+    details: manifest.details,
   };
+}
+
+function reportPercent(value: number | null | undefined) {
+  return value == null ? "not reported" : `${value}%`;
+}
+
+function describeRiskSource(risk: RiskItemFinding["current"] | undefined): string {
+  const source = risk?.sourceRef;
+  const document = source?.documentTitle?.trim() || source?.documentId;
+  const wbs = risk?.wbs?.trim();
+  const label = wbs && document && wbs !== document ? `${wbs} / ${document}` : wbs || document;
+  return label ? `[${label}] ` : "[Source not recorded] ";
+}
+
+function describeRisk(risk: NonNullable<RiskItemFinding["current"]>) {
+  return `${risk.name ?? risk.description ?? "unnamed risk"}; status: ${risk.status ?? "not reported"}; rating: ${risk.ratingLabel ?? risk.ratingValue ?? "not reported"}${risk.scaleLabel ? ` (${risk.scaleLabel})` : ""}; owner: ${risk.owner ?? "not reported"}; due: ${risk.dueDate ?? "not reported"}${risk.mitigation ? `; mitigation: ${risk.mitigation}` : ""}`;
 }
 
 function titleCase(value: string) {
