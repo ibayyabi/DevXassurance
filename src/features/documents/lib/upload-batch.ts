@@ -1,5 +1,3 @@
-export type RetryCandidate = { fileName: string; fileSize?: number; submissionId?: string; documentId?: string };
-export type UploadFileRef = { name: string; size: number };
 export type ArchiveMemberResult = {
   index: number;
   displayPath: string;
@@ -32,28 +30,14 @@ function isArchiveMemberResult(value: unknown): value is ArchiveMemberResult {
     (member.duplicateWarning === undefined || typeof member.duplicateWarning === "string");
 }
 
-export function matchRetryCandidates(files: readonly UploadFileRef[], candidates: readonly RetryCandidate[]) {
-  const used = new Set<number>();
-  return files.map((file) => {
-    const index = candidates.findIndex((candidate, candidateIndex) =>
-      !used.has(candidateIndex) && candidate.fileName === file.name &&
-      (candidate.fileSize === undefined || candidate.fileSize === file.size),
-    );
-    if (index < 0) return undefined;
-    used.add(index);
-    return candidates[index];
-  });
-}
-
-export function planSubmissionRows(fileNames: readonly string[], matches: readonly (RetryCandidate | undefined)[]) {
-  const needsZipRow = fileNames.map((name, index) => name.toLowerCase().endsWith(".zip") && !matches[index]);
+// A new selection is always a new attempt: neither the file name nor its byte
+// size can identify a retry, so there is nothing to match here. Explicit
+// retries reuse only the attempt the failed item already carries.
+export function planSubmissionRows(fileNames: readonly string[]) {
   return {
-    needsRegularBatch: fileNames.some((name, index) => !name.toLowerCase().endsWith(".zip") && !matches[index]),
-    needsZipRow,
+    needsRegularBatch: fileNames.some((name) => !name.toLowerCase().endsWith(".zip")),
+    needsZipRow: fileNames.map((name) => name.toLowerCase().endsWith(".zip")),
   };
-}
-export function archiveReplacementSubmission(projectId: string, userId: string, batchId: string) {
-  return { project_id: projectId, created_by: userId, batch_id: batchId };
 }
 export function groupUploadBatches<
   TSubmission extends { batchId: string },
@@ -64,4 +48,75 @@ export function groupUploadBatches<
     submissions: submissions.filter((submission) => submission.batchId === batchId),
     documents: documents.filter((document) => document.submissionBatchId === batchId),
   }));
+}
+
+export type DocumentVersionInfo = {
+  versionNumber: number;
+  totalVersions: number;
+  contentRelation: "initial" | "updated_content" | "identical_content" | "unknown";
+};
+
+function normalizedFileNameKey(fileName: string) {
+  return fileName.trim().toLocaleLowerCase("en-US");
+}
+
+export function classifySameNameVersions(
+  documents: ReadonlyArray<{ id: string; fileName: string; contentHash?: string | null; createdAt: string }>,
+): Map<string, DocumentVersionInfo> {
+  const byName = new Map<string, Array<{ id: string; fileName: string; contentHash?: string | null; createdAt: string }>>();
+  for (const doc of documents) {
+    const key = normalizedFileNameKey(doc.fileName);
+    if (!key) continue;
+    const list = byName.get(key) ?? [];
+    list.push(doc);
+    byName.set(key, list);
+  }
+  const result = new Map<string, DocumentVersionInfo>();
+  for (const group of byName.values()) {
+    if (group.length <= 1) continue;
+    const sorted = [...group].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    for (let index = 0; index < sorted.length; index += 1) {
+      const doc = sorted[index];
+      let contentRelation: DocumentVersionInfo["contentRelation"] = "initial";
+      if (index > 0) {
+        const priorHashes = sorted
+          .slice(0, index)
+          .map((item) => item.contentHash)
+          .filter((hash): hash is string => Boolean(hash));
+        if (doc.contentHash && priorHashes.includes(doc.contentHash)) {
+          contentRelation = "identical_content";
+        } else if (doc.contentHash && priorHashes.length > 0) {
+          contentRelation = "updated_content";
+        } else {
+          contentRelation = "unknown";
+        }
+      }
+      result.set(doc.id, {
+        versionNumber: index + 1,
+        totalVersions: sorted.length,
+        contentRelation,
+      });
+    }
+  }
+  return result;
+}
+
+export function classifyIncomingFileVersion(
+  fileName: string,
+  contentHash: string | null,
+  existing: ReadonlyArray<{ fileName: string; contentHash?: string | null }>,
+): { sameNameCount: number; contentRelation: "new_name" | "updated_content" | "identical_content" | "unknown" } {
+  const key = normalizedFileNameKey(fileName);
+  const matches = existing.filter((doc) => normalizedFileNameKey(doc.fileName) === key);
+  if (matches.length === 0) return { sameNameCount: 0, contentRelation: "new_name" };
+  const priorHashes = matches
+    .map((doc) => doc.contentHash)
+    .filter((hash): hash is string => Boolean(hash));
+  if (contentHash && priorHashes.includes(contentHash)) {
+    return { sameNameCount: matches.length, contentRelation: "identical_content" };
+  }
+  if (contentHash && priorHashes.length > 0) {
+    return { sameNameCount: matches.length, contentRelation: "updated_content" };
+  }
+  return { sameNameCount: matches.length, contentRelation: "unknown" };
 }

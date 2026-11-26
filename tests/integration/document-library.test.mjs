@@ -15,6 +15,8 @@ export const libraryCode = ts.transpileModule(
 ).outputText;
 const constantsCode = ts.transpileModule(readFileSync("src/features/documents/lib/constants.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
 export const constants = await import(`data:text/javascript;base64,${Buffer.from(constantsCode).toString("base64")}`);
+const uploadBatchCode = ts.transpileModule(readFileSync("src/features/documents/lib/upload-batch.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+export const uploadBatch = await import(`data:text/javascript;base64,${Buffer.from(uploadBatchCode).toString("base64")}`);
 export const documents = constants.documentTypes.map((type, index) => ({
   id: `doc-${index}`, projectId: "project-1", fileName: `${type}-october-report.pdf`, title: `${constants.documentTypeLabels[type]} report`,
   fileSize: 2048, mimeType: "application/pdf", createdAt: "2026-10-01T00:00:00Z", reviewDetails: [],
@@ -52,6 +54,7 @@ export function renderLibrary({ filters = defaultFilters, search = "", items = d
     StatusPill: ({ children }) => React.createElement("span", null, children),
     FileTypeIcon: () => React.createElement("span", { "aria-hidden": true }, "F"),
     documentTypeTone: () => "neutral",
+    classifySameNameVersions: uploadBatch.classifySameNameVersions,
     Input: (props) => React.createElement("input", props),
     Button: ({ children, ...props }) => React.createElement("button", { ...props, variant: undefined, size: undefined }, children),
     SourceReference: ({ title }) => React.createElement("button", { type: "button" }, title),
@@ -255,4 +258,39 @@ test("job diagnostics render independently of review warnings and offer retry on
   assert.match(unavailableHtml, /Diagnostik job tidak dapat dimuat/);
   assert.doesNotMatch(unavailableHtml, /Antrekan ulang attempt kedaluwarsa/);
   assert.doesNotMatch(unavailableHtml, /aria-label="Catatan peninjauan dokumen"/);
+});
+
+test("same-filename documents display distinct version and content relation badges", () => {
+  const sameNameDocs = [
+    {
+      ...documents[2],
+      id: "v1-doc",
+      fileName: "01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx",
+      contentHash: "aaaa111122223333",
+      createdAt: "2026-10-01T00:00:00Z",
+      effectiveReportingPeriod: "2026-10-01",
+    },
+    {
+      ...documents[2],
+      id: "v2-diff",
+      fileName: "01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx",
+      contentHash: "bbbb444455556666",
+      createdAt: "2026-10-15T00:00:00Z",
+      effectiveReportingPeriod: "2026-10-15",
+    },
+    {
+      ...documents[2],
+      id: "v3-same",
+      fileName: "01_Alarm_Kebencanaan_Subcontractor_Weekly.xlsx",
+      contentHash: "bbbb444455556666",
+      createdAt: "2026-10-16T00:00:00Z",
+      effectiveReportingPeriod: "2026-10-15",
+    },
+  ];
+  const html = renderLibrary({ items: sameNameDocs });
+  assert.match(html, /v1 dari 3/);
+  assert.match(html, /v2 · Isi diperbarui/);
+  assert.match(html, /v3 · Isi identik/);
+  assert.match(html, /ID konten #aaaa1111/);
+  assert.match(html, /ID konten #bbbb4444/);
 });

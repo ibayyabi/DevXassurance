@@ -8,7 +8,7 @@ export async function POST(
   { params }: { params: Promise<{ projectId: string }> },
 ) {
   const { projectId } = await params;
-  const { supabase, user, membership } = await requireProjectMembership(projectId);
+  const { supabase, membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) {
     return NextResponse.json({ message: "Your project role cannot upload evidence documents." }, { status: 403 });
   }
@@ -20,41 +20,28 @@ export async function POST(
   }
   const documentId = typeof body.documentId === "string" ? body.documentId : "";
   const submissionId = typeof body.submissionId === "string" ? body.submissionId : "";
-  if (documentId) {
-    const { data, error } = await supabase
-      .from("documents")
-      .update({ processing_status: "failed", processing_error: "File upload interrupted. Retry the upload." })
-      .eq("id", documentId)
-      .eq("project_id", projectId)
-      .select("id")
-      .maybeSingle();
-    if (error || !data) {
-      return NextResponse.json({ message: "Could not save the upload status." }, { status: 500 });
-    }
-  } else if (submissionId) {
-    const { data, error } = await supabase
-      .from("document_upload_submissions")
-      .select("id, archive_manifest")
-      .eq("id", submissionId)
-      .eq("project_id", projectId)
-      .eq("created_by", user.id)
-      .maybeSingle();
-    if (error || !data) {
-      return NextResponse.json({ message: "Could not save the archive upload status." }, { status: 500 });
-    }
-    const manifest = data.archive_manifest && typeof data.archive_manifest === "object" && !Array.isArray(data.archive_manifest)
-      ? data.archive_manifest
-      : {};
-    const { error: updateError } = await supabase
-      .from("document_upload_submissions")
-      .update({ archive_manifest: { ...manifest, status: "upload_failed" } })
-      .eq("id", submissionId)
-      .eq("project_id", projectId);
-    if (updateError) {
-      return NextResponse.json({ message: "Could not save the archive upload status." }, { status: 500 });
-    }
-  } else {
+  const storagePath = typeof body.storagePath === "string" ? body.storagePath : "";
+  if (!documentId && !submissionId) {
     return NextResponse.json({ message: "Document not found." }, { status: 404 });
+  }
+  // A failure report only marks the attempt it names. Once another attempt
+  // owns the row (or its bytes were finalized), the report is a stale no-op.
+  const { error } = documentId
+    ? await supabase.rpc("fail_document_upload", {
+        p_project_id: projectId,
+        p_document_id: documentId,
+        p_storage_path: storagePath || null,
+      })
+    : await supabase.rpc("fail_archive_upload", {
+        p_project_id: projectId,
+        p_submission_id: submissionId,
+        p_archive_storage_path: storagePath || null,
+      });
+  if (error) {
+    return NextResponse.json(
+      { message: "Could not save the upload status." },
+      { status: /not authorized/i.test(error.message ?? "") ? 403 : 500 },
+    );
   }
   return NextResponse.json({ ok: true });
 }

@@ -3,7 +3,13 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
 const js = ts.transpileModule(readFileSync("src/features/documents/lib/upload-batch.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { matchRetryCandidates, planSubmissionRows, groupUploadBatches, normalizeArchiveMemberResults } = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
+const {
+  planSubmissionRows,
+  groupUploadBatches,
+  normalizeArchiveMemberResults,
+  classifySameNameVersions,
+  classifyIncomingFileVersion,
+} = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
 test("archive outcomes normalize full manifests and corrupt-package rejection arrays", () => {
   const accepted = [{ index: 0, displayPath: "reports/safe.txt", status: "accepted" }];
   const rejected = [{ index: 0, displayPath: "broken.zip", status: "rejected", reason: "Archive is corrupt." }];
@@ -17,16 +23,14 @@ test("malformed archive outcomes are rejected instead of presented as empty succ
   assert.equal(normalizeArchiveMemberResults({ members: [{ status: "accepted" }] }), null);
 });
 test("two ZIPs get independent rows while ordinary files share one batch row", () => {
-  const files = [{ name: "a.zip", size: 2 }, { name: "b.zip", size: 2 }, { name: "notes.txt", size: 3 }];
-  const matches = matchRetryCandidates(files, []);
-  assert.deepEqual(planSubmissionRows(files.map((f) => f.name), matches), { needsRegularBatch: true, needsZipRow: [true, true, false] });
+  const files = ["a.zip", "b.zip", "notes.txt"];
+  assert.deepEqual(planSubmissionRows(files), { needsRegularBatch: true, needsZipRow: [true, true, false] });
 });
-test("duplicate filename retry candidates are consumed one-to-one", () => {
-  const files = [{ name: "a.zip", size: 2 }, { name: "a.zip", size: 2 }];
-  const candidates = [{ fileName: "a.zip", fileSize: 2, documentId: "d1", submissionId: "s1" }];
-  const matches = matchRetryCandidates(files, candidates);
-  assert.deepEqual(matches.map((candidate) => candidate?.documentId ?? null), ["d1", null]);
-  assert.deepEqual(planSubmissionRows(files.map((f) => f.name), matches).needsZipRow, [false, true]);
+test("an identical name and size is always a new attempt, never a retry match", () => {
+  // The planner only ever sees names and sizes; there is no candidate matching
+  // left, so a deliberate re-upload of the same ZIP starts its own submission.
+  assert.deepEqual(planSubmissionRows(["a.zip", "a.zip"]), { needsRegularBatch: false, needsZipRow: [true, true] });
+  assert.deepEqual(planSubmissionRows(["a.txt", "a.txt"]), { needsRegularBatch: true, needsZipRow: [false, false] });
 });
 test("reloaded batch summary groups ordinary files and archive subsubmissions by shared batch ID", () => {
   const groups = groupUploadBatches(
@@ -36,4 +40,31 @@ test("reloaded batch summary groups ordinary files and archive subsubmissions by
   assert.deepEqual(groups.map((group) => [group.batchId, group.submissions.length, group.documents.map((doc) => doc.fileName)]), [
     ["batch-7", 2, ["notes.txt", "inside.csv"]],
   ]);
+});
+
+test("same-filename documents classify initial, updated content, and identical content versions", () => {
+  const existing = [
+    { id: "d1", fileName: "Weekly.xlsx", contentHash: "hash-oct-01", createdAt: "2026-10-01T00:00:00Z" },
+    { id: "d2", fileName: "weekly.xlsx", contentHash: "hash-oct-15", createdAt: "2026-10-15T00:00:00Z" },
+    { id: "d3", fileName: "Weekly.xlsx", contentHash: "hash-oct-15", createdAt: "2026-10-16T00:00:00Z" },
+    { id: "d4", fileName: "Unique.xlsx", contentHash: "hash-unique", createdAt: "2026-10-02T00:00:00Z" },
+  ];
+  const versions = classifySameNameVersions(existing);
+  assert.deepEqual(versions.get("d1"), { versionNumber: 1, totalVersions: 3, contentRelation: "initial" });
+  assert.deepEqual(versions.get("d2"), { versionNumber: 2, totalVersions: 3, contentRelation: "updated_content" });
+  assert.deepEqual(versions.get("d3"), { versionNumber: 3, totalVersions: 3, contentRelation: "identical_content" });
+  assert.equal(versions.get("d4"), undefined);
+
+  assert.deepEqual(classifyIncomingFileVersion("Other.xlsx", "hash-x", existing), {
+    sameNameCount: 0,
+    contentRelation: "new_name",
+  });
+  assert.deepEqual(classifyIncomingFileVersion("Weekly.xlsx", "hash-oct-22", existing), {
+    sameNameCount: 3,
+    contentRelation: "updated_content",
+  });
+  assert.deepEqual(classifyIncomingFileVersion("Weekly.xlsx", "hash-oct-01", existing), {
+    sameNameCount: 3,
+    contentRelation: "identical_content",
+  });
 });

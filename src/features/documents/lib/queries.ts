@@ -14,6 +14,7 @@ export type EvidenceDocument = {
   projectId: string;
   title: string;
   fileName: string;
+  contentHash: string | null;
   fileSize: number;
   mimeType: string;
   documentType: DocumentType;
@@ -115,6 +116,7 @@ type DocumentRow = {
   project_id: string;
   title: string;
   file_name: string;
+  content_hash: string | null;
   file_size: number;
   mime_type: string;
   document_type: DocumentType;
@@ -192,7 +194,7 @@ export async function getDocumentIntelligence(projectId: string) {
       supabase
         .from("documents")
         .select(
-          "id, project_id, title, file_name, file_size, mime_type, document_type, document_type_hint, suggested_document_type, confirmed_document_type, processing_status, processing_error, document_date, document_date_hint, suggested_document_date, created_at, submission_id, document_upload_submissions(batch_id), evidence_role, suggested_evidence_role, confirmed_evidence_role, classification_confidence, classification_reason, detected_reporting_period, reporting_period_hint, confirmed_document_date, confirmed_reporting_period, workstream_hint, suggested_workstream, workstream, confirmed_workstream, confirmed_by, confirmed_at",
+          "id, project_id, title, file_name, content_hash, file_size, mime_type, document_type, document_type_hint, suggested_document_type, confirmed_document_type, processing_status, processing_error, document_date, document_date_hint, suggested_document_date, created_at, submission_id, document_upload_submissions(batch_id), evidence_role, suggested_evidence_role, confirmed_evidence_role, classification_confidence, classification_reason, detected_reporting_period, reporting_period_hint, confirmed_document_date, confirmed_reporting_period, workstream_hint, suggested_workstream, workstream, confirmed_workstream, confirmed_by, confirmed_at",
         )
         .eq("project_id", projectId)
         .order("created_at", { ascending: false }),
@@ -292,6 +294,7 @@ function mapDocument(
     projectId: row.project_id,
     title: row.title,
     fileName: row.file_name,
+    contentHash: row.content_hash ?? null,
     fileSize: row.file_size,
     mimeType: row.mime_type,
     submissionId: row.submission_id,

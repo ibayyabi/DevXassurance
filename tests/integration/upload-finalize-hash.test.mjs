@@ -1,10 +1,9 @@
-// Behavior test for the finalize upload handler at the caller seam: the
-// content hash persisted with the document must be derived from the bytes
-// actually stored in Storage, so a retried document row always carries the
-// identity of its current object. The Supabase adapter is controlled; the
-// handler code is the real implementation.
+// Behavior tests for the upload finalize seam. The handler must derive the
+// content hash from the bytes actually stored in Storage, then delegate the
+// identity write, status transition, and job queueing to one atomic RPC: no
+// second writer may regress a document that another caller already advanced.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto"; // re-exported into the handler dependency map below
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
@@ -38,32 +37,17 @@ function load(relativePath, dependencies) {
 const PROJECT_ID = "99999999-9999-4999-8999-999999999999";
 const STORAGE_PATH = `${PROJECT_ID}/00000000-0000-4000-8000-00000000000a-fixture.txt`;
 
-function fixture({ objectBytes, existingDocument, objectMissing } = {}) {
-  const documentWrites = [];
-  const queueCalls = [];
-
+function fixture({ objectBytes, rpcResult, rpcError, objectMissing } = {}) {
+  const rpcCalls = [];
+  const removed = [];
+  let documentsTouched = false;
   const bytes = objectBytes ?? Buffer.from("Version one of the fixture content.\n");
-  let currentObject = bytes;
 
   const submissionQuery = {
     select() { return this; },
     eq() { return this; },
     maybeSingle() {
       return Promise.resolve({ data: { id: "submission-1", project_id: PROJECT_ID }, error: null });
-    },
-  };
-
-  const documentsQuery = {
-    select() { return this; },
-    eq() { return this; },
-    maybeSingle() {
-      return Promise.resolve({ data: existingDocument ?? null, error: null });
-    },
-    single() {
-      return Promise.resolve({ data: { id: existingDocument?.id ?? "doc-1" }, error: null });
-    },
-    then(resolve) {
-      resolve({ data: existingDocument ?? null, error: null });
     },
   };
 
@@ -75,16 +59,14 @@ function fixture({ objectBytes, existingDocument, objectMissing } = {}) {
             return Promise.resolve(
               objectMissing
                 ? { data: [], error: null }
-                : {
-                    data: [{ name: STORAGE_PATH.split("/")[1], metadata: { size: currentObject.length } }],
-                    error: null,
-                  },
+                : { data: [{ name: STORAGE_PATH.split("/")[1], metadata: { size: bytes.length } }], error: null },
             );
           },
           download() {
-            return Promise.resolve({ data: new Blob([new Uint8Array(currentObject)]), error: null });
+            return Promise.resolve({ data: new Blob([new Uint8Array(bytes)]), error: null });
           },
-          remove() {
+          remove(paths) {
+            removed.push(...paths);
             return Promise.resolve({ data: [], error: null });
           },
         };
@@ -92,32 +74,24 @@ function fixture({ objectBytes, existingDocument, objectMissing } = {}) {
     },
     from(table) {
       if (table === "document_upload_submissions") return submissionQuery;
-      assert.equal(table, "documents", `unexpected table access ${table}`);
-      return {
-        select() { return documentsQuery; },
-        update(values) {
-          documentWrites.push({ kind: "update", values });
-          return documentsQuery;
-        },
-        insert(values) {
-          documentWrites.push({ kind: "insert", values });
-          return documentsQuery;
-        },
-      };
+      documentsTouched = true;
+      throw new Error(`the finalize handler must not write ${table} directly`);
     },
     rpc(name, input) {
-      assert.equal(name, "queue_document_parse_job");
-      queueCalls.push(input);
-      return Promise.resolve({ data: [{ job_id: "job-1", queued: true }], error: null });
+      assert.equal(name, "finalize_document_upload");
+      rpcCalls.push(input);
+      return Promise.resolve({
+        data: rpcError ? null : [rpcResult ?? {
+          document_id: "doc-1",
+          job_id: "job-1",
+          queued: true,
+          processing_status: "queued",
+          created: true,
+        }],
+        error: rpcError ?? null,
+      });
     },
   };
-
-  const metadata = load("src/features/documents/lib/metadata.ts", {});
-  const constants = load("src/features/documents/lib/constants.ts", {});
-  const fileTypes = load("src/features/documents/lib/file-types.ts", {});
-  const jobState = load("src/features/documents/lib/job-state.ts", {});
-  const submissionScope = load("src/features/documents/lib/submission-scope.ts", {});
-  const roles = load("src/features/projects/lib/roles.ts", {});
 
   const route = load(
     "src/app/api/projects/[projectId]/documents/upload/route.ts",
@@ -129,9 +103,9 @@ function fixture({ objectBytes, existingDocument, objectMissing } = {}) {
         },
         NextRequest: class {},
       },
-      "@/features/documents/lib/metadata": metadata,
-      "@/features/documents/lib/constants": constants,
-      "@/features/documents/lib/file-types": fileTypes,
+      "@/features/documents/lib/metadata": load("src/features/documents/lib/metadata.ts", {}),
+      "@/features/documents/lib/constants": load("src/features/documents/lib/constants.ts", {}),
+      "@/features/documents/lib/file-types": load("src/features/documents/lib/file-types.ts", {}),
       "@/features/projects/lib/queries": {
         requireProjectMembership: async () => ({
           supabase,
@@ -139,77 +113,80 @@ function fixture({ objectBytes, existingDocument, objectMissing } = {}) {
           membership: { role: "project_manager" },
         }),
       },
-      "@/features/projects/lib/roles": roles,
-      "@/features/documents/lib/job-state": jobState,
-      "@/features/documents/lib/submission-scope": submissionScope,
+      "@/features/projects/lib/roles": load("src/features/projects/lib/roles.ts", {}),
+      "@/features/documents/lib/submission-scope": load("src/features/documents/lib/submission-scope.ts", {}),
     },
   );
 
-  function request() {
-    const body = {
-      storagePath: STORAGE_PATH,
-      fileName: "fixture.txt",
-      fileSize: currentObject.length,
-      mimeType: "text/plain",
-      submissionId: "submission-1",
-    };
+  function request({ fileName = "fixture.txt", fileSize = bytes.length } = {}) {
     return {
-      json: async () => body,
-      formData: async () => {
-        throw new Error("the finalize contract is JSON, not multipart");
-      },
+      json: async () => ({
+        storagePath: STORAGE_PATH,
+        fileName,
+        fileSize,
+        mimeType: "text/plain",
+        submissionId: "submission-1",
+        attemptId: "55555555-5555-4555-8555-555555555555",
+      }),
     };
   }
 
-  return {
-    route,
-    request,
-    documentWrites,
-    queueCalls,
-    setObjectContent(next) {
-      currentObject = Buffer.from(next);
-    },
-  };
+  return { route, request, rpcCalls, removed, documentsTouched: () => documentsTouched };
 }
 
-test("finalize derives the content hash from the stored bytes on first completion", async () => {
+test("finalize passes the hash of the stored bytes to one atomic RPC", async () => {
   const f = fixture();
-  const response = await f.route.POST(f.request(), {
-    params: Promise.resolve({ projectId: PROJECT_ID }),
-  });
+  const response = await f.route.POST(f.request(), { params: Promise.resolve({ projectId: PROJECT_ID }) });
 
   assert.equal(response.status, 200, JSON.stringify(response.body));
-  const write = f.documentWrites.at(-1);
-  assert.equal(write.kind, "insert");
+  assert.equal(f.rpcCalls.length, 1);
   const expected = createHash("sha256").update("Version one of the fixture content.\n").digest("hex");
-  assert.equal(write.values.content_hash, expected);
-  assert.equal(f.queueCalls.length, 1, "processing is queued for the finalized document");
+  assert.equal(f.rpcCalls[0].p_content_hash, expected);
+  assert.equal(f.rpcCalls[0].p_storage_path, STORAGE_PATH);
+  assert.equal(f.rpcCalls[0].p_attempt_id, "55555555-5555-4555-8555-555555555555");
+  assert.equal(response.body.documentId, "doc-1");
+  assert.equal(f.documentsTouched(), false, "the handler never writes the document outside the RPC");
 });
 
-test("retry on the same document id stores the hash of the NEW object content", async () => {
+test("two uploads of the same name and size with different bytes hash differently", async () => {
+  const first = fixture({ objectBytes: Buffer.from("AAAA same length\n") });
+  const second = fixture({ objectBytes: Buffer.from("BBBB same length\n") });
+  await first.route.POST(first.request(), { params: Promise.resolve({ projectId: PROJECT_ID }) });
+  await second.route.POST(second.request(), { params: Promise.resolve({ projectId: PROJECT_ID }) });
+
+  assert.equal(first.rpcCalls[0].p_file_size, second.rpcCalls[0].p_file_size);
+  assert.notEqual(first.rpcCalls[0].p_content_hash, second.rpcCalls[0].p_content_hash);
+});
+
+test("an overlapping finalize that observes an active job returns its canonical document", async () => {
   const f = fixture({
-    existingDocument: { id: "doc-1", processing_status: "uploaded" },
+    rpcResult: { document_id: "doc-active", job_id: "job-active", queued: true, processing_status: "processing", created: false },
   });
-  f.setObjectContent("Version two, entirely different content.\n");
-  const response = await f.route.POST(f.request(), {
-    params: Promise.resolve({ projectId: PROJECT_ID }),
-  });
-
+  const response = await f.route.POST(f.request(), { params: Promise.resolve({ projectId: PROJECT_ID }) });
   assert.equal(response.status, 200, JSON.stringify(response.body));
-  const write = f.documentWrites.find((entry) => entry.kind === "update");
-  assert.ok(write, "the retried document row is updated in place");
-  const expected = createHash("sha256")
-    .update("Version two, entirely different content.\n")
-    .digest("hex");
-  assert.equal(write.values.content_hash, expected);
-  assert.notEqual(write.values.content_hash, createHash("sha256").update("Version one of the fixture content.\n").digest("hex"));
+  assert.equal(response.body.documentId, "doc-active");
+  assert.equal(response.body.processingStatus, "queued");
 });
 
-test("finalize does not persist when the stored object cannot be verified", async () => {
-  const f = fixture({ objectMissing: true });
-  const response = await f.route.POST(f.request(), {
-    params: Promise.resolve({ projectId: PROJECT_ID }),
+test("a replayed finalize of a terminal attempt is idempotent, not stuck", async () => {
+  const f = fixture({
+    rpcResult: { document_id: "doc-1", job_id: "job-1", queued: false, processing_status: "completed", created: false },
   });
+  const response = await f.route.POST(f.request(), { params: Promise.resolve({ projectId: PROJECT_ID }) });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.equal(response.body.documentId, "doc-1");
+  assert.ok(response.body.processingStatus);
+});
+
+test("finalize maps a changed-content attempt to a conflict", async () => {
+  const f = fixture({ rpcError: { message: "This upload attempt was already finalized with different content." } });
+  const response = await f.route.POST(f.request(), { params: Promise.resolve({ projectId: PROJECT_ID }) });
   assert.equal(response.status, 409);
-  assert.deepEqual(f.documentWrites, []);
+});
+
+test("finalize does not call the RPC when the stored object cannot be verified", async () => {
+  const f = fixture({ objectMissing: true });
+  const response = await f.route.POST(f.request(), { params: Promise.resolve({ projectId: PROJECT_ID }) });
+  assert.equal(response.status, 409);
+  assert.deepEqual(f.rpcCalls, []);
 });

@@ -11,7 +11,12 @@ import { SectionCard } from "@/components/ui/section-card";
 import { documentTypeLabels, documentTypes } from "@/features/documents/lib/constants";
 import { evidenceFileAccept, maxEvidenceFileSizeBytes } from "@/features/documents/lib/file-types";
 
-import { matchRetryCandidates, normalizeArchiveMemberResults, planSubmissionRows, type ArchiveMemberResult, type RetryCandidate } from "@/features/documents/lib/upload-batch";
+import {
+  classifyIncomingFileVersion,
+  normalizeArchiveMemberResults,
+  planSubmissionRows,
+  type ArchiveMemberResult,
+} from "@/features/documents/lib/upload-batch";
 import { requestJson } from "@/features/documents/lib/request-json";
 const maxFileSizeLabel = `${Math.round(maxEvidenceFileSizeBytes / 1024 / 1024)} MiB`;
 type UploadMode = "bulk" | "single";
@@ -38,6 +43,7 @@ type UploadResponse = {
   contentType?: string;
   documentId?: string;
   submissionId?: string;
+  attemptId?: string;
   batchId?: string;
   manifest?: unknown;
   retryAvailable?: boolean;
@@ -46,10 +52,10 @@ type UploadResponse = {
 
 export function UploadDocumentForm({
   projectId,
-  retryCandidates = [],
+  existingDocuments = [],
 }: {
   projectId: string;
-  retryCandidates?: RetryCandidate[];
+  existingDocuments?: ReadonlyArray<{ id: string; fileName: string; contentHash?: string | null }>;
 }) {
   const router = useRouter();
   const [items, setItems] = useState<UploadItem[]>([]);
@@ -59,6 +65,7 @@ export function UploadDocumentForm({
   const [dragActive, setDragActive] = useState(false);
   const [fileSummary, setFileSummary] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadedDocsRef = useRef<Array<{ fileName: string; contentHash: string | null }>>([]);
   const failedItems = items.filter((item) => item.status === "failed");
 
   function updateItem(id: string, patch: Partial<UploadItem>) {
@@ -71,10 +78,15 @@ export function UploadDocumentForm({
       const isArchive = item.file.name.toLowerCase().endsWith(".zip");
       let prepared = item.prepared;
       let documentId = item.documentId;
-      if (!prepared) {
+      let submissionId = item.submissionId;
+      if (!prepared || !item.uploadedToStorage) {
         prepared = await requestJson<UploadResponse>(`/api/projects/${projectId}/documents/upload/prepare`, {
-          submissionId: item.submissionId,
+          submissionId,
           documentId,
+          // Only an explicit retry of this item carries its attempt id; a new
+          // selection never inherits the identity of an earlier file.
+          attemptId: prepared?.attemptId,
+          uploadId: prepared ? undefined : item.id,
           fileName: item.file.name,
           fileSize: item.file.size,
           mimeType: item.file.type,
@@ -87,7 +99,8 @@ export function UploadDocumentForm({
           throw new Error(prepared.message ?? "Unggahan tidak dapat diotorisasi.");
         }
         documentId = prepared.documentId;
-        updateItem(item.id, { prepared, documentId });
+        submissionId = prepared.submissionId ?? submissionId;
+        updateItem(item.id, { prepared, documentId, submissionId });
       }
       if (!item.uploadedToStorage) {
         try {
@@ -98,13 +111,15 @@ export function UploadDocumentForm({
             try {
               await requestJson<UploadResponse>(`/api/projects/${projectId}/documents/upload/fail`, {
                 documentId,
-                submissionId: item.submissionId,
+                submissionId,
+                storagePath: prepared.storagePath,
               });
             } catch {
               // Keep retry available when the status write is temporarily unavailable.
             }
           }
-          updateItem(item.id, { prepared: undefined });
+          // The prepared attempt stays on the item so the retry is fenced to
+          // this attempt instead of becoming a new one.
           throw new Error("Unggahan terputus. Ulangi file ini.");
         }
       }
@@ -112,7 +127,7 @@ export function UploadDocumentForm({
       if (isArchive) {
         const importRequest = requestJson<UploadResponse>(`/api/projects/${projectId}/documents/upload/import-archive`, {
           storagePath: prepared.storagePath,
-          submissionId: item.submissionId,
+          submissionId,
           fileName: item.file.name,
           fileSize: item.file.size,
         });
@@ -121,7 +136,8 @@ export function UploadDocumentForm({
       } else {
         completed = await requestJson<UploadResponse>(`/api/projects/${projectId}/documents/upload`, {
           storagePath: prepared.storagePath,
-          submissionId: item.submissionId,
+          submissionId,
+          attemptId: prepared.attemptId,
           fileName: item.file.name,
           fileSize: item.file.size,
           mimeType: prepared.contentType ?? item.file.type,
@@ -146,11 +162,26 @@ export function UploadDocumentForm({
         if (!completed.ok || !completed.processingStatus) {
           throw new Error(completed.message ?? "File terunggah, tetapi tidak dapat ditambahkan ke proyek.");
         }
+        const fileHash = await computeFileSha256(item.file);
+        const versionMatch = classifyIncomingFileVersion(item.file.name, fileHash, [
+          ...existingDocuments,
+          ...uploadedDocsRef.current,
+        ]);
+        uploadedDocsRef.current.push({ fileName: item.file.name, contentHash: fileHash });
+        const message = completed.processingStatus === "queued"
+          ? versionMatch.contentRelation === "updated_content"
+            ? "Versi baru tersimpan (nama file sama, isi berbeda) — masuk antrean analisis."
+            : versionMatch.contentRelation === "identical_content"
+              ? "Terunggah (isi identik dengan file sebelumnya) — masuk antrean analisis."
+              : "Terunggah dan masuk antrean analisis."
+          : versionMatch.contentRelation === "updated_content"
+            ? "Versi baru tersimpan (nama file sama, isi berbeda) dan disimpan untuk ditinjau."
+            : "Terunggah dan disimpan untuk ditinjau.";
         updateItem(item.id, {
           documentId: completed.documentId ?? documentId,
           status: completed.processingStatus,
           progress: 100,
-          message: completed.processingStatus === "queued" ? "Terunggah dan masuk antrean analisis." : "Terunggah dan disimpan untuk ditinjau.",
+          message,
         });
       }
       router.refresh();
@@ -178,8 +209,7 @@ export function UploadDocumentForm({
     setSubmissionError(null);
     setPending(true);
     try {
-      const matches = matchRetryCandidates(files, retryCandidates);
-      const { needsRegularBatch, needsZipRow } = planSubmissionRows(files.map((file) => file.name), matches);
+      const { needsRegularBatch, needsZipRow } = planSubmissionRows(files.map((file) => file.name));
       const needsAnyBatch = needsRegularBatch || needsZipRow.some(Boolean);
       const batch: UploadResponse = needsAnyBatch
         ? await requestJson<UploadResponse>(`/api/projects/${projectId}/documents/submissions`, {})
@@ -192,17 +222,15 @@ export function UploadDocumentForm({
         return requestJson<UploadResponse>(`/api/projects/${projectId}/documents/submissions`, { batchId: batch.batchId });
       }));
       const selected = files.map((file, index) => {
-        const candidate = matches[index];
         const isZip = file.name.toLowerCase().endsWith(".zip");
         const zipSubmissionId = needsZipRow[index] ? zipBatches[index]?.submissionId : undefined;
-        const ownSubmissionId = isZip ? candidate?.submissionId ?? zipSubmissionId : candidate?.submissionId ?? batch.submissionId;
+        const ownSubmissionId = isZip ? zipSubmissionId : batch.submissionId;
         if (!ownSubmissionId) throw new Error("Tidak dapat memulai submisi arsip. Coba lagi.");
         return {
           id: crypto.randomUUID(),
           file,
           status: "uploading" as const,
           progress: 0,
-          documentId: candidate?.documentId,
           submissionId: ownSubmissionId,
           metadata,
         };
@@ -361,6 +389,16 @@ export function UploadDocumentForm({
   );
 }
 
+
+async function computeFileSha256(file: File): Promise<string | null> {
+  try {
+    if (!globalThis.crypto?.subtle) return null;
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
+}
 
 function uploadToStorage(file: File, prepared: UploadResponse, onProgress: (progress: number) => void): Promise<void> {
   const { promise, resolve, reject } = Promise.withResolvers<void>();

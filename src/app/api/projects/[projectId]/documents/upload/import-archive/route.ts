@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import JSZip from "jszip";
 import { NextResponse, type NextRequest } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 import {
   isProcessableEvidenceFile,
@@ -14,7 +15,6 @@ import { canManageProject } from "@/features/projects/lib/roles";
 import { hasEvidenceSignature, inspectZipDirectory, isSafeArchiveMemberPath, markDuplicateContent, maxArchiveMembers, maxExpandedArchiveBytes, readZipMember, verifyZipMemberChecksum } from "@/features/documents/lib/zip-safety";
 import { archiveSizePreflight } from "@/features/documents/lib/archive-size";
 import { latestActiveParseJob } from "@/features/documents/lib/job-state";
-import { archiveReplacementSubmission } from "@/features/documents/lib/upload-batch";
 
 type MemberOutcome = {
   index: number;
@@ -37,6 +37,7 @@ type ArchiveManifest = {
   cleanupPaths?: string[];
   status?: string;
   cleanupError?: string;
+  completedStoragePath?: string;
 };
 
 export async function POST(
@@ -67,8 +68,11 @@ export async function POST(
       .eq("project_id", projectId)
       .eq("created_by", user.id)
       .maybeSingle();
-    if (!cleanupSubmission) return NextResponse.json({ message: "Evidence submission not found." }, { status: 404 });
+    if (!cleanupSubmission) return NextResponse.json({ message: "Evidence submission was not found in this project." }, { status: 404 });
     const cleanupManifest = parseManifest(cleanupSubmission.archive_manifest);
+    if (cleanupManifest?.status === "complete") {
+      return NextResponse.json({ ok: true, status: "complete", submissionId });
+    }
     const cleanupPath = cleanupSubmission.archive_storage_path;
     if (
       !cleanupManifest ||
@@ -79,17 +83,25 @@ export async function POST(
     ) {
       return NextResponse.json({ message: "There is no terminal archive cleanup to retry." }, { status: 409 });
     }
+    const claim = await claimArchive(supabase, {
+      projectId,
+      submissionId,
+      storagePath: cleanupPath,
+      fingerprint: cleanupManifest.fingerprint,
+      retryMemberIdentity: null,
+    });
+    if (!claim.ok) return claim.error;
     const cleaned = await discardArchive(
       supabase,
       projectId,
       submissionId,
-      cleanupSubmission.archive_name ?? "archive.zip",
       cleanupPath,
-      cleanupManifest,
+      claim.manifest,
+      claim.attemptToken,
     );
     if (!cleaned) {
       return NextResponse.json({
-        message: cleanupManifest.cleanupError ?? "Archive cleanup is still pending. Retry cleanup.",
+        message: claim.manifest.cleanupError ?? "Archive cleanup is still pending. Retry cleanup.",
         cleanupPending: true,
       }, { status: 503 });
     }
@@ -105,7 +117,7 @@ export async function POST(
       .eq("created_by", user.id)
       .maybeSingle();
     const retryManifest = parseManifest(retrySubmission?.archive_manifest);
-    if (!retrySubmission) return NextResponse.json({ message: "Evidence submission not found." }, { status: 404 });
+    if (!retrySubmission) return NextResponse.json({ message: "Evidence submission was not found in this project." }, { status: 404 });
     if (
       !retryManifest ||
       retryManifest.status !== "retry_required" ||
@@ -132,9 +144,15 @@ export async function POST(
     .eq("id", submissionId)
     .eq("project_id", projectId)
     .eq("created_by", user.id)
-    .eq("archive_storage_path", storagePath)
     .maybeSingle();
-  if (!submission) return NextResponse.json({ message: "Evidence submission not found." }, { status: 404 });
+  if (!submission) return NextResponse.json({ message: "Evidence submission was not found in this project." }, { status: 404 });
+  const previous = parseManifest(submission.archive_manifest);
+  if (previous?.status === "complete" && previous.completedStoragePath === storagePath) {
+    return NextResponse.json({ ok: true, manifest: previous, submissionId });
+  }
+  if (submission.archive_storage_path !== storagePath) {
+    return lostOwnershipResponse(submissionId);
+  }
 
   const pathParts = storagePath.split("/");
   const objectName = pathParts.pop();
@@ -160,43 +178,34 @@ export async function POST(
   fileSize = storedSize;
   const archiveBytes = Buffer.from(await archive.arrayBuffer());
   const fingerprint = createHash("sha256").update(archiveBytes).digest("hex");
-  let previous = parseManifest(submission.archive_manifest);
   if (previous && previous.fingerprint !== fingerprint) {
-    const previousArchivePath = previous.cleanupPaths?.at(-1) ?? null;
-    const { data: replacement, error: replacementError } = await supabase
-      .from("document_upload_submissions")
-      .insert(archiveReplacementSubmission(projectId, user.id, submission.batch_id))
-      .select("id")
-      .single();
+    // The stored archive is not the one this manifest describes. Retire the
+    // previous lineage onto its own submission in one transaction before any
+    // import work, so a losing request cannot split the history.
+    const { data: replacement, error: replacementError } = await supabase.rpc("replace_archive_submission", {
+      p_project_id: projectId,
+      p_submission_id: submissionId,
+      p_expected_storage_path: storagePath,
+      p_expected_fingerprint: previous.fingerprint,
+      p_archive_name: archiveName,
+      p_new_storage_path: storagePath,
+    });
     if (replacementError || !replacement) {
-      return NextResponse.json({ message: "Could not start a replacement archive submission." }, { status: 500 });
+      return archiveClaimError(replacementError?.message ?? "", submissionId);
     }
-    const remainingCleanupPaths = previousArchivePath
-      ? previous.cleanupPaths?.filter((path) => path !== previousArchivePath) ?? []
-      : previous.cleanupPaths ?? [];
-    const { error: oldSubmissionError } = await supabase
-      .from("document_upload_submissions")
-      .update({
-        archive_storage_path: previousArchivePath,
-        archive_manifest: { ...previous, cleanupPaths: remainingCleanupPaths },
-      })
-      .eq("id", submissionId)
-      .eq("project_id", projectId);
-    const { error: replacementUpdateError } = await supabase
-      .from("document_upload_submissions")
-      .update({ archive_name: archiveName, archive_storage_path: storagePath, archive_manifest: null })
-      .eq("id", replacement.id)
-      .eq("project_id", projectId);
-    if (oldSubmissionError || replacementUpdateError) {
-      return NextResponse.json({ message: "Could not switch to the replacement archive submission." }, { status: 500 });
-    }
-    submissionId = replacement.id;
-    previous = null;
+    submissionId = String(replacement);
   }
-  const manifest: ArchiveManifest = previous ?? { fingerprint, members: [] };
-  manifest.status = "processing";
-  const { error: startError } = await saveManifest(supabase, projectId, submissionId, archiveName, storagePath, manifest);
-  if (startError) return NextResponse.json({ message: "Could not start archive processing. Retry the import." }, { status: 500 });
+
+  const claim = await claimArchive(supabase, {
+    projectId,
+    submissionId,
+    storagePath,
+    fingerprint,
+    retryMemberIdentity,
+  });
+  if (!claim.ok) return claim.error;
+  const manifest: ArchiveManifest = claim.manifest;
+  const attemptToken = claim.attemptToken;
 
   let zip: JSZip;
   try {
@@ -209,10 +218,14 @@ export async function POST(
         ? "Encrypted or ZIP64 archives are not supported."
         : "Archive is corrupt or uses an unsupported ZIP format.";
     const rejected = [{ index: 0, identity: "0:archive", displayPath: archiveName, status: "rejected" as const, reason }];
-    const rejectedManifest = { fingerprint, members: rejected, cleanupPaths: previous?.cleanupPaths ?? [], status: "cleanup_pending", cleanupError: "Archive validation is complete; temporary Storage cleanup is pending." };
-    const { error: saveError } = await saveManifest(supabase, projectId, submissionId, archiveName, storagePath, rejectedManifest);
-    if (saveError) return NextResponse.json({ message: "Could not save archive results. Retry the import." }, { status: 500 });
-    const cleaned = await discardArchive(supabase, projectId, submissionId, archiveName, storagePath, rejectedManifest);
+    const rejectedManifest: ArchiveManifest = {
+      fingerprint,
+      members: rejected,
+      cleanupPaths: manifest.cleanupPaths ?? [],
+      status: "cleanup_pending",
+      cleanupError: "Archive validation is complete; temporary Storage cleanup is pending.",
+    };
+    const cleaned = await discardArchive(supabase, projectId, submissionId, storagePath, rejectedManifest, attemptToken);
     if (!cleaned) return NextResponse.json({ message: rejectedManifest.cleanupError, manifest: rejectedManifest, cleanupPending: true, submissionId }, { status: 503 });
     return NextResponse.json({ ok: true, manifest: rejected, submissionId });
   }
@@ -267,8 +280,9 @@ export async function POST(
     }
     if (reason) {
       setMember(manifest, { index, identity, displayPath: sanitizeDisplayPath(normalizedName), status: "rejected", reason });
-      const { error: saveError } = await saveManifest(supabase, projectId, submissionId, archiveName, storagePath, manifest);
-      if (saveError) return NextResponse.json({ message: "Could not save archive results. Retry the import." }, { status: 500 });
+      if (!(await saveManifest(supabase, projectId, submissionId, attemptToken, manifest))) {
+        return lostOwnershipResponse(submissionId);
+      }
       continue;
     }
     const { data: knownDocument } = await supabase
@@ -312,8 +326,9 @@ export async function POST(
             : "Same filename as another archive member.",
         } : {}),
       });
-      const { error: saveError } = await saveManifest(supabase, projectId, submissionId, archiveName, storagePath, manifest);
-      if (saveError) return NextResponse.json({ message: "Could not save archive results. Retry the import." }, { status: 500 });
+      if (!(await saveManifest(supabase, projectId, submissionId, attemptToken, manifest))) {
+        return lostOwnershipResponse(submissionId);
+      }
       continue;
     }
     let memberStoragePath: string | null = null;
@@ -331,8 +346,9 @@ export async function POST(
           status: "rejected",
           reason: "File content does not match a supported evidence format.",
         });
-        const { error: saveError } = await saveManifest(supabase, projectId, submissionId, archiveName, storagePath, manifest);
-        if (saveError) return NextResponse.json({ message: "Could not save archive results. Retry the import." }, { status: 500 });
+        if (!(await saveManifest(supabase, projectId, submissionId, attemptToken, manifest))) {
+          return lostOwnershipResponse(submissionId);
+        }
         continue;
       }
       expandedBytes += bytes.byteLength;
@@ -353,7 +369,7 @@ export async function POST(
         .eq("file_name", fileName)
         .limit(1)
         .maybeSingle();
-      const processable = isProcessableEvidenceFile(new File([Uint8Array.from(bytes)], fileName, { type: memberMimeType }));
+      const processable = isProcessableEvidenceFile(new File([], fileName, { type: memberMimeType }));
       const { data: memberRecord, error: memberError } = await supabase.rpc(
         "create_document_with_job",
         {
@@ -375,9 +391,27 @@ export async function POST(
       );
       if (memberError || !memberRecord) throw new Error("document-create-failed");
       const memberPair = Array.isArray(memberRecord) ? memberRecord[0] : memberRecord;
-      const document = { id: String(memberPair.document_id) };
+      if (!memberPair?.document_id) throw new Error("document-create-failed");
+      // The RPC may have lost the race for this submission/member identity to
+      // a concurrent candidate with a different Storage path. It returns the
+      // canonical document; only our own losing candidate path is removed, and
+      // only after proving no document row references it.
+      const { data: canonical } = await supabase
+        .from("documents")
+        .select("id, storage_path, processing_status, file_size")
+        .eq("id", memberPair.document_id)
+        .eq("project_id", projectId)
+        .maybeSingle();
+      if (!canonical) throw new Error("document-create-failed");
+      if (canonical.storage_path !== memberStoragePath) {
+        const discarded = await discardOwnedCandidate(supabase, projectId, memberStoragePath);
+        if (!discarded.removed) {
+          manifest.cleanupPaths = [...new Set([...(manifest.cleanupPaths ?? []), memberStoragePath])];
+          manifest.cleanupError = "A superseded duplicate member object could not be removed; cleanup will retry.";
+        }
+      }
       const jobId = memberPair.job_id ? String(memberPair.job_id) : undefined;
-      const processingStatus = processable ? (memberPair.queued ? "queued" : "needs_review") : "needs_review";
+      const processingStatus = canonical.processing_status;
       const resultReason = processable && !memberPair.queued ? "Imported; analysis could not be queued." : undefined;
       setMember(manifest, {
         index,
@@ -385,8 +419,8 @@ export async function POST(
         displayPath: sanitizeDisplayPath(normalizedName),
         status: "accepted",
         ...(!processable ? { reason: "Retained as reference evidence; this format was not analyzed." } : {}),
-        size: bytes.byteLength,
-        documentId: document.id,
+        size: canonical.file_size ?? bytes.byteLength,
+        documentId: canonical.id,
         jobId,
         processingStatus,
         contentHash,
@@ -403,8 +437,10 @@ export async function POST(
       const memberError = error instanceof Error ? error.message : "";
       let cleanupError: string | undefined;
       if (memberStoragePath) {
-        const { error: removeError } = await supabase.storage.from("project-evidence").remove([memberStoragePath]);
-        if (removeError) {
+        const discarded = await discardOwnedCandidate(supabase, projectId, memberStoragePath);
+        if (discarded.referenced) {
+          // The canonical row already points at this object; never delete it.
+        } else if (!discarded.removed) {
           manifest.cleanupPaths = [...new Set([...(manifest.cleanupPaths ?? []), memberStoragePath])];
           manifest.cleanupError = "A temporary extracted member could not be removed; cleanup will retry.";
           cleanupError = manifest.cleanupError;
@@ -429,17 +465,19 @@ export async function POST(
       });
     }
 
-    const { error: saveError } = await saveManifest(supabase, projectId, submissionId, archiveName, storagePath, manifest);
-    if (saveError) return NextResponse.json({ message: "Could not save archive results. Retry the import." }, { status: 500 });
+    if (!(await saveManifest(supabase, projectId, submissionId, attemptToken, manifest))) {
+      return lostOwnershipResponse(submissionId);
+    }
   }
 
   const hasFailures = manifest.members.some((member) => member.status === "failed");
   manifest.status = hasFailures ? "retry_required" : "cleanup_pending";
   if (!hasFailures) manifest.cleanupError = "Archive results are saved; temporary Storage cleanup is pending.";
-  const { error: finalSaveError } = await saveManifest(supabase, projectId, submissionId, archiveName, storagePath, manifest);
-  if (finalSaveError) return NextResponse.json({ message: "Could not save archive results. Retry the import." }, { status: 500 });
+  if (hasFailures && !(await saveManifest(supabase, projectId, submissionId, attemptToken, manifest, true))) {
+    return lostOwnershipResponse(submissionId);
+  }
   if (!hasFailures) {
-    const cleaned = await discardArchive(supabase, projectId, submissionId, archiveName, storagePath, manifest);
+    const cleaned = await discardArchive(supabase, projectId, submissionId, storagePath, manifest, attemptToken);
     if (!cleaned) {
       return NextResponse.json({
         message: manifest.cleanupError ?? "Archive cleanup is pending. Retry cleanup.",
@@ -453,52 +491,116 @@ export async function POST(
   return NextResponse.json({ ok: true, manifest, retryAvailable: hasFailures, submissionId });
 }
 
+async function claimArchive(
+  supabase: SupabaseClient,
+  input: {
+    projectId: string;
+    submissionId: string;
+    storagePath: string;
+    fingerprint: string;
+    retryMemberIdentity: string | null;
+  },
+): Promise<{ ok: true; attemptToken: string; manifest: ArchiveManifest } | { ok: false; error: NextResponse }> {
+  const { data, error } = await supabase.rpc("claim_archive_import", {
+    p_project_id: input.projectId,
+    p_submission_id: input.submissionId,
+    p_storage_path: input.storagePath,
+    p_fingerprint: input.fingerprint,
+    p_retry_member_identity: input.retryMemberIdentity,
+  });
+  if (error) return { ok: false, error: archiveClaimError(error.message ?? "", input.submissionId) };
+  const record = (Array.isArray(data) ? data[0] : data) as { attempt_token?: string; manifest?: unknown } | undefined;
+  const manifest = parseManifest(record?.manifest);
+  if (!record?.attempt_token || !manifest) {
+    return { ok: false, error: archiveClaimError("", input.submissionId) };
+  }
+  return { ok: true, attemptToken: record.attempt_token, manifest };
+}
+
+function archiveClaimError(message: string, submissionId: string) {
+  const status = /not found/i.test(message)
+    ? 404
+    : /already in progress|no longer current|changed after|already started|not available for retry/i.test(message)
+      ? 409
+      : 500;
+  return NextResponse.json(
+    { message: status === 500 ? "Could not start archive processing. Retry the import." : message, submissionId },
+    { status },
+  );
+}
+
+function lostOwnershipResponse(submissionId: string) {
+  return NextResponse.json(
+    {
+      message: "This archive import was superseded by another request. Refresh the archive status and retry.",
+      submissionId,
+    },
+    { status: 409 },
+  );
+}
+
 async function discardArchive(
-  supabase: Awaited<ReturnType<typeof requireProjectMembership>>["supabase"],
+  supabase: SupabaseClient,
   projectId: string,
   submissionId: string,
-  archiveName: string,
   storagePath: string,
   manifest: ArchiveManifest,
+  attemptToken: string,
 ) {
   const paths = [...new Set([storagePath, ...(manifest.cleanupPaths ?? [])]
     .filter((path) => path.startsWith(`${projectId}/`)))];
   manifest.status = "cleanup_pending";
   manifest.cleanupError ??= "Archive results are saved; temporary Storage cleanup is pending.";
-  const { error: pendingSaveError } = await saveManifest(supabase, projectId, submissionId, archiveName, storagePath, manifest);
-  if (pendingSaveError) {
-    manifest.cleanupError = "Cleanup is pending, but its status could not be saved. Retry cleanup.";
+  if (!(await saveManifest(supabase, projectId, submissionId, attemptToken, manifest))) {
+    manifest.cleanupError = "Cleanup is pending, but its ownership could not be confirmed. Retry cleanup.";
     return false;
   }
-  const { error: removeError } = await supabase.storage.from("project-evidence").remove(paths);
-  if (removeError) {
-    manifest.cleanupError = "Archive results are saved, but temporary Storage cleanup failed. Retry cleanup.";
-    await saveManifest(supabase, projectId, submissionId, archiveName, storagePath, manifest);
-    return false;
-  }
-  const { data, error: updateError } = await supabase
-    .from("document_upload_submissions")
-    .update({
-      archive_storage_path: null,
-      archive_manifest: { ...manifest, status: "complete", cleanupPaths: [], cleanupError: null },
-    })
-    .eq("id", submissionId)
+  const { data: owners, error: lookupError } = await supabase.from("documents")
+    .select("storage_path")
     .eq("project_id", projectId)
-    .eq("archive_storage_path", storagePath)
-    .select("id")
-    .maybeSingle();
-  if (updateError || !data) {
-    manifest.status = "cleanup_pending";
-    manifest.cleanupError = "Temporary Storage objects were removed, but the submission could not be cleared. Retry cleanup.";
-    await saveManifest(supabase, projectId, submissionId, archiveName, storagePath, manifest);
+    .in("storage_path", paths);
+  const canonicalPaths = new Set(owners?.map((owner) => owner.storage_path));
+  const unreferencedPaths = paths.filter((path) => !canonicalPaths.has(path));
+  const removal = !lookupError && unreferencedPaths.length
+    ? await supabase.storage.from("project-evidence").remove(unreferencedPaths)
+    : null;
+  if (lookupError || removal?.error) {
+    manifest.cleanupError = "Archive results are saved, but temporary Storage cleanup failed. Retry cleanup.";
+    await saveManifest(supabase, projectId, submissionId, attemptToken, manifest, true);
     return false;
   }
   manifest.status = "complete";
   manifest.cleanupPaths = [];
   manifest.cleanupError = undefined;
+  const { data, error } = await supabase.rpc("complete_archive_cleanup", {
+    p_project_id: projectId,
+    p_submission_id: submissionId,
+    p_attempt_token: attemptToken,
+    p_manifest: { ...manifest, status: "complete", cleanupPaths: [], cleanupError: null },
+  });
+  if (error || data !== true) {
+    manifest.status = "cleanup_pending";
+    manifest.cleanupError = "Temporary Storage objects were removed, but the submission could not be cleared. Retry cleanup.";
+    await saveManifest(supabase, projectId, submissionId, attemptToken, manifest, true);
+    return false;
+  }
   return true;
 }
 
+// A candidate object is owned by this request only while no document row
+// references it. Anything already canonical is left alone.
+async function discardOwnedCandidate(supabase: SupabaseClient, projectId: string, storagePath: string) {
+  const { data: owner, error: lookupError } = await supabase
+    .from("documents")
+    .select("id")
+    .eq("project_id", projectId)
+    .eq("storage_path", storagePath)
+    .maybeSingle();
+  if (owner) return { removed: false, referenced: true };
+  if (lookupError) return { removed: false, referenced: false };
+  const { error } = await supabase.storage.from("project-evidence").remove([storagePath]);
+  return { removed: !error, referenced: false };
+}
 
 async function hasValidOfficePackage(bytes: Buffer, fileName: string) {
   const extension = fileName.toLowerCase().split(".").at(-1);
@@ -518,7 +620,6 @@ async function hasValidOfficePackage(bytes: Buffer, fileName: string) {
     return false;
   }
 }
-
 
 function setMember(manifest: ArchiveManifest, member: MemberOutcome) {
   const index = manifest.members.findIndex((existing) => existing.index === member.index);
@@ -540,17 +641,21 @@ function parseManifest(value: unknown): ArchiveManifest | null {
 }
 
 async function saveManifest(
-  supabase: Awaited<ReturnType<typeof requireProjectMembership>>["supabase"],
+  supabase: SupabaseClient,
   projectId: string,
   submissionId: string,
-  archiveName: string,
-  storagePath: string,
+  attemptToken: string,
   manifest: ArchiveManifest,
+  releaseClaim = false,
 ) {
-  return supabase.from("document_upload_submissions")
-    .update({ archive_name: archiveName, archive_storage_path: storagePath, archive_manifest: manifest })
-    .eq("id", submissionId)
-    .eq("project_id", projectId);
+  const { data, error } = await supabase.rpc("save_archive_manifest", {
+    p_project_id: projectId,
+    p_submission_id: submissionId,
+    p_attempt_token: attemptToken,
+    p_manifest: manifest,
+    p_release_claim: releaseClaim,
+  });
+  return !error && data === true;
 }
 
 function sanitizeDisplayPath(name: string) {

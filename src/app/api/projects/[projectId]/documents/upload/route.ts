@@ -16,8 +16,15 @@ import {
 } from "@/features/documents/lib/file-types";
 import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canManageProject } from "@/features/projects/lib/roles";
-import { activeDocumentStatus } from "@/features/documents/lib/job-state";
 import { submissionMatchesProject } from "@/features/documents/lib/submission-scope";
+
+type FinalizeRecord = {
+  document_id: string;
+  job_id: string | null;
+  queued: boolean;
+  processing_status: string;
+  created: boolean;
+};
 
 export async function POST(
   request: NextRequest,
@@ -54,7 +61,7 @@ export async function POST(
     return NextResponse.json({ ok: false, message: "This file type is not supported." }, { status: 415 });
   }
 
-  const { supabase, user, membership } = await requireProjectMembership(projectId);
+  const { supabase, membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) {
     return NextResponse.json(
       { ok: false, message: "Your project role cannot upload evidence documents." },
@@ -114,9 +121,14 @@ export async function POST(
   const documentDate = parseOptionalDate(body.documentDate);
   const reportingPeriod = parseOptionalReportingPeriod(body.reportingPeriod);
   const workstream = parseOptionalWorkstream(body.workstream);
-  const title = (typeof body.title === "string" ? body.title.trim() : "") || titleFromFileName(fileName);
+  const title = (typeof body.title === "string" ? body.title.trim() : "") ||
+    fileName.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").trim() || fileName;
   const canProcessAutomatically = isProcessableEvidenceFile(new File([], fileName, { type: mimeType }));
   const submissionId = typeof body.submissionId === "string" ? body.submissionId : null;
+  const attemptId = typeof body.attemptId === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.attemptId)
+    ? body.attemptId
+    : null;
   if (submissionId) {
     const { data: submission, error: submissionError } = await supabase
       .from("document_upload_submissions")
@@ -129,104 +141,63 @@ export async function POST(
     }
   }
 
-  const { data: existing, error: existingError } = await supabase
-    .from("documents")
-    .select("id, processing_status")
-    .eq("project_id", projectId)
-    .eq("storage_path", storagePath)
-    .maybeSingle();
-  if (existingError) {
-    return NextResponse.json({ ok: false, message: "Could not check upload status." }, { status: 500 });
-  }
-  if (!existing && !submissionId) {
-    return NextResponse.json(
-      { ok: false, message: "A project upload submission is required to finalize new evidence." },
-      { status: 400 },
-    );
-  }
-  if (existing && existing.processing_status !== "uploaded") {
-    const { error: identityError } = await supabase
-      .from("documents")
-      .update({ content_hash: contentHash, file_size: fileSize })
-      .eq("id", existing.id)
-      .eq("project_id", projectId);
-    if (identityError) {
-      return NextResponse.json({ ok: false, message: "The uploaded file is stored, but its content identity could not be updated." }, { status: 500 });
-    }
-    return NextResponse.json({ ok: true, documentId: existing.id, processingStatus: existing.processing_status });
-  }
-
-  const values = {
-    content_hash: contentHash,
-    document_type: documentTypeHint ?? "unknown",
-    document_type_hint: documentTypeHint,
-    title,
-    file_name: fileName,
-    file_size: fileSize,
-    mime_type: mimeType,
-    document_date_hint: documentDate,
-    reporting_period_hint: reportingPeriod,
-    workstream_hint: workstream,
-    processing_status: canProcessAutomatically ? "uploaded" : "needs_review",
-    processing_error: canProcessAutomatically
+  // One transaction owns the identity write, the status transition, and the
+  // parse job. Overlapping finalize calls can neither regress the document to
+  // 'uploaded' nor leave a deduplicated job with a stuck document state.
+  const { data: finalized, error: finalizeError } = await supabase.rpc("finalize_document_upload", {
+    p_project_id: projectId,
+    p_submission_id: submissionId,
+    p_storage_path: storagePath,
+    p_file_name: fileName,
+    p_file_size: fileSize,
+    p_mime_type: mimeType,
+    p_content_hash: contentHash,
+    p_title: title,
+    p_document_type: documentTypeHint ?? "unknown",
+    p_document_type_hint: documentTypeHint,
+    p_document_date: documentDate,
+    p_reporting_period: reportingPeriod,
+    p_workstream: workstream,
+    p_process_automatically: canProcessAutomatically,
+    p_source: "upload",
+    p_attempt_id: attemptId,
+    p_process_error: canProcessAutomatically
       ? null
       : "File stored as reference evidence. Automated analysis supports PDF, TXT, CSV, DOCX, XLSX, PPTX, and image files.",
-  };
-  let documentId: string;
-  if (existing) {
-    documentId = existing.id;
-    const { error } = await supabase
-      .from("documents")
-      .update(values)
-      .eq("id", documentId)
-      .eq("project_id", projectId);
-    if (error) {
-      return NextResponse.json({ ok: false, message: "The uploaded file is stored, but its evidence record could not be updated." }, { status: 500 });
-    }
-  } else {
-    const { data, error } = await supabase
-      .from("documents")
-      .insert({
-        ...values,
-        project_id: projectId,
-        uploader_id: user.id,
-        submission_id: submissionId,
-        storage_path: storagePath,
-      })
-      .select("id")
-      .single();
-    if (error || !data) {
-      return NextResponse.json(
-        { ok: false, message: "The uploaded file is stored, but its evidence record could not be created. Retry completion." },
-        { status: 500 },
-      );
-    }
-    documentId = data.id;
+  });
+  if (finalizeError) {
+    return finalizeErrorResponse(finalizeError.message ?? "");
   }
-
-  if (!canProcessAutomatically) {
-    return NextResponse.json({ ok: true, documentId, processingStatus: "needs_review" });
-  }
-
-  const { data: queuedJob, error: queueError } = await supabase.rpc(
-    "queue_document_parse_job",
-    {
-      p_project_id: projectId,
-      p_document_id: documentId,
-      p_source: "upload",
-    },
-  );
-  if (queueError || !queuedJob) {
+  const record = (Array.isArray(finalized) ? finalized[0] : finalized) as FinalizeRecord | undefined;
+  if (!record?.document_id) {
     return NextResponse.json(
-      { ok: false, message: "The uploaded file is stored, but processing could not be queued. Retry completion." },
+      { ok: false, message: "The uploaded file is stored, but its evidence record could not be finalized. Retry completion." },
       { status: 500 },
     );
   }
-  const queueRecord = Array.isArray(queuedJob) ? queuedJob[0] : queuedJob;
-  const processingStatus = queueRecord?.queued ? "queued" : activeDocumentStatus([{ status: "queued" }]);
-  return NextResponse.json({ ok: true, documentId, processingStatus });
+
+  return NextResponse.json({
+    ok: true,
+    documentId: record.document_id,
+    processingStatus: record.job_id ? "queued" : "needs_review",
+  });
 }
 
-function titleFromFileName(fileName: string) {
-  return fileName.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").trim() || fileName;
+function finalizeErrorResponse(message: string) {
+  const status = /submission is required/i.test(message)
+    ? 400
+    : /no longer current|already finalized with different content|does not belong/i.test(message)
+      ? 409
+      : /not authorized/i.test(message)
+        ? 403
+        : 500;
+  return NextResponse.json(
+    {
+      ok: false,
+      message: status === 500
+        ? "The uploaded file is stored, but its evidence record could not be finalized. Retry completion."
+        : message,
+    },
+    { status },
+  );
 }
