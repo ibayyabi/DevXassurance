@@ -67,3 +67,6 @@ graphify-out/
 /.agents/
 .scratch/e2e-live-userflow/**/*.png
 .scratch/e2e-live-userflow/**/*.xlsx
+
+# Local PDF conversion
+/QA MIT - SCCIC.md
