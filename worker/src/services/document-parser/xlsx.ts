@@ -9,6 +9,7 @@ import {
   columnNumber,
   elementText,
   excelSerialToIsoDate,
+  isPercentNumberFormat,
   loadOfficePackage,
   parseXml,
   percentFormattedDisplayValue,
@@ -101,6 +102,7 @@ export async function parseXlsxDocument(
           .filter((cell) => cell.value || cell.formula || cell.formulaCacheStatus !== "not_formula"),
       })).filter((row) => row.cells.length);
       if (!rows.length) continue;
+      const sheetCurrencyHint = detectSheetCurrencyHint(rows.flatMap((row) => row.cells));
 
       const tables: typeof rows[] = [];
       for (const row of rows) {
@@ -293,6 +295,13 @@ export async function parseXlsxDocument(
 
         const headerCells = tableRows.slice(0, headerCount).flatMap((row) => row.cells);
         const headerLabels = [...headers.values()];
+        // A header that names its own currency outranks the sheet hint; either
+        // way the hint never overrides a cell's own format evidence.
+        const tableCurrencyHint = sheetCurrencyHint ??
+          headerLabels
+            .map((header) => detectCurrencyFromCostHeader(header, null))
+            .find((code): code is string => code !== null) ??
+          null;
         const formulaCellsForRow = (row: typeof tableRows[number]): FormulaCell[] =>
           row.cells.flatMap((cell) =>
             cell.formulaCacheStatus === "not_formula" ? [] : [{
@@ -470,6 +479,19 @@ export async function parseXlsxDocument(
                       ? ` (stored cached result: ${cell.value}; freshness not established)`
                       : "";
             const displayValue = percentFormattedDisplayValue(cell, isoDate) ?? cell.value;
+            // Currency is stamped only on a non-empty numeric cell whose format
+            // or monetary header settles it; date serials, text, and unresolved
+            // formula caches are never given a currency they cannot prove.
+            const currencyCode = !dateSerialCell &&
+              cell.value.trim() &&
+              !cell.textual &&
+              !(cell.numberFormat && isPercentNumberFormat(cell.numberFormat)) &&
+              Number.isFinite(Number(cell.value)) &&
+              !["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus)
+              ? detectCurrencyFromNumberFormat(cell.numberFormat) ??
+                detectCurrencyFromCostHeader(label ?? "", tableCurrencyHint)
+              : null;
+            const currencyTag = currencyCode ? ` [currency: ${currencyCode}]` : "";
             // Keep raw values and format/cache annotations attached to their cell
             // in canonical row text below. Model-visible text stays compact, and
             // each full cell citation remains a verbatim substring of its chunk.
@@ -488,7 +510,7 @@ export async function parseXlsxDocument(
                 : isFormula
                   ? ` [formula cache: ${formulaStatus}]`
                   : "";
-            const modelCellText = `${labelText}${compactValue}${compactFormat}`;
+            const modelCellText = `${labelText}${compactValue}${compactFormat}${currencyTag}`;
             return {
               text: `${modelCellText}${annotation}`,
               modelText: modelCellText,
@@ -503,6 +525,7 @@ export async function parseXlsxDocument(
                 rawValue: cell.value,
                 dateIso: isoDate ?? null,
                 numberFormat: cell.numberFormat ?? null,
+                currencyHint: currencyCode,
               } satisfies ParsedSourceCell,
             };
           });
@@ -672,10 +695,16 @@ async function readWorkbookNumberFormats(zip: ZipTextReader, parser: DOMParser) 
     ]),
   );
   // Built-in formats that change how a raw value must be read. Dates drive
-  // normalization; percent formats prove a stored fraction is a percentage.
-  // Every other built-in stays unrecognized so its number format is never
-  // guessed from the display.
+  // normalization; percent formats prove a stored fraction is a percentage;
+  // the currency and accounting IDs carry the sheet's own currency evidence
+  // (5-8 are dollars, 37-44 are thousands/accounting where only 42 and 44 add
+  // a dollar sign). Every other built-in stays unrecognized so its number
+  // format is never guessed from the display.
   const builtinFormats: Record<string, string> = {
+    "5": "$#,##0_);($#,##0)",
+    "6": "$#,##0_);[Red]($#,##0)",
+    "7": "$#,##0.00_);($#,##0.00)",
+    "8": "$#,##0.00_);[Red]($#,##0.00)",
     "9": "0%",
     "10": "0.00%",
     "14": "m/d/yy",
@@ -687,6 +716,14 @@ async function readWorkbookNumberFormats(zip: ZipTextReader, parser: DOMParser) 
     "20": "h:mm",
     "21": "h:mm:ss",
     "22": "m/d/yy h:mm",
+    "37": "#,##0_);(#,##0)",
+    "38": "#,##0_);[Red](#,##0)",
+    "39": "#,##0.00_);(#,##0.00)",
+    "40": "#,##0.00_);[Red](#,##0.00)",
+    "41": "_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"_);_(@_)",
+    "42": "_(\"$\"* #,##0_);_(\"$\"* \\(#,##0\\);_(\"$\"* \"-\"_);_(@_)",
+    "43": "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)",
+    "44": "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)",
   };
   return Array.from(styles.getElementsByTagNameNS("*", "cellXfs")[0]?.getElementsByTagNameNS("*", "xf") ?? [])
     .map((style) => {
@@ -697,6 +734,58 @@ async function readWorkbookNumberFormats(zip: ZipTextReader, parser: DOMParser) 
         date: Boolean(format && /[yd]/i.test(format.replace(/"[^"]*"|\[[^\]]*\]/g, ""))),
       };
     });
+}
+
+// Currency evidence from a cell's number format. Rupiah runs first because
+// `_-[$Rp-421]* #,##0.00_-` carries a literal `$` inside its bracket token;
+// bracket tokens are stripped before the dollar test so they are never read as
+// USD. Quoted literals stay in the scan (`_("Rp."* #,##0_)` is rupiah).
+export function detectCurrencyFromNumberFormat(formatCode: string | undefined): string | null {
+  if (!formatCode) return null;
+  const code = formatCode.replace(/\\(.)/g, "$1");
+  for (const token of code.match(/\[\$[^\]]*\]/g) ?? []) {
+    if (/^\[\$(?:Rp|IDR)(?:-[^\]]*)?\]/i.test(token)) return "IDR";
+    if (/^\[\$(?:USD|US\$|\$)(?:-[^\]]*)?\]/i.test(token)) return "USD";
+    if (/^\[\$€(?:-[^\]]*)?\]/.test(token)) return "EUR";
+    if (/^\[\$£(?:-[^\]]*)?\]/.test(token)) return "GBP";
+  }
+  const bare = code.replace(/\[[^\]]*\]/g, "");
+  if (/(?:^|[^A-Za-z])Rp\.?(?![A-Za-z])/i.test(bare) || /\bIDR\b/i.test(bare)) return "IDR";
+  if (/\$/.test(bare) || /\bUSD\b/i.test(bare)) return "USD";
+  if (/€/.test(bare) || /\bEUR\b/i.test(bare)) return "EUR";
+  if (/£/.test(bare) || /\bGBP\b/i.test(bare)) return "GBP";
+  return null;
+}
+
+// A header that names a currency decides on its own. Otherwise a monetary
+// column in a sheet whose formats settle one currency inherits it; a counting
+// column ("Jumlah Komponen") never does, and a non-monetary header never does.
+const MONETARY_COST_HEADER =
+  /(?:harga\s+satuan|hps|harga\s+perkiraan\s+sendiri|nilai\s+kontrak|biaya|anggaran|pemasukan|pengeluaran|total\s+(?:harga|biaya|anggaran|nilai)|cost|budget|price|amount)/i;
+const NON_MONETARY_COST_HEADER =
+  /(?:jumlah\s+(?:komponen|item|unit|hari)|bobot|persen|%|qty|quantity|volume|durasi)/i;
+
+export function detectCurrencyFromCostHeader(
+  header: string,
+  sheetCurrencyHint: string | null,
+): string | null {
+  const explicit = detectCurrencyFromNumberFormat(header);
+  if (explicit) return explicit;
+  if (!sheetCurrencyHint) return null;
+  if (!MONETARY_COST_HEADER.test(header)) return null;
+  if (NON_MONETARY_COST_HEADER.test(header)) return null;
+  return sheetCurrencyHint;
+}
+
+// The sheet's own currency evidence is the single currency its number formats
+// agree on; mixed or absent evidence leaves the hint null so nothing is guessed.
+function detectSheetCurrencyHint(cells: WorkbookCell[]): string | null {
+  const codes = new Set<string>();
+  for (const cell of cells) {
+    const code = detectCurrencyFromNumberFormat(cell.numberFormat);
+    if (code) codes.add(code);
+  }
+  return codes.size === 1 ? [...codes][0] : null;
 }
 
 async function readWorkbookSheets(zip: ZipTextReader, parser: DOMParser) {

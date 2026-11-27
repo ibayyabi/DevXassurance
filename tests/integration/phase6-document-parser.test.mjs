@@ -26,11 +26,15 @@ const findTarget = (suffix) => {
   throw new Error(`compiled module not found: ${suffix}`);
 };
 const parserModule = findTarget("document-parser.ts");
+const xlsxModule = findTarget("document-parser/xlsx.ts");
 const zipSafetyModule = findTarget("zip-safety.ts");
 let parseDocumentBuffer;
 let hasEvidenceSignature;
+let detectCurrencyFromNumberFormat;
+let detectCurrencyFromCostHeader;
 try {
   ({ parseDocumentBuffer } = await import(pathToFileURL(parserModule).href));
+  ({ detectCurrencyFromNumberFormat, detectCurrencyFromCostHeader } = await import(pathToFileURL(xlsxModule).href));
   ({ hasEvidenceSignature } = await import(pathToFileURL(zipSafetyModule).href));
 } finally {
   for (const { target } of compiled.values()) {
@@ -1308,4 +1312,95 @@ test("XLSX propagates shared formulas to follower cells while preserving absolut
   assert.equal(formulas.get("E7")?.formula, 'IF(D7="","",D7-C7)');
   assert.equal(formulas.get("E7")?.formulaCacheStatus, "cached_value");
   assert.equal(formulas.get("G6")?.formula, `IF('PM Summary'!$B$5="","M1",'PM Summary'!$B$5)`);
+});
+
+test("currency detection reads custom and built-in number formats without a false dollar", () => {
+  assert.equal(detectCurrencyFromNumberFormat('_("Rp."* #,##0_)'), "IDR");
+  assert.equal(detectCurrencyFromNumberFormat("_-[$Rp-421]* #,##0.00_-"), "IDR");
+  assert.equal(detectCurrencyFromNumberFormat("$#,##0"), "USD");
+  assert.equal(detectCurrencyFromNumberFormat("[$USD-409] #,##0.00"), "USD");
+  assert.equal(detectCurrencyFromNumberFormat("[$$-409] #,##0.00"), "USD");
+  assert.equal(detectCurrencyFromNumberFormat("[$€-407] #,##0.00"), "EUR");
+  assert.equal(detectCurrencyFromNumberFormat("[$£-809] #,##0.00"), "GBP");
+  assert.equal(detectCurrencyFromNumberFormat("#,##0"), null);
+  assert.equal(detectCurrencyFromNumberFormat("0.00%"), null);
+  assert.equal(detectCurrencyFromNumberFormat("m/d/yy"), null);
+  assert.equal(detectCurrencyFromNumberFormat(undefined), null);
+
+  assert.equal(detectCurrencyFromCostHeader("HPS (Harga Perkiraan Sendiri)", "IDR"), "IDR");
+  assert.equal(detectCurrencyFromCostHeader("Total Biaya", "USD"), "USD");
+  assert.equal(detectCurrencyFromCostHeader("Harga Satuan (USD)", "IDR"), "USD");
+  assert.equal(detectCurrencyFromCostHeader("Jumlah Komponen", "IDR"), null);
+  assert.equal(detectCurrencyFromCostHeader("Amount", null), null);
+});
+
+function costWorkbook(stylesXml, rowsXml) {
+  return makeZip({
+    "xl/workbook.xml": `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><workbookPr date1904="0"/><sheets><sheet name="Cost" sheetId="1"/></sheets></workbook>`,
+    "xl/styles.xml": `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${stylesXml}</styleSheet>`,
+    "xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowsXml}</sheetData></worksheet>`,
+  });
+}
+
+function cellReferenceOf(result, cell) {
+  return result.chunks
+    .flatMap((chunk) => chunk.sourceReferences ?? [])
+    .find(
+      (reference) =>
+        reference.sourceLocation?.cellRangeStart === cell &&
+        reference.sourceLocation?.cellRangeEnd === cell,
+    );
+}
+
+test("XLSX stamps currency only on non-empty numeric cells and keeps the raw number format", async () => {
+  const result = await parseDocumentBuffer(
+    "costs.xlsx",
+    await costWorkbook(
+      `<numFmts count="1"><numFmt numFmtId="164" formatCode="_-[$Rp-421]* #,##0.00_-"/></numFmts><cellXfs><xf numFmtId="164"/><xf numFmtId="5"/><xf numFmtId="37"/><xf numFmtId="0"/></cellXfs>`,
+      `<row r="1">${inlineCell("A1", "Harga Satuan")}${inlineCell("B1", "Harga")}${inlineCell("C1", "Jumlah Komponen")}${inlineCell("D1", "Keterangan")}${inlineCell("E1", "Catatan")}</row>` +
+        `<row r="2"><c r="A2" s="0"><v>1500000</v></c><c r="B2" s="1"><v>1200</v></c><c r="C2" s="2"><v>12</v></c><c r="D2" s="0"/><c r="E2" s="3"><v>7</v></c></row>`,
+    ),
+  );
+  assert.equal(result.ok, true, result.ok ? undefined : result.errorMessage);
+  if (!result.ok) return;
+
+  const rupiah = cellReferenceOf(result, "A2");
+  assert.equal(rupiah.cell.currencyHint, "IDR");
+  assert.match(rupiah.text, /\[currency: IDR\]/);
+  assert.match(rupiah.text, /\[raw value: 1500000; number format: _-\[\$Rp-421\]\* #,##0\.00_-\]/);
+  assert.match(result.chunks.map((chunk) => chunk.chunkText).join("\n"), /Harga Satuan: 1500000 .*\[currency: IDR\]/);
+
+  // Built-in format id 5 is a dollar format, so it never falls back to Rp.
+  const dollars = cellReferenceOf(result, "B2");
+  assert.equal(dollars.cell.currencyHint, "USD");
+  assert.match(dollars.text, /\[currency: USD\]/);
+
+  // A counting column and a plain general cell carry no currency, and the
+  // styled-but-empty cell is not emitted at all.
+  assert.equal(cellReferenceOf(result, "C2").cell.currencyHint, null);
+  assert.doesNotMatch(cellReferenceOf(result, "C2").text, /currency:/);
+  assert.doesNotMatch(cellReferenceOf(result, "E2").text, /currency:/);
+  assert.equal(cellReferenceOf(result, "D2"), undefined);
+});
+
+test("XLSX inherits the sheet currency only for a monetary header", async () => {
+  const result = await parseDocumentBuffer(
+    "hps.xlsx",
+    await costWorkbook(
+      `<numFmts count="1"><numFmt numFmtId="164" formatCode="[$Rp-421] #,##0"/></numFmts><cellXfs><xf numFmtId="164"/><xf numFmtId="37"/></cellXfs>`,
+      `<row r="1">${inlineCell("A1", "Harga Satuan")}${inlineCell("B1", "HPS (Harga Perkiraan Sendiri)")}${inlineCell("C1", "Jumlah Komponen")}</row>` +
+        `<row r="2"><c r="A2" s="0"><v>1000</v></c><c r="B2" s="1"><v>2000</v></c><c r="C2" s="1"><v>3</v></c><c r="D2" s="1"/></row>`,
+    ),
+  );
+  assert.equal(result.ok, true, result.ok ? undefined : result.errorMessage);
+  if (!result.ok) return;
+
+  assert.equal(cellReferenceOf(result, "A2").cell.currencyHint, "IDR");
+  const hps = cellReferenceOf(result, "B2");
+  assert.equal(hps.cell.currencyHint, "IDR");
+  assert.match(hps.text, /\[currency: IDR\]/);
+  assert.match(hps.text, /number format: #,##0_\);\(#,##0\)/);
+  assert.equal(cellReferenceOf(result, "C2").cell.currencyHint, null);
+  assert.doesNotMatch(cellReferenceOf(result, "C2").text, /currency:/);
+  assert.equal(cellReferenceOf(result, "D2"), undefined);
 });

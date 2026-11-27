@@ -14,6 +14,10 @@ export type ParsedSourceCell = {
   rawValue: string;
   dateIso: string | null;
   numberFormat?: string | null;
+  // Currency the sheet's own evidence settles for this cell (its number format,
+  // or a monetary header under an agreed sheet currency). Absent means no
+  // currency is provable from the workbook.
+  currencyHint?: string | null;
 };
 
 export type ParsedSourceReference = {

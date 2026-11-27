@@ -16,7 +16,7 @@ export type ProcessDocumentJob = DocumentExtractionContext & {
 const MIN_READY_CLASSIFICATION_CONFIDENCE = 0.7;
 
 const NON_BLOCKING_DOCUMENT_WARNING =
-  /(?:sheet_interpretation was excluded because the group was not flagged ambiguous by the parser|\b(?:group_metadata_suggestions|Group metadata)\b)/i;
+  /(?:sheet_interpretation was excluded because the group was not flagged ambiguous by the parser|\b(?:group_metadata_suggestions|Group metadata|header candidate|column role)\b|^Conflicting evidence groups disagreed on suggested_workstream; those metadata fields were left blank\.$)/i;
 const FORMULA_PROVENANCE_WARNING = /\b(?:formula_result_unavailable|formula_cache_review_required)\b/i;
 
 function isBlockingDocumentWarning(warning: string): boolean {
@@ -56,7 +56,7 @@ export async function processDocumentJob(
     (chunk.formulaCells ?? []).filter(
       (cell) =>
         ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus) &&
-        !isGuardedBlankFormulaCell(chunk, cell),
+        !isGuardedBlankFormulaCell(chunk, cell, parsed.chunks),
     ),
   );
   const formulaReviewMessages = unresolvedFormulaCells.length

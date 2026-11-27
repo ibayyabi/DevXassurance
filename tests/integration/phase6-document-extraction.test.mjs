@@ -2939,6 +2939,68 @@ test("optional-only group warnings do not demote a document to needs_review", as
   });
 });
 
+test("conflicting suggested_workstream across groups stays non-blocking, while detected_reporting_period conflict still triggers needs_review", async () => {
+  const workstreamOnlyText = sourceDocument("WS-CONFLICT", 6);
+  await withLocalOllama(async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    if (isExecutiveSummaryPrompt(prompt) || prompt.startsWith("Classify the entire document")) {
+      return modelResponse(validModelOutput(prompt));
+    }
+    const firstIndex = documentContextFromPrompt(prompt)[0].chunk_index;
+    const output = validModelOutput(prompt);
+    const source = documentContextFromPrompt(prompt)[0];
+    output.group_metadata_suggestions = {
+      suggested_document_date: "2026-06-09",
+      detected_reporting_period: "2026-06-01",
+      suggested_workstream: firstIndex < 3 ? "Electrical" : "Mechanical",
+      source_id: source.source_id,
+    };
+    return modelResponse(output);
+  }, async () => {
+    const result = await processDocumentJob(
+      job(workstreamOnlyText, {
+        documentTypeHint: "progress_report",
+        documentDateHint: "2026-06-09",
+        reportingPeriodHint: "2026-06-01",
+      }),
+      memoryGroupStore(),
+    );
+    assert.equal(result.status, "completed", result.processing_error ?? "");
+    assert.equal(result.processing_status, "completed");
+    assert.equal(result.processing_error, null);
+  });
+
+  const periodConflictText = sourceDocument("PERIOD-CONFLICT", 6);
+  await withLocalOllama(async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    if (isExecutiveSummaryPrompt(prompt) || prompt.startsWith("Classify the entire document")) {
+      return modelResponse(validModelOutput(prompt));
+    }
+    const firstIndex = documentContextFromPrompt(prompt)[0].chunk_index;
+    const output = validModelOutput(prompt);
+    const source = documentContextFromPrompt(prompt)[0];
+    output.group_metadata_suggestions = {
+      suggested_document_date: "2026-06-09",
+      detected_reporting_period: firstIndex < 3 ? "2026-06-01" : "2026-07-01",
+      suggested_workstream: "Electrical",
+      source_id: source.source_id,
+    };
+    return modelResponse(output);
+  }, async () => {
+    const result = await processDocumentJob(
+      job(periodConflictText, {
+        documentTypeHint: "progress_report",
+        documentDateHint: "2026-06-09",
+        workstreamHint: "Electrical",
+      }),
+      memoryGroupStore(),
+    );
+    assert.equal(result.status, "completed", result.processing_error ?? "");
+    assert.equal(result.processing_status, "needs_review");
+    assert.match(result.processing_error ?? "", /Conflicting evidence groups disagreed on detected_reporting_period/);
+  });
+});
+
 test("guarded-blank cached_empty formulas do not trigger needs_review", async () => {
   const JSZip = require("jszip");
   const cell = (reference, value) => `<c r="${reference}" t="inlineStr"><is><t>${value}</t></is></c>`;
@@ -3021,4 +3083,401 @@ test("guarded-blank cached_empty formulas do not trigger needs_review", async ()
       "guarded-blank cached_empty cell was still parsed",
     );
   });
+});
+
+test("direct cross-sheet references to guarded-blank cached_empty formulas do not trigger needs_review, while unguarded targets still do", async () => {
+  const JSZip = require("jszip");
+  const cell = (reference, value) => `<c r="${reference}" t="inlineStr"><is><t>${value}</t></is></c>`;
+  const buildWorkbook = async (summaryFormula, targetFormula) => {
+    const weeklyXml = `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+      `<row r="1">${cell("A1", "Weekly progress report")}</row>` +
+      `<row r="3">${["Subsystem / Scope", "Week", "Cut-off Date", "Actual %", "Variance"]
+        .map((value, index) => cell(`${String.fromCharCode(65 + index)}3`, value)).join("")}</row>` +
+      `<row r="4">${cell("A4", "Alarm Kebencanaan")}${cell("B4", "W4")}${cell("C4", "2026-10-09")}${cell("D4", "12.5%")}<c r="E4"><f>IF(D4="","",D4-0.1)</f><v>0.025</v></c></row>` +
+      `<row r="5"><c r="E5" t="str"><f>${targetFormula}</f><v></v></c></row>` +
+      `</sheetData></worksheet>`;
+    const summaryXml = `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+      `<row r="1">${cell("A1", "PM Summary")}</row>` +
+      `<row r="3">${cell("A3", "Subsystem")}${cell("B3", "Status")}</row>` +
+      `<row r="4">${cell("A4", "Alarm Kebencanaan")}<c r="B4" t="str"><f>${summaryFormula}</f><v></v></c></row>` +
+      `</sheetData></worksheet>`;
+    const zip = new JSZip();
+    zip.file("xl/workbook.xml", `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Weekly" sheetId="1" r:id="rId1"/><sheet name="PM Summary" sheetId="2" r:id="rId2"/></sheets></workbook>`);
+    zip.file("xl/_rels/workbook.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>`);
+    zip.file("xl/worksheets/sheet1.xml", weeklyXml);
+    zip.file("xl/worksheets/sheet2.xml", summaryXml);
+    return await zip.generateAsync({ type: "nodebuffer" });
+  };
+
+  const mock = async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    if (isExecutiveSummaryPrompt(prompt) || prompt.startsWith("Classify the entire document")) {
+      return modelResponse(validModelOutput(prompt));
+    }
+    const sources = documentContextFromPrompt(prompt);
+    if (prompt.includes("Task: analyze this bounded group")) {
+      return modelResponse({
+        facts: [],
+        summary: {
+          summary_text: "Alarm Kebencanaan actual progress 12.5% as of 2026-10-09.",
+          confidence: 0.9,
+          quality_warning: null,
+          sources: [{ source_id: sources[0].source_id }],
+        },
+        health_snapshots: ["overall", "schedule", "cost", "risk", "governance", "audit_readiness"].map((dimension) => ({
+          dimension,
+          score: null,
+          status: "insufficient_evidence",
+          evidence_coverage: 0,
+          status_text: "none",
+          source_summary: "none",
+          snapshot_date: null,
+          source_id: null,
+        })),
+        alerts: [],
+        actions: [],
+        group_metadata_suggestions: {
+          suggested_document_date: null,
+          detected_reporting_period: null,
+          suggested_workstream: null,
+          source_id: null,
+        },
+      });
+    }
+    return modelResponse({
+      cost_observations: [],
+      assurance_observations: {
+        milestones: [],
+        progress: [],
+        risk_snapshots: [],
+        risk_register_statements: [],
+      },
+    });
+  };
+
+  const cleanWorkbook = await buildWorkbook("'Weekly'!E5", 'IF(D5="","",D5-C5)');
+  await withLocalOllama(mock, async () => {
+    const result = await processDocumentJob(
+      job(cleanWorkbook, {
+        fileName: "guarded-blank-ref.xlsx",
+        title: "Guarded Blank Ref",
+        documentTypeHint: null,
+        documentDateHint: null,
+        reportingPeriodHint: null,
+        workstreamHint: null,
+      }),
+      memoryGroupStore(),
+    );
+    assert.equal(result.status, "completed", result.processing_error ?? "");
+    assert.equal(result.processing_status, "completed", result.processing_error ?? "");
+    assert.equal(result.processing_error, null);
+  });
+
+  const unguardedWorkbook = await buildWorkbook("'Weekly'!E5", "B5+C5");
+  await withLocalOllama(mock, async () => {
+    const result = await processDocumentJob(
+      job(unguardedWorkbook, {
+        fileName: "unguarded-blank-ref.xlsx",
+        title: "Unguarded Blank Ref",
+        documentTypeHint: null,
+        documentDateHint: null,
+        reportingPeriodHint: null,
+        workstreamHint: null,
+      }),
+      memoryGroupStore(),
+    );
+    assert.equal(result.status, "completed", result.processing_error ?? "");
+    assert.equal(result.processing_status, "needs_review");
+    assert.match(result.processing_error ?? "", /Formula results are unavailable/);
+  });
+});
+
+// A group assembled from several chunks can legitimately hold more accepted
+// rows than one provider answer may carry. The group is split in half, each
+// half is validated under the unchanged per-array cap, and the halves merge with
+// every accepted row kept; the merged checkpoint must also reload from the
+// cache, where the cap scales with the group's own chunk count. A single chunk
+// has no smaller shape and still fails closed.
+test("a multi-chunk group over the facts cap is split, merged without truncation, and reloads from its checkpoint", async () => {
+  const chunkLabels = ["ALPHA-CHUNK", "BRAVO-CHUNK"];
+  const chunkTexts = chunkLabels.map((label) =>
+    `${label} delivery evidence. ${"Site inspection notes were recorded.".repeat(20)}`,
+  );
+  const chunks = chunkTexts.map((chunkText, chunkIndex) => ({
+    chunkIndex,
+    chunkText,
+    sectionLabel: "Weekly status",
+  }));
+  const factsFor = (prompt) => {
+    const source = documentContextFromPrompt(prompt)[0];
+    const count = chunkLabels.every((label) => prompt.includes(label)) ? 51 : 30;
+    return Array.from({ length: count }, (_, index) => ({
+      fact_type: "issue",
+      extracted_text: `Reviewed delivery evidence row ${String.fromCharCode(97 + (index % 26))} on site.`,
+      original_value: `Reviewed delivery evidence row ${String.fromCharCode(97 + (index % 26))} on site.`,
+      confidence: 0.8,
+      source_id: source.source_id,
+    }));
+  };
+  const run = async (store, counters) => await withLocalOllama(
+    async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      if (isExecutiveSummaryPrompt(prompt) || prompt.startsWith("Classify the entire document")) {
+        return modelResponse(validModelOutput(prompt));
+      }
+      counters.group += 1;
+      return modelResponse({ ...validModelOutput(prompt), facts: factsFor(prompt) });
+    },
+    async () => await extractDocumentGroups(
+      job(chunkTexts.join("\n\n"), { fileName: "weekly-multi-chunk.txt", title: "Weekly Status" }),
+      chunks,
+      { parserVersion: "multi-chunk-cap-test-v1" },
+      store,
+    ),
+  );
+
+  const store = memoryGroupStore();
+  const first = await run(store, { group: 0 });
+  assert.equal(first.ok, true, `${first.errorCode}: ${first.errorMessage}`);
+  assert.equal(first.extraction.facts.length, 60, "every validated fact of both halves is kept");
+  const completed = [...store.rows.values()].filter((row) => row.status === "completed");
+  assert.equal(completed.length, 1, "the split halves checkpoint as one group result");
+  assert.equal(completed[0].result.facts.length, 60, "the checkpointed result holds no truncated or dropped fact");
+
+  const secondRun = { group: 0 };
+  const second = await run(store, secondRun);
+  assert.equal(second.ok, true, `${second.errorCode}: ${second.errorMessage}`);
+  assert.equal(second.extraction.facts.length, 60);
+  assert.equal(secondRun.group, 0, "the merged checkpoint reloads under the per-chunk cap instead of re-extracting");
+
+  const single = await withLocalOllama(
+    async (_url, init) => {
+      const prompt = JSON.parse(init.body).messages[1].content;
+      if (isExecutiveSummaryPrompt(prompt) || prompt.startsWith("Classify the entire document")) {
+        return modelResponse(validModelOutput(prompt));
+      }
+      const source = documentContextFromPrompt(prompt)[0];
+      return modelResponse({
+        ...validModelOutput(prompt),
+        facts: Array.from({ length: 51 }, (_, index) => ({
+          fact_type: "issue",
+          extracted_text: `Reviewed delivery evidence row ${String.fromCharCode(97 + (index % 26))} on site.`,
+          original_value: `Reviewed delivery evidence row ${String.fromCharCode(97 + (index % 26))} on site.`,
+          confidence: 0.8,
+          source_id: source.source_id,
+        })),
+      });
+    },
+    async () => await extractDocumentGroups(
+      job(chunkTexts[0], { fileName: "weekly-single-chunk.txt", title: "Weekly Status" }),
+      [chunks[0]],
+      { parserVersion: "multi-chunk-cap-test-v1" },
+      memoryGroupStore(),
+    ),
+  );
+  assert.equal(single.ok, false, "a single-chunk group cannot be split and fails closed");
+  assert.ok(
+    single.errorMessage.includes("facts must be an array with at most 50 entries"),
+    single.errorMessage,
+  );
+});
+
+// A workbook row can repeat the same amount under several headers. Only the
+// occurrence whose own header states the cost role decides the measure; an
+// occurrence with no role wording before it proves nothing and is skipped.
+test("a repeated amount in an XLSX row is matched by the occurrence that states its cost role", async () => {
+  const text = "Nama Barang/Paket: Alarm Kebencanaan | Harga Satuan: 6.1E7 | HPS (Harga Perkiraan Sendiri): 6.1E7";
+  const rowCell = (cell, label, value, numberFormat = null) => ({
+    sheetName: "RAB",
+    tableNumber: 0,
+    row: 5,
+    column: cell.replace(/\d+$/u, ""),
+    cell,
+    label,
+    value,
+    rawValue: value,
+    dateIso: null,
+    numberFormat,
+  });
+  const rowLocation = {
+    kind: "xlsx",
+    sheetName: "RAB",
+    tableNumber: 0,
+    rowStart: 5,
+    rowEnd: 5,
+    cellRangeStart: "A5",
+    cellRangeEnd: "C5",
+  };
+  const scopeColumnCell = rowCell("A5", "Nama Barang/Paket", "Alarm Kebencanaan");
+  const rowCells = [
+    scopeColumnCell,
+    rowCell("B5", "Harga Satuan", "6.1E7", rpNumberFormat),
+    rowCell("C5", "HPS (Harga Perkiraan Sendiri)", "6.1E7", rpNumberFormat),
+  ];
+
+  const extracted = await extractCitedCostObservation({
+    text,
+    reference: { sourceLocation: rowLocation, rowCells },
+    observation: { measure: "approved_baseline", source_value: "6.1E7" },
+  });
+  assert.equal(extracted.measure, "approved_baseline");
+  assert.equal(extracted.source_value, "6.1E7");
+
+  const conflicting = await extractCostObservations(
+    [{ measure: "approved_baseline", source_value: "100" }],
+    "Actual: 100 | Budget: 100",
+  );
+  assert.equal(conflicting.ok, true, `${conflicting.errorCode}: ${conflicting.errorMessage}`);
+  assert.deepEqual(conflicting.extraction.cost_observations, [], "two different roles for the same value stay rejected");
+  assert.ok(
+    conflicting.extraction.quality_warnings.some((warning) => warning.includes("measure does not match")),
+    conflicting.extraction.quality_warnings.join(" "),
+  );
+
+  const area = await extractIndonesianCostObservations([
+    { measure: "approved_baseline", source_value: "4.500 m2" },
+  ]);
+  assert.equal(area.ok, true, `${area.errorCode}: ${area.errorMessage}`);
+  assert.deepEqual(area.extraction.cost_observations, [], "an area with no cost-role wording stays rejected");
+});
+
+// A work-package scope stated by a column of the cited row is proven by that
+// row: scope_source_id may be omitted or may cite the exact scope cell, and any
+// other provenance id is still rejected.
+test("a row-column cost scope accepts its own scope cell as scope_source_id and rejects any other", async () => {
+  const text = "Nama Barang/Paket: Alarm Kebencanaan | Harga Satuan: 6.1E7 | HPS (Harga Perkiraan Sendiri): 6.1E7";
+  const rowCell = (cell, label, value) => ({
+    sheetName: "RAB",
+    tableNumber: 0,
+    row: 5,
+    column: cell.replace(/\d+$/u, ""),
+    cell,
+    label,
+    value,
+    rawValue: value,
+    dateIso: null,
+    numberFormat: null,
+  });
+  const rowLocation = {
+    kind: "xlsx",
+    sheetName: "RAB",
+    tableNumber: 0,
+    rowStart: 5,
+    rowEnd: 5,
+    cellRangeStart: "A5",
+    cellRangeEnd: "C5",
+  };
+  const scopeColumnCell = rowCell("A5", "Nama Barang/Paket", "Alarm Kebencanaan");
+  const rowCells = [
+    scopeColumnCell,
+    rowCell("B5", "Harga Satuan", "6.1E7"),
+    rowCell("C5", "HPS (Harga Perkiraan Sendiri)", "6.1E7"),
+  ];
+  const scopeCellReference = {
+    sourceId: "row-5-a5",
+    chunkIndex: 0,
+    text: "Alarm Kebencanaan",
+    modelText: "Alarm Kebencanaan",
+    sourceLocation: { ...rowLocation, cellRangeStart: "A5", cellRangeEnd: "A5" },
+    cell: scopeColumnCell,
+  };
+  const extract = async (scopeSourceId, store = memoryGroupStore(), counters = { groupCalls: 0 }) => {
+    const chunks = [{
+      chunkIndex: 0,
+      chunkText: text,
+      sectionLabel: "RAB",
+      sourceReferences: [
+        { sourceId: "row-5", chunkIndex: 0, text, modelText: text, sourceLocation: rowLocation, rowCells },
+        scopeCellReference,
+      ],
+    }];
+    return await withLocalOllama(
+      async (_url, init) => {
+        const prompt = JSON.parse(init.body).messages[1].content;
+        const base = validModelOutput(prompt);
+        if (isExecutiveSummaryPrompt(prompt) || prompt.startsWith("Classify the entire document")) {
+          return modelResponse(base);
+        }
+        counters.groupCalls += 1;
+        return modelResponse({
+          ...base,
+          cost_observations: [{
+            measure: "approved_baseline",
+            source_value: "6.1E7",
+            scope_level: "wbs",
+            scope_label: "Alarm Kebencanaan",
+            scope_source_id: scopeSourceId,
+            wbs_code: null,
+            wbs_parent_code: null,
+            wbs_name: null,
+            scope_description: null,
+            period_label: null,
+            as_of_date: null,
+            status_label: null,
+            source_id: "row-5",
+          }],
+        });
+      },
+      async () => await extractDocumentGroups(
+        job(text, { fileName: "rab.xlsx", title: "RAB" }),
+        chunks,
+        { parserVersion: "row-scope-test-v1" },
+        store,
+      ),
+    );
+  };
+
+  const withoutScopeId = await extract(null);
+  assert.equal(withoutScopeId.ok, true, `${withoutScopeId.errorCode}: ${withoutScopeId.errorMessage}`);
+  assert.equal(withoutScopeId.extraction.cost_observations.length, 1, withoutScopeId.extraction.quality_warnings.join(" "));
+  assert.deepEqual(
+    withoutScopeId.extraction.cost_observations[0].scope_provenance.map((entry) => entry.kind),
+    ["cited_row_column"],
+  );
+  assert.equal(withoutScopeId.extraction.cost_observations[0].scope_source_id, undefined);
+
+  const sharedStore = memoryGroupStore();
+  const counters = { groupCalls: 0 };
+  const withScopeCell = await extract("row-5-a5", sharedStore, counters);
+  assert.equal(withScopeCell.ok, true, `${withScopeCell.errorCode}: ${withScopeCell.errorMessage}`);
+  assert.equal(withScopeCell.extraction.cost_observations.length, 1, withScopeCell.extraction.quality_warnings.join(" "));
+  assert.deepEqual(
+    withScopeCell.extraction.cost_observations[0].scope_provenance.map((entry) => entry.kind),
+    ["cited_row_column"],
+  );
+  assert.equal(withScopeCell.extraction.cost_observations[0].scope_source_id, undefined);
+  assert.ok(counters.groupCalls > 0);
+
+  // Cache reload narrows citation to value cell (C5..C5) without source_id AND
+  // Postgres jsonb reorders keys (length-first, then ASCII); cited_row_column
+  // provenance must still resolve from the same sheet row on reload.
+  for (const row of sharedStore.rows.values()) {
+    const cost = row.result?.cost_observations?.[0];
+    if (cost?.source_location && typeof cost.source_location === "object") {
+      const entries = Object.entries(cost.source_location).sort(([a], [b]) =>
+        a.length - b.length || (a < b ? -1 : a > b ? 1 : 0),
+      );
+      cost.source_location = Object.fromEntries(entries);
+    }
+  }
+  const reloadCounters = { groupCalls: 0 };
+  const cachedReload = await extract("row-5-a5", sharedStore, reloadCounters);
+  assert.equal(cachedReload.ok, true, `${cachedReload.errorCode}: ${cachedReload.errorMessage}`);
+  assert.equal(reloadCounters.groupCalls, 0);
+  assert.equal(cachedReload.extraction.cost_observations.length, 1, cachedReload.extraction.quality_warnings.join(" "));
+  assert.deepEqual(
+    cachedReload.extraction.cost_observations[0].scope_provenance.map((entry) => entry.kind),
+    ["cited_row_column"],
+  );
+  assert.equal(cachedReload.extraction.cost_observations[0].scope_source_id, undefined);
+
+  const mismatched = await extract("row-5");
+  assert.equal(mismatched.ok, true, `${mismatched.errorCode}: ${mismatched.errorMessage}`);
+  assert.deepEqual(mismatched.extraction.cost_observations, []);
+  assert.ok(
+    mismatched.extraction.quality_warnings.some((warning) =>
+      warning.includes("scope_source_id must cite the matching declared subject value cell"),
+    ),
+    mismatched.extraction.quality_warnings.join(" "),
+  );
 });

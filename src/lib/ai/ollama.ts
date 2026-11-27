@@ -1,3 +1,5 @@
+export type LlmScope = "default" | "assistant";
+
 export type OllamaChatResult =
   | {
       ok: true;
@@ -22,20 +24,25 @@ export async function runOllamaChat({
   user,
   temperature = 0.1,
   format,
+  scope = "default",
 }: {
   system: string;
   user: string;
   temperature?: number;
   format?: "json";
+  scope?: LlmScope;
 }): Promise<OllamaChatResult> {
-  const provider = process.env.XASS_LLM_PROVIDER ?? "ollama";
+  const provider =
+    (scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_PROVIDER") : undefined) ??
+    readEnv("XASS_LLM_PROVIDER") ??
+    "ollama";
 
   if (provider === "ollama") {
-    return runOllamaRequest({ system, user, temperature, format });
+    return runOllamaRequest({ system, user, temperature, format, scope });
   }
 
   if (provider === "ollama_cloud") {
-    return runOllamaCloudRequest({ system, user, temperature, format });
+    return runOllamaCloudRequest({ system, user, temperature, format, scope });
   }
 
   if (provider === "openai-compatible" || provider === "groq") {
@@ -45,11 +52,12 @@ export async function runOllamaChat({
       user,
       temperature,
       format,
+      scope,
     });
   }
 
   if (provider === "gemini") {
-    return runGeminiRequest({ system, user, temperature, format });
+    return runGeminiRequest({ system, user, temperature, format, scope });
   }
 
   return {
@@ -65,21 +73,31 @@ async function runOllamaRequest({
   user,
   temperature,
   format,
+  scope,
 }: {
   system: string;
   user: string;
   temperature: number;
   format?: "json";
+  scope: LlmScope;
 }): Promise<OllamaChatResult> {
-  const model = process.env.OLLAMA_MODEL ?? "qwen2.5:3b";
-  const baseUrl = process.env.OLLAMA_BASE_URL;
+  const model =
+    (scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_MODEL") : undefined) ??
+    readEnv("OLLAMA_MODEL") ??
+    "qwen2.5:3b";
+  const baseUrl =
+    (scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_BASE_URL") : undefined) ??
+    readEnv("OLLAMA_BASE_URL");
 
   if (!baseUrl) {
     return {
       ok: false,
       provider: "ollama",
       model,
-      warning: "OLLAMA_BASE_URL is not configured.",
+      warning:
+        scope === "assistant"
+          ? "XASS_ASSISTANT_LLM_BASE_URL or OLLAMA_BASE_URL is not configured."
+          : "OLLAMA_BASE_URL is not configured.",
     };
   }
 
@@ -89,9 +107,9 @@ async function runOllamaRequest({
   ];
 
   try {
-    const response = await fetch(`${baseUrl.replace(/\/$/, "")}/api/chat`, {
+    const response = await fetch(`${normalizeBaseUrl(baseUrl)}/api/chat`, {
       method: "POST",
-      signal: AbortSignal.timeout(llmTimeoutMs()),
+      signal: AbortSignal.timeout(llmTimeoutMs(scope)),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model,
@@ -145,29 +163,43 @@ async function runOllamaCloudRequest({
   user,
   temperature,
   format,
+  scope,
 }: {
   system: string;
   user: string;
   temperature: number;
   format?: "json";
+  scope: LlmScope;
 }): Promise<OllamaChatResult> {
-  const model = process.env.OLLAMA_CLOUD_MODEL ?? "gpt-oss:20b";
-  const baseUrl = process.env.OLLAMA_CLOUD_BASE_URL ?? "https://ollama.com/api";
-  const apiKey = process.env.OLLAMA_API_KEY;
+  const model =
+    (scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_MODEL") : undefined) ??
+    readEnv("OLLAMA_CLOUD_MODEL") ??
+    "gpt-oss:20b";
+  const globalBaseUrl = readEnv("OLLAMA_CLOUD_BASE_URL") ?? "https://ollama.com/api";
+  const assistantBaseUrl =
+    scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_BASE_URL") : undefined;
+  const customEndpoint = hasCustomAssistantBaseUrl(assistantBaseUrl, globalBaseUrl);
+  const baseUrl = assistantBaseUrl ?? globalBaseUrl;
+  const apiKey = customEndpoint
+    ? readEnv("XASS_ASSISTANT_LLM_API_KEY")
+    : (scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_API_KEY") : undefined) ??
+      readEnv("OLLAMA_API_KEY");
 
   if (!apiKey) {
     return {
       ok: false,
       provider: "ollama_cloud",
       model,
-      warning: "OLLAMA_API_KEY is not configured.",
+      warning: customEndpoint
+        ? "XASS_ASSISTANT_LLM_API_KEY is not configured for custom base URL."
+        : "OLLAMA_API_KEY is not configured.",
     };
   }
 
   try {
-    const response = await fetch(`${baseUrl.replace(/\/$/, "")}/chat`, {
+    const response = await fetch(`${normalizeBaseUrl(baseUrl)}/chat`, {
       method: "POST",
-      signal: AbortSignal.timeout(llmTimeoutMs()),
+      signal: AbortSignal.timeout(llmTimeoutMs(scope)),
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
@@ -228,29 +260,48 @@ async function runOpenAiCompatibleRequest({
   user,
   temperature,
   format,
+  scope,
 }: {
   provider: "openai-compatible" | "groq";
   system: string;
   user: string;
   temperature: number;
   format?: "json";
+  scope: LlmScope;
 }): Promise<OllamaChatResult> {
-  const model = provider === "groq"
-    ? process.env.GROQ_MODEL
-    : process.env.XASS_CLOUD_LLM_MODEL ?? "gpt-oss:20b";
-  const baseUrl = provider === "groq"
-    ? process.env.GROQ_API_BASE_URL ?? "https://api.groq.com/openai/v1"
-    : process.env.XASS_CLOUD_LLM_BASE_URL ?? "https://ollama.com/v1";
-  const apiKey = provider === "groq"
-    ? process.env.GROQ_API_KEY
-    : process.env.XASS_CLOUD_LLM_API_KEY ?? process.env.OLLAMA_API_KEY;
+  const globalBaseUrl =
+    provider === "groq"
+      ? readEnv("GROQ_API_BASE_URL") ?? "https://api.groq.com/openai/v1"
+      : readEnv("XASS_CLOUD_LLM_BASE_URL") ?? "https://ollama.com/v1";
+  const assistantBaseUrl =
+    scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_BASE_URL") : undefined;
+  const customEndpoint = hasCustomAssistantBaseUrl(assistantBaseUrl, globalBaseUrl);
+  const baseUrl = assistantBaseUrl ?? globalBaseUrl;
+
+  const model =
+    (scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_MODEL") : undefined) ??
+    (provider === "groq"
+      ? readEnv("GROQ_MODEL")
+      : readEnv("XASS_CLOUD_LLM_MODEL") ?? "gpt-oss:20b");
+
+  // Never send a global provider key to a different host configured only for the assistant.
+  const apiKey = customEndpoint
+    ? readEnv("XASS_ASSISTANT_LLM_API_KEY")
+    : (scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_API_KEY") : undefined) ??
+      (provider === "groq"
+        ? readEnv("GROQ_API_KEY")
+        : readEnv("XASS_CLOUD_LLM_API_KEY") ?? readEnv("OLLAMA_API_KEY"));
 
   if (!apiKey) {
     return {
       ok: false,
       provider,
       model: model ?? null,
-      warning: provider === "groq" ? "GROQ_API_KEY is not configured." : "Cloud LLM API key is not configured.",
+      warning: customEndpoint
+        ? "XASS_ASSISTANT_LLM_API_KEY is not configured for custom base URL."
+        : provider === "groq"
+          ? "GROQ_API_KEY is not configured."
+          : "Cloud LLM API key is not configured.",
     };
   }
   if (!model) {
@@ -258,44 +309,68 @@ async function runOpenAiCompatibleRequest({
       ok: false,
       provider,
       model: null,
-      warning: provider === "groq" ? "GROQ_MODEL is not configured." : "Cloud LLM model is not configured.",
+      warning:
+        provider === "groq"
+          ? "GROQ_MODEL is not configured."
+          : "Cloud LLM model is not configured.",
     };
   }
 
-  const reasoningEffort = process.env.XASS_LLM_REASONING_EFFORT?.trim();
+  const allowGlobalFlags = scope === "default" || !customEndpoint;
+  const disableResponseFormat = resolveBooleanFlag(
+    "XASS_ASSISTANT_LLM_DISABLE_RESPONSE_FORMAT",
+    "XASS_LLM_DISABLE_RESPONSE_FORMAT",
+    scope,
+    allowGlobalFlags,
+  );
+  const reasoningEffort = resolveStringFlag(
+    "XASS_ASSISTANT_LLM_REASONING_EFFORT",
+    "XASS_LLM_REASONING_EFFORT",
+    scope,
+    allowGlobalFlags,
+  );
+  const disableThinking = resolveBooleanFlag(
+    "XASS_ASSISTANT_LLM_DISABLE_THINKING",
+    "XASS_LLM_DISABLE_THINKING",
+    scope,
+    allowGlobalFlags,
+  );
+  const cachePrompt = resolveBooleanFlag(
+    "XASS_ASSISTANT_LLM_CACHE_PROMPT",
+    "XASS_LLM_CACHE_PROMPT",
+    scope,
+    allowGlobalFlags,
+  );
 
   try {
-    const response = await fetch(
-      `${baseUrl.replace(/\/$/, "")}/chat/completions`,
-      {
-        method: "POST",
-        signal: AbortSignal.timeout(llmTimeoutMs()),
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          temperature,
-          stream: false,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: user },
-          ],
-          ...(format && process.env.XASS_LLM_DISABLE_RESPONSE_FORMAT !== "1"
-            ? { response_format: { type: "json_object" } }
-            : {}),
-          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-          // Self-hosted OpenAI-compatible endpoints only; opt in per deployment.
-          ...(provider === "openai-compatible" && /^(?:1|true)$/i.test(process.env.XASS_LLM_DISABLE_THINKING ?? "")
-            ? { chat_template_kwargs: { enable_thinking: false } }
-            : {}),
-          ...(provider === "openai-compatible" && /^(?:1|true)$/i.test(process.env.XASS_LLM_CACHE_PROMPT ?? "")
-            ? { cache_prompt: true }
-            : {}),
-        }),
+    const response = await fetch(`${normalizeBaseUrl(baseUrl)}/chat/completions`, {
+      method: "POST",
+      signal: AbortSignal.timeout(llmTimeoutMs(scope)),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
       },
-    );
+      body: JSON.stringify({
+        model,
+        temperature,
+        stream: false,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        ...(format && !disableResponseFormat
+          ? { response_format: { type: "json_object" } }
+          : {}),
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+        // Self-hosted OpenAI-compatible endpoints only; opt in per deployment.
+        ...(provider === "openai-compatible" && disableThinking
+          ? { chat_template_kwargs: { enable_thinking: false } }
+          : {}),
+        ...(provider === "openai-compatible" && cachePrompt
+          ? { cache_prompt: true }
+          : {}),
+      }),
+    });
 
     if (!response.ok) {
       return {
@@ -337,28 +412,56 @@ async function runGeminiRequest({
   user,
   temperature,
   format,
+  scope,
 }: {
   system: string;
   user: string;
   temperature: number;
   format?: "json";
+  scope: LlmScope;
 }): Promise<OllamaChatResult> {
-  const model = process.env.GEMINI_MODEL;
-  const apiKey = process.env.GEMINI_API_KEY;
+  const model =
+    (scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_MODEL") : undefined) ??
+    readEnv("GEMINI_MODEL");
+  const globalBaseUrl =
+    readEnv("GEMINI_API_BASE_URL") ?? "https://generativelanguage.googleapis.com/v1beta";
+  const assistantBaseUrl =
+    scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_BASE_URL") : undefined;
+  const customEndpoint = hasCustomAssistantBaseUrl(assistantBaseUrl, globalBaseUrl);
+  const baseUrl = assistantBaseUrl ?? globalBaseUrl;
+  const apiKey = customEndpoint
+    ? readEnv("XASS_ASSISTANT_LLM_API_KEY")
+    : (scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_API_KEY") : undefined) ??
+      readEnv("GEMINI_API_KEY");
+
   if (!apiKey) {
-    return { ok: false, provider: "gemini", model: model ?? null, warning: "GEMINI_API_KEY is not configured." };
+    return {
+      ok: false,
+      provider: "gemini",
+      model: model ?? null,
+      warning: customEndpoint
+        ? "XASS_ASSISTANT_LLM_API_KEY is not configured for custom base URL."
+        : "GEMINI_API_KEY is not configured.",
+    };
   }
   if (!model) {
-    return { ok: false, provider: "gemini", model: null, warning: "GEMINI_MODEL is not configured." };
+    return {
+      ok: false,
+      provider: "gemini",
+      model: null,
+      warning:
+        scope === "assistant"
+          ? "XASS_ASSISTANT_LLM_MODEL or GEMINI_MODEL is not configured."
+          : "GEMINI_MODEL is not configured.",
+    };
   }
-  const baseUrl = process.env.GEMINI_API_BASE_URL ?? "https://generativelanguage.googleapis.com/v1beta";
 
   try {
     const response = await fetch(
-      `${baseUrl.replace(/\/$/, "")}/models/${encodeURIComponent(model)}:generateContent`,
+      `${normalizeBaseUrl(baseUrl)}/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: "POST",
-        signal: AbortSignal.timeout(llmTimeoutMs()),
+        signal: AbortSignal.timeout(llmTimeoutMs(scope)),
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
@@ -372,7 +475,12 @@ async function runGeminiRequest({
     );
 
     if (!response.ok) {
-      return { ok: false, provider: "gemini", model, warning: `Gemini returned HTTP ${response.status}.` };
+      return {
+        ok: false,
+        provider: "gemini",
+        model,
+        warning: `Gemini returned HTTP ${response.status}.`,
+      };
     }
 
     const payload = (await response.json()) as {
@@ -383,7 +491,12 @@ async function runGeminiRequest({
       .join("")
       .trim();
     if (!content) {
-      return { ok: false, provider: "gemini", model, warning: "Gemini returned an empty response." };
+      return {
+        ok: false,
+        provider: "gemini",
+        model,
+        warning: "Gemini returned an empty response.",
+      };
     }
     return { ok: true, provider: "gemini", model, content };
   } catch (error) {
@@ -417,8 +530,62 @@ export function parseJsonObject(raw: string) {
   }
 }
 
-function llmTimeoutMs() {
-  const configured = Number(process.env.XASS_LLM_TIMEOUT_MS ?? 120000);
+function readEnv(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  return value ? value : undefined;
+}
+
+function normalizeBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+function hasCustomAssistantBaseUrl(
+  assistantBaseUrl: string | undefined,
+  globalBaseUrl: string,
+): boolean {
+  return Boolean(
+    assistantBaseUrl &&
+      normalizeBaseUrl(assistantBaseUrl) !== normalizeBaseUrl(globalBaseUrl),
+  );
+}
+
+function resolveBooleanFlag(
+  assistantKey: string,
+  globalKey: string,
+  scope: LlmScope,
+  allowGlobalFallback: boolean,
+): boolean {
+  if (scope === "assistant") {
+    const assistantValue = readEnv(assistantKey);
+    if (assistantValue !== undefined) {
+      return /^(?:1|true)$/i.test(assistantValue);
+    }
+    if (!allowGlobalFallback) return false;
+  }
+  const globalValue = readEnv(globalKey);
+  return globalValue !== undefined && /^(?:1|true)$/i.test(globalValue);
+}
+
+function resolveStringFlag(
+  assistantKey: string,
+  globalKey: string,
+  scope: LlmScope,
+  allowGlobalFallback: boolean,
+): string | undefined {
+  if (scope === "assistant") {
+    const assistantValue = readEnv(assistantKey);
+    if (assistantValue !== undefined) return assistantValue;
+    if (!allowGlobalFallback) return undefined;
+  }
+  return readEnv(globalKey);
+}
+
+function llmTimeoutMs(scope: LlmScope = "default") {
+  const raw =
+    (scope === "assistant" ? readEnv("XASS_ASSISTANT_LLM_TIMEOUT_MS") : undefined) ??
+    readEnv("XASS_LLM_TIMEOUT_MS") ??
+    "120000";
+  const configured = Number(raw);
 
   if (!Number.isFinite(configured)) return 120000;
   return Math.max(5000, Math.min(300000, configured));

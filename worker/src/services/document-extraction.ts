@@ -8,6 +8,7 @@ import {
 } from "../../../src/features/assurance/lib/cost-evidence";
 import { documentTypes } from "../../../src/features/documents/lib/constants";
 import type { ParsedChunk, ParsedSourceCell, ParsedSourceReference } from "./document-parser";
+import { detectCurrencyFromCostHeader } from "./document-parser/xlsx";
 import { isRecord } from "../types/guards";
 import { citedTextSupportsNumericValue, containsNumericValue } from "../../../src/features/documents/lib/source-value-validation";
 import type { ProgressPeriodBasis } from "../../../src/features/assurance/lib/analysis";
@@ -625,6 +626,12 @@ const maxActionsPerGroup = () => envPositiveInteger("XASS_EXTRACTION_MAX_ACTIONS
 // retries (invalid JSON, missing required fields, validator errors) still run.
 const MAX_COST_OBSERVATIONS_PER_GROUP = 40;
 const MAX_ASSURANCE_OBSERVATIONS_PER_GROUP = 40;
+// The per-array caps bound one provider answer. A group holding several chunks
+// can legitimately hold more accepted rows than one answer may carry, so an
+// array-cap schema rejection is the one failure a smaller group can fix: the
+// group is split in half and each half is validated under the unchanged cap.
+const GROUP_ARRAY_CAP_REJECTION =
+  /\b(?:facts|alerts|actions|cost_observations|assurance_observations\.(?:milestones|progress|risk_snapshots|risk_register_statements)) must be an array with at most \d+ entries/;
 // The deterministic pass enumerates claims through the same validator as the
 // model route, so its total claim count obeys the same array caps. A
 // real-world weekly Gantt can enumerate more (label × date × as-of variants);
@@ -676,10 +683,15 @@ function costMeasureMatchesCitation(
         nearby.push({ role, distance: Math.abs(start + match.index! + match[0].length - valueIndex) });
       }
     }
+    // A row can repeat the same amount under two headers ("Harga Satuan: 6.1E7 |
+    // HPS: 6.1E7"). An occurrence with no cost-role wording before it proves
+    // nothing about the measure, so it is skipped; the occurrence whose own
+    // header states the role still decides. A tie between different roles at
+    // the same distance stays a rejection.
     const nearestDistance = Math.min(...nearby.map((entry) => entry.distance));
     const nearest = nearby.filter((entry) => entry.distance === nearestDistance);
-    if (!nearest.length || new Set(nearest.map((entry) => entry.role)).size !== 1) return false;
-    roles.add(nearest[0].role);
+    if (nearest.length && new Set(nearest.map((entry) => entry.role)).size !== 1) return false;
+    if (nearest.length) roles.add(nearest[0].role);
     valueIndex = text.indexOf(value, valueIndex + value.length);
   }
 
@@ -1181,7 +1193,7 @@ function buildChunkGroups(
     for (const formula of chunk.formulaCells ?? []) {
       if (
         ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(formula.formulaCacheStatus) &&
-        !isGuardedBlankFormulaCell(chunk, formula)
+        !isGuardedBlankFormulaCell(chunk, formula, chunks)
       ) {
         sheetUnresolvedFormulaCells.add(`${formula.sheetName}!${formula.cellReference}`);
       }
@@ -1456,7 +1468,7 @@ function groupRecord(
   };
 }
 
-async function extractGroupWithCorrection(
+async function extractGroupAttempts(
   job: DocumentExtractionContext & { jobId?: string },
   group: ChunkGroup,
   provider: ModelProvider,
@@ -1828,8 +1840,16 @@ async function extractGroupWithCorrection(
   // The model task failed twice, but rows the deterministic pass already proved
   // against the unchanged validator must not be lost with it. They are kept as
   // a partial group result that says so; every model-owned field stays empty.
+  // An array-cap rejection is not a lost provider answer for a multi-chunk
+  // group: splitting it can still collect every row under the unchanged cap, so
+  // the deterministic-only fallback is reserved for groups that cannot shrink.
+  const capRejectionSplittable =
+    group.chunks.length > 1 &&
+    errorCode === "llm_group_extraction_failed" &&
+    GROUP_ARRAY_CAP_REJECTION.test(lastError);
   const firstDerivedReference = group.chunks.flatMap((chunk) => sourceReferencesForChunk(chunk))[0];
   if (
+    !capRejectionSplittable &&
     firstDerivedReference &&
     (derivedObservations.progress.length || derivedObservations.milestones.length || derivedObservations.risk_snapshots.length)
   ) {
@@ -1863,6 +1883,240 @@ async function extractGroupWithCorrection(
   error.attempts = attemptsLimit;
   error.errorCode = errorCode;
   throw error;
+}
+
+// A multi-chunk group whose answer exceeds a per-array cap is retried as two
+// smaller groups: each half answers under the unchanged cap, and the validated
+// halves are merged into the one group result the caller checkpoints. Recursion
+// stops at a single chunk, which has no smaller shape and therefore still fails
+// closed.
+async function extractGroupWithCorrection(
+  job: DocumentExtractionContext & { jobId?: string },
+  group: ChunkGroup,
+  provider: ModelProvider,
+  canStartRequest?: () => boolean,
+): Promise<GroupAttemptResult> {
+  try {
+    return await extractGroupAttempts(job, group, provider, canStartRequest);
+  } catch (error) {
+    const rejection = error as GroupAttemptError;
+    if (
+      group.chunks.length <= 1 ||
+      rejection.errorCode !== "llm_group_extraction_failed" ||
+      !GROUP_ARRAY_CAP_REJECTION.test(rejection.message)
+    ) {
+      throw rejection;
+    }
+    const mid = Math.ceil(group.chunks.length / 2);
+    const halves = [
+      splitChunkGroup(group, group.chunks.slice(0, mid)),
+      splitChunkGroup(group, group.chunks.slice(mid)),
+    ];
+    const results: GroupAttemptResult[] = [];
+    let attempts = rejection.attempts ?? 0;
+    for (const half of halves) {
+      const result = await extractGroupWithCorrection(job, half, provider, canStartRequest);
+      results.push(result);
+      attempts += result.attempts;
+    }
+    return { value: mergeSplitGroupExtractions(results.map((result) => result.value)), attempts };
+  }
+}
+
+// A split half is the same group restricted to a contiguous run of its chunks;
+// every input the prompts and the validator read is narrowed with it, so a half
+// can never cite or prove anything its own chunks do not contain. Workbook-wide
+// inputs (declared cut-off, formula/numeric cell indexes) stay shared.
+function splitChunkGroup(group: ChunkGroup, chunks: ParsedChunk[]): ChunkGroup {
+  const chunkIndexes = new Set(chunks.map((chunk) => chunk.chunkIndex));
+  const promptReferences = group.promptReferences.filter((reference) => chunkIndexes.has(reference.chunk_index));
+  const shownSourceIds = new Set(promptReferences.map((reference) => reference.source_id));
+  return {
+    ...group,
+    groupKey: `${group.groupKey}:split:${chunks[0].chunkIndex}-${chunks[chunks.length - 1].chunkIndex}`,
+    chunkStartIndex: chunks[0].chunkIndex,
+    chunkEndIndex: chunks[chunks.length - 1].chunkIndex,
+    chunks,
+    contextSources: group.contextSources.filter((source) => chunkIndexes.has(source.chunkIndex)),
+    candidateInterpretation: group.candidateInterpretation.flatMap((entry) => {
+      const prefix = "[candidate-only sheet interpretation] ";
+      if (!entry.startsWith(prefix)) return [];
+      let payload: unknown;
+      try {
+        payload = JSON.parse(entry.slice(prefix.length));
+      } catch {
+        return [];
+      }
+      if (!isRecord(payload) || !Array.isArray(payload.source_ids)) return [];
+      const sourceIds = payload.source_ids.filter(
+        (sourceId): sourceId is string => typeof sourceId === "string" && shownSourceIds.has(sourceId),
+      );
+      return sourceIds.length ? [`${prefix}${JSON.stringify({ ...payload, source_ids: sourceIds })}`] : [];
+    }),
+    promptReferences,
+  };
+}
+
+function mergeSplitGroupExtractions(values: GroupExtraction[]): GroupExtraction {
+  const notes: string[] = [];
+  const summaryTexts = uniqueText(values.map((value) => value.summary.summary_text));
+  let summaryText = summaryTexts.join("\n\n");
+  if (summaryText.length > MAX_MODEL_STRING_LENGTH) {
+    const clipped = summaryText.slice(0, MAX_MODEL_STRING_LENGTH - 1);
+    const boundary = Math.max(clipped.lastIndexOf("\n"), clipped.lastIndexOf(". "));
+    summaryText = `${(boundary > MAX_MODEL_STRING_LENGTH / 2 ? clipped.slice(0, boundary + 1) : clipped).trimEnd()}…`;
+    notes.push("The merged group summary was shortened to the summary length bound; no extracted row was dropped.");
+  }
+  const summaryWarnings = uniqueText(values.map((value) => value.summary.quality_warning ?? ""));
+  const qualityWarning = summaryWarnings.length
+    ? summaryWarnings.join("; ").slice(0, 1000)
+    : null;
+  const sheetInterpretation = mergeSplitSheetInterpretation(values, notes);
+  // Coverage only ever moves toward the weaker state: a half that could not be
+  // processed keeps the whole group unprocessed, and `processed` beats only an
+  // `absent` half, which reports no evidence rather than missing evidence.
+  const coverage = (["budget", "schedule", "progress", "risk"] as const).map((domain) => {
+    const entries = values.flatMap((value) =>
+      value.assurance_observation_coverage.filter((entry) => entry.domain === domain),
+    );
+    const states = entries.map((entry) => entry.state);
+    const state: AssuranceCoverageState = states.includes("unprocessed")
+      ? "unprocessed"
+      : states.includes("ambiguous_conflicting")
+        ? "ambiguous_conflicting"
+        : states.includes("processed")
+          ? "processed"
+          : "absent";
+    const reason = state === "unprocessed" || state === "ambiguous_conflicting"
+      ? uniqueText(entries.map((entry) => entry.reason ?? "")).join(" ").slice(0, 1000) || null
+      : null;
+    return { domain, state, reason };
+  });
+  return {
+    facts: values.flatMap((value) => value.facts),
+    summary: {
+      summary_text: summaryText,
+      confidence: Math.min(...values.map((value) => value.summary.confidence)),
+      quality_warning: qualityWarning,
+      sources: uniqueCitations(values.flatMap((value) => value.summary.sources)),
+    },
+    health_snapshots: mergeSplitHealthSnapshots(values, notes),
+    alerts: values.flatMap((value) => value.alerts),
+    actions: values.flatMap((value) => value.actions),
+    cost_observations: values.flatMap((value) => value.cost_observations),
+    assurance_observations: {
+      milestones: values.flatMap((value) => value.assurance_observations.milestones),
+      progress: values.flatMap((value) => value.assurance_observations.progress),
+      risk_snapshots: values.flatMap((value) => value.assurance_observations.risk_snapshots),
+      risk_register_statements: values.flatMap((value) => value.assurance_observations.risk_register_statements),
+    },
+    assurance_observation_coverage: coverage,
+    group_metadata_suggestions: mergeSplitGroupMetadataSuggestions(values, notes),
+    ...(sheetInterpretation ? { sheet_interpretation: sheetInterpretation } : {}),
+    quality_warnings: uniqueText([...values.flatMap((value) => value.quality_warnings), ...notes]),
+  };
+}
+
+// A dimension keeps its status only when both halves report the same one; a
+// disagreement is reported as insufficient evidence instead of picking a side.
+function mergeSplitHealthSnapshots(values: GroupExtraction[], notes: string[]): GroupHealthSnapshot[] {
+  return DIMENSIONS.map((dimension) => {
+    const entries = values.flatMap((value) =>
+      value.health_snapshots.filter((snapshot) => snapshot.dimension === dimension),
+    );
+    const reportKeys = new Set(entries.map((snapshot) => JSON.stringify([
+      snapshot.score,
+      snapshot.status,
+      snapshot.evidence_coverage,
+      snapshot.status_text,
+      snapshot.source_summary,
+      snapshot.snapshot_date,
+    ])));
+    if (entries.length && reportKeys.size === 1) return entries[0];
+    if (reportKeys.size > 1) {
+      notes.push(`health_snapshots.${dimension} differed between the split source chunks; no status is reported for the group.`);
+    }
+    const insufficient = "No single status was reported for this source group.";
+    return {
+      dimension,
+      score: null,
+      status: "insufficient_evidence",
+      evidence_coverage: null,
+      status_text: insufficient,
+      source_summary: insufficient,
+      snapshot_date: null,
+      evidence_chunk_index: null,
+      excerpt: null,
+    };
+  });
+}
+
+function mergeSplitGroupMetadataSuggestions(
+  values: GroupExtraction[],
+  notes: string[],
+): GroupMetadataSuggestions {
+  const suggestions = values.map((value) => value.group_metadata_suggestions);
+  const pick = (
+    field: "suggested_document_date" | "detected_reporting_period" | "suggested_workstream",
+  ) => {
+    const candidates = uniqueText(suggestions.map((suggestion) => suggestion[field] ?? ""));
+    if (candidates.length > 1) {
+      notes.push(`group_metadata_suggestions.${field} differed between the split source chunks and was excluded.`);
+      return null;
+    }
+    return candidates[0] ?? null;
+  };
+  const merged: GroupMetadataSuggestions = {
+    suggested_document_date: pick("suggested_document_date"),
+    detected_reporting_period: pick("detected_reporting_period"),
+    suggested_workstream: pick("suggested_workstream"),
+    evidence_chunk_index: null,
+    excerpt: null,
+  };
+  if (merged.suggested_document_date || merged.detected_reporting_period || merged.suggested_workstream) {
+    const cited = suggestions.find((suggestion) =>
+      suggestion.suggested_document_date === merged.suggested_document_date &&
+      suggestion.detected_reporting_period === merged.detected_reporting_period &&
+      suggestion.suggested_workstream === merged.suggested_workstream,
+    );
+    merged.evidence_chunk_index = cited?.evidence_chunk_index ?? null;
+    merged.excerpt = cited?.excerpt ?? null;
+  }
+  return merged;
+}
+
+// A sheet interpretation describes one sheet. Halves of the same sheet are
+// merged conservatively; halves of different sheets have no single truthful
+// interpretation, so the candidate-only field is omitted.
+function mergeSplitSheetInterpretation(
+  values: GroupExtraction[],
+  notes: string[],
+): SheetInterpretation | undefined {
+  const interpretations = values.flatMap((value) => value.sheet_interpretation ? [value.sheet_interpretation] : []);
+  if (!interpretations.length) return undefined;
+  const [first] = interpretations;
+  if (interpretations.length === 1) return first;
+  if (interpretations.some((entry) => entry.sheet_name !== first.sheet_name)) {
+    notes.push("Reconstructed sheet interpretations for the split source chunks describe different sheets and were not combined.");
+    return undefined;
+  }
+  const statuses = interpretations.map((entry) => entry.interpretation_status);
+  return {
+    interpretation_status: statuses.includes("unknown")
+      ? "unknown"
+      : statuses.includes("ambiguous")
+        ? "ambiguous"
+        : "resolved",
+    structure_type: interpretations.every((entry) => entry.structure_type === first.structure_type)
+      ? first.structure_type
+      : "mixed",
+    sheet_name: first.sheet_name,
+    source_ids: uniqueText(interpretations.flatMap((entry) => entry.source_ids)),
+    header_candidates: uniqueBy(interpretations.flatMap((entry) => entry.header_candidates), (entry) => JSON.stringify(entry)),
+    column_roles: uniqueBy(interpretations.flatMap((entry) => entry.column_roles), (entry) => JSON.stringify(entry)),
+    candidate_observations: uniqueBy(interpretations.flatMap((entry) => entry.candidate_observations), (entry) => JSON.stringify(entry)),
+    warnings: uniqueText(interpretations.flatMap((entry) => entry.warnings)),
+  };
 }
 
 // When one extractor proves a progress cell without source_rag_claim and another
@@ -2140,6 +2394,8 @@ function colNumberToLetters(col: number): string {
 export function isGuardedBlankFormulaCell(
   chunk: ParsedChunk,
   cell: NonNullable<ParsedChunk["formulaCells"]>[number],
+  allChunks: readonly ParsedChunk[] = [chunk],
+  visited: Set<string> = new Set(),
 ): boolean {
   if (cell.formulaCacheStatus !== "cached_empty" || !cell.formula) return false;
   const formula = cell.formula.trim();
@@ -2156,6 +2412,29 @@ export function isGuardedBlankFormulaCell(
   }
   if (/^=?\s*IF\((?:AND\([^)]+\)|[^,]+),\s*(?:1|"1"|"■"|"▪"|"x"|"X")\s*,\s*""\s*\)$/i.test(formula)) {
     return true;
+  }
+  const directRefMatch = formula.match(
+    /^=?\s*(?:(?:'((?:[^']|'')+)'|([A-Za-z0-9_. ]+))!)?\$?([A-Z]{1,3})\$?(\d+)$/i,
+  );
+  if (directRefMatch) {
+    const targetSheet = directRefMatch[1]
+      ? directRefMatch[1].replace(/''/g, "'")
+      : directRefMatch[2] ?? cell.sheetName;
+    const targetRef = `${directRefMatch[3].toUpperCase()}${directRefMatch[4]}`;
+    const visitKey = `${cell.sheetName}!${cell.cellReference.toUpperCase()}`;
+    if (visited.has(visitKey)) return false;
+    const nextVisited = new Set(visited);
+    nextVisited.add(visitKey);
+    for (const targetChunk of allChunks) {
+      const targetCell = (targetChunk.formulaCells ?? []).find(
+        (candidate) =>
+          candidate.sheetName === targetSheet &&
+          candidate.cellReference.toUpperCase() === targetRef,
+      );
+      if (targetCell) {
+        return isGuardedBlankFormulaCell(targetChunk, targetCell, allChunks, nextVisited);
+      }
+    }
   }
   return false;
 }
@@ -2176,9 +2455,9 @@ function computeVerifiedFormulaOutcome(
   const body = formulaEntry.formula.replace(/^\s*=/, "").trim();
   if (!body) return "not_verifiable";
   // Tokenize: SUM, cell references, numbers, operators, range colons, commas,
-  // parentheses. Any other shape (other functions, cross-sheet "!", strings)
-  // remains unsafe and not verifiable.
-  const tokenPattern = /(SUM)|(\$?[A-Z]{1,3}\$?\d+)|(\d+(?:\.\d+)?)|([+\-*/(),:])|(\s+)/giy;
+  // percent signs, parentheses. Any other shape (other functions, cross-sheet
+  // "!", strings) remains unsafe and not verifiable.
+  const tokenPattern = /(SUM)|(\$?[A-Z]{1,3}\$?\d+)|(\d+(?:\.\d+)?)|([+\-*/(),:%])|(\s+)/giy;
   const tokens: string[] = [];
   let position = 0;
   while (position < body.length) {
@@ -2285,7 +2564,15 @@ function computeVerifiedFormulaOutcome(
       if (unresolvedCells.has(key)) return null;
       return cellValues.get(key) ?? null;
     }
-    if (/^\d+(?:\.\d+)?$/.test(token)) { cursor += 1; return Number(token); }
+    if (/^\d+(?:\.\d+)?$/.test(token)) {
+      cursor += 1;
+      // A percent literal is a postfix divisor: 30% evaluates to 0.30.
+      if (peek() === "%") {
+        cursor += 1;
+        return Number(token) / 100;
+      }
+      return Number(token);
+    }
     return null;
   };
   const parseTerm = (): number | null => {
@@ -2342,13 +2629,17 @@ function citationIsCachedFormulaCell(
   const cited = citedReference(group, citation);
   const cell = cited?.reference.cell;
   const location = cited?.reference.sourceLocation;
-  return Boolean(
-    cell &&
-    location?.kind === "xlsx" &&
-    location.cellRangeStart === cell.cell &&
-    location.cellRangeEnd === cell.cell &&
-    formulaCacheStatusForSourceCell(group, citation, cell) === "cached_value",
-  );
+  if (
+    !cited ||
+    !cell ||
+    location?.kind !== "xlsx" ||
+    location.cellRangeStart !== cell.cell ||
+    location.cellRangeEnd !== cell.cell ||
+    formulaCacheStatusForSourceCell(group, citation, cell) !== "cached_value"
+  ) {
+    return false;
+  }
+  return verifyCachedFormulaResult(group, cited, cell) !== "match";
 }
 
 
@@ -3394,7 +3685,7 @@ Required JSON schema:
 }
 
 Use at most ${MAX_COST_OBSERVATIONS_PER_GROUP} cost observations and ${MAX_ASSURANCE_OBSERVATIONS_PER_GROUP} entries in each assurance observation array.
-For cost observations, source_value must be text present in the cited source. WBS scope requires a parser-labelled scope column in the cited row, an explicitly marked WBS/work-package scope in the cited text, or the unique declared-subject context; a task mention alone is not scope proof. For a declared subject, set scope_source_id to its value-cell source_id. Also capture the work package's stated identity from the source: wbs_code (its own code), wbs_parent_code (its parent's code), wbs_name (its name), and scope_description (its stated deliverable or scope). Leave any of these null when the source does not state it, and never invent a code or canonical identity. For a project-total value leave all four null. Report as_of_date as YYYY-MM-DD and leave period_label as the source's own wording. Return [] when these sources state no cost value.
+For cost observations, source_value must be text present in the cited source. WBS scope requires a parser-labelled scope column in the cited row, an explicitly marked WBS/work-package scope in the cited text, or the unique declared-subject context; a task mention alone is not scope proof. For a project-level total (GRAND TOTAL, project-wide recap totals) set scope_level to "project", scope_label to null, and scope_source_id to null. When the scope is stated by a column of the cited row (Nama Barang/Paket, Paket, Nama Komponen, Kode Komponen), set scope_level to "wbs", copy that cell's text verbatim into scope_label, and leave scope_source_id null: the cited row itself proves the column. Set scope_source_id only when the scope comes from a declared_subject value cell listed in DOCUMENT_CONTEXT_REFERENCES_JSON, using that cell's source_id. Also capture the work package's stated identity from the source: wbs_code (its own code), wbs_parent_code (its parent's code), wbs_name (its name), and scope_description (its stated deliverable or scope). Leave any of these null when the source does not state it, and never invent a code or canonical identity. For a project-total value leave all four null. Report as_of_date as YYYY-MM-DD and leave period_label as the source's own wording. Return [] when these sources state no cost value.
 - Every assurance observation requires an excerpt and citation source_id from this group. Each non-null raw value, label, status, rating, owner, mitigation, WBS, and normalized date/number must be supported by that excerpt. Use null rather than interpreting a formula without a stored cache. Return all four arrays even when empty.
 ${DOCUMENT_CONTEXT_BLOCK(group)}${GROUP_SCOPE_BLOCK(group)}${SOURCE_BLOCKS(group, references)}${group.chunks.some((chunk) => sourceReferencesForChunk(chunk).some((reference) => reference.layoutDrift)) ? `\n- A source reference marked "layout_drift" comes from a spreadsheet row whose layout no longer matches its declared header, so its cells carry no column-role labels. Cite its values only as unattributed evidence; for such a row leave as_of_date, period_label, milestone and progress dates, scope_label and scope_source_id, and source_rag_claim null, set measure_kind to unspecified, and never guess which column a drifted value belongs to.` : ""}${group.contextSources.length ? "\n- DOCUMENT_CONTEXT_REFERENCES_JSON exposes parser-authored key and value cells separately, each with its own source_id, exact cell, and verbatim model-visible text. Their reciprocal paired_source_id fields link only the parser-authored key/value pair. Use them only to establish a work-package scope. For a declared subject, set scope_source_id to the declared_subject value-cell source_id; the paired declared_subject_key cell and the cited sheet_title cell prove the association. Never concatenate key/value text into a citation or use context references for values, dates, facts, or summaries." : ""}
 ${milestoneRule}
@@ -4308,12 +4599,17 @@ function groupPotentiallyRelevantToDomain(
   return false;
 }
 
+function currencyFromSourceCell(cell: ParsedSourceCell): string | null {
+  return currencyFromNumberFormat(cell.numberFormat) ??
+    detectCurrencyFromCostHeader(cell.label ?? "", cell.currencyHint ?? null);
+}
+
 function currencyFromSourceReferenceFormat(
   reference: ParsedSourceReference | undefined,
   sourceValue: string,
 ): string | null | false {
   if (!reference) return null;
-  if (reference.cell) return currencyFromNumberFormat(reference.cell.numberFormat);
+  if (reference.cell) return currencyFromSourceCell(reference.cell);
   if (!reference.rowCells?.length) return null;
   const trimmed = sourceValue.trim();
   const hasNum = containsNumericValue(sourceValue);
@@ -4324,7 +4620,7 @@ function currencyFromSourceReferenceFormat(
   });
   const currencies = [...new Set(
     matching
-      .map((cell) => currencyFromNumberFormat(cell.numberFormat))
+      .map((cell) => currencyFromSourceCell(cell))
       .filter((code): code is string => code !== null),
   )];
   // Multiple matching cells disagree; distinguish this from no format evidence.
@@ -4363,6 +4659,17 @@ function validateGroupExtraction(
     observationWarnings[domain].push(warning);
   };
   const allowedSources = allowedSourceCitations(group);
+  // A group that exceeded a per-array cap is split into half-sized sub-groups
+  // and its validated rows are merged into one checkpointed group result, so
+  // every merged row was accepted under the cap for its own chunk. Reloading
+  // that result must apply the same per-chunk ceiling; live validation and
+  // single-chunk groups keep the exact strict cap.
+  const capScale = fromCache ? Math.max(1, group.chunks.length) : 1;
+  const factsCap = maxFactsPerGroup() * capScale;
+  const alertsCap = maxAlertsPerGroup() * capScale;
+  const actionsCap = maxActionsPerGroup() * capScale;
+  const costObservationCap = MAX_COST_OBSERVATIONS_PER_GROUP * capScale;
+  const assuranceObservationCap = MAX_ASSURANCE_OBSERVATIONS_PER_GROUP * capScale;
   // An `as_of_date` is the row's record date, so it must come from a cut-off/
   // period column or an explicitly labelled narrative date. A milestone date
   // may instead come from a due/target/plan/actual field; neighbouring dates
@@ -4862,7 +5169,25 @@ function validateGroupExtraction(
     scopeSourceId: string | null,
   ): ObservationScopeProvenance[] | null => {
     const reference = referenceForCitation(citation);
-    const rowColumn = reference?.rowCells?.find(
+    const rowCells = reference?.rowCells ?? (
+      fromCache &&
+      reference?.sourceLocation?.kind === "xlsx" &&
+      reference.sourceLocation.sheetName &&
+      reference.sourceLocation.rowStart != null &&
+      reference.sourceLocation.rowStart === reference.sourceLocation.rowEnd
+        ? group.chunks
+            .flatMap((chunk) => sourceReferencesForChunk(chunk))
+            .find(
+              (source) =>
+                Boolean(source.rowCells?.length) &&
+                source.sourceLocation?.kind === "xlsx" &&
+                source.sourceLocation.sheetName === reference.sourceLocation?.sheetName &&
+                source.sourceLocation.rowStart === reference.sourceLocation?.rowStart &&
+                source.sourceLocation.rowEnd === reference.sourceLocation?.rowEnd,
+            )?.rowCells
+        : undefined
+    );
+    const rowColumn = rowCells?.find(
       (cell) =>
         cell.label !== null &&
         SCOPE_COLUMN_CUE.test(cell.label) &&
@@ -4942,8 +5267,8 @@ function validateGroupExtraction(
   };
 
   const facts: ExtractedFact[] = [];
-  if (!Array.isArray(value.facts) || value.facts.length > maxFactsPerGroup()) {
-    errors.push(`facts must be an array with at most ${maxFactsPerGroup()} entries`);
+  if (!Array.isArray(value.facts) || value.facts.length > factsCap) {
+    errors.push(`facts must be an array with at most ${factsCap} entries`);
   } else {
     value.facts.forEach((fact, index) => {
       const path = `facts[${index}]`;
@@ -5201,8 +5526,8 @@ function validateGroupExtraction(
   );
 
   const alerts: ExtractedAlert[] = [];
-  if (!Array.isArray(value.alerts) || value.alerts.length > maxAlertsPerGroup()) {
-    errors.push(`alerts must be an array with at most ${maxAlertsPerGroup()} entries`);
+  if (!Array.isArray(value.alerts) || value.alerts.length > alertsCap) {
+    errors.push(`alerts must be an array with at most ${alertsCap} entries`);
   } else {
     value.alerts.forEach((alert, index) => {
       const path = `alerts[${index}]`;
@@ -5249,8 +5574,8 @@ function validateGroupExtraction(
   }
 
   const actions: ExtractedAction[] = [];
-  if (!Array.isArray(value.actions) || value.actions.length > maxActionsPerGroup()) {
-    errors.push(`actions must be an array with at most ${maxActionsPerGroup()} entries`);
+  if (!Array.isArray(value.actions) || value.actions.length > actionsCap) {
+    errors.push(`actions must be an array with at most ${actionsCap} entries`);
   } else {
     value.actions.forEach((action, index) => {
       const path = `actions[${index}]`;
@@ -5300,8 +5625,8 @@ function validateGroupExtraction(
     errors.push("cost_observations must be an array; use [] when this group has no cost evidence");
   }
   if (value.cost_observations !== undefined) {
-    if (!Array.isArray(value.cost_observations) || value.cost_observations.length > MAX_COST_OBSERVATIONS_PER_GROUP) {
-      errors.push(`cost_observations must be an array with at most ${MAX_COST_OBSERVATIONS_PER_GROUP} entries`);
+    if (!Array.isArray(value.cost_observations) || value.cost_observations.length > costObservationCap) {
+      errors.push(`cost_observations must be an array with at most ${costObservationCap} entries`);
     } else {
       value.cost_observations.forEach((observation, index) => {
         const path = `cost_observations[${index}]`;
@@ -5387,10 +5712,12 @@ function validateGroupExtraction(
         if (
           scopeSourceId &&
           !scopeEvidence?.some(
-            (entry) => entry.kind === "declared_subject" && entry.source_id === scopeSourceId,
+            (entry) =>
+              (entry.kind === "declared_subject" || entry.kind === "cited_row_column") &&
+              entry.source_id === scopeSourceId,
           )
         ) {
-          rowErrors.push(`${path}.scope_source_id must cite the matching declared subject value cell`);
+          rowErrors.push(`${path}.scope_source_id must cite the matching declared subject value cell or the cited row's scope column cell`);
         }
         if (scopeLevel === "wbs" && !scopeEvidence && !explicitTextScope) {
           rowErrors.push(`${path}.scope_label must be supported by a structural scope source`);
@@ -5456,7 +5783,12 @@ function validateGroupExtraction(
           // selection unambiguous.
           scope_label: scopeLevel === "project" ? null : scopeLabel!,
           ...(scopeEvidence ? { scope_provenance: scopeEvidence } : {}),
-          ...(scopeEvidence && scopeSourceId ? { scope_source_id: scopeSourceId } : {}),
+          ...(scopeSourceId &&
+          scopeEvidence?.some(
+            (entry) => entry.kind === "declared_subject" && entry.source_id === scopeSourceId,
+          )
+            ? { scope_source_id: scopeSourceId }
+            : {}),
           wbs_code: scopeLevel === "project" ? null : wbsCode,
           wbs_parent_code: scopeLevel === "project" ? null : wbsParentCode,
           wbs_name: scopeLevel === "project" ? null : wbsName,
@@ -5485,8 +5817,8 @@ function validateGroupExtraction(
   }
   const rowsFor = (key: keyof ExtractedAssuranceObservations) => {
     const rows = assuranceValue?.[key];
-    if (!Array.isArray(rows) || rows.length > MAX_ASSURANCE_OBSERVATIONS_PER_GROUP) {
-      errors.push(`assurance_observations.${key} must be an array with at most ${MAX_ASSURANCE_OBSERVATIONS_PER_GROUP} entries`);
+    if (!Array.isArray(rows) || rows.length > assuranceObservationCap) {
+      errors.push(`assurance_observations.${key} must be an array with at most ${assuranceObservationCap} entries`);
       return [];
     }
     return rows;
@@ -5916,8 +6248,7 @@ function validateGroupExtraction(
   const groupConflicts = assuranceObservationConflictDomains(assuranceObservations, costObservations);
   const unavailableFormula = group.chunks.some((chunk) =>
     (chunk.formulaCells ?? []).some((cell) =>
-      ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus) &&
-      !isGuardedBlankFormulaCell(chunk, cell),
+      group.sheetUnresolvedFormulaCells.has(`${cell.sheetName}!${cell.cellReference}`),
     ),
   );
   const hasCandidateAmbiguity = group.candidateInterpretation.length > 0;
@@ -6385,6 +6716,19 @@ function validateDocumentClassification(
   };
 }
 
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? "null" : canonicalJson(item))).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
 function requiredCitation(
   value: Record<string, unknown>,
   allowedSources: Map<string, SourceCitation>,
@@ -6400,7 +6744,7 @@ function requiredCitation(
         value.excerpt.length > 0 &&
         citation.excerpt.includes(value.excerpt) &&
         (value.source_location === undefined ||
-          JSON.stringify(citation.source_location) === JSON.stringify(value.source_location)),
+          canonicalJson(citation.source_location) === canonicalJson(value.source_location)),
     );
     if (matches.length === 1) return matches[0];
     errors.push(
@@ -6578,7 +6922,7 @@ function executiveSummaryQualityNotes(
     (chunk.formulaCells ?? []).filter(
       (cell) =>
         ["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus) &&
-        !isGuardedBlankFormulaCell(chunk, cell),
+        !isGuardedBlankFormulaCell(chunk, cell, chunks),
     ),
   );
   if (unresolvedFormulaCells.length) {
