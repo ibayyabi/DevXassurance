@@ -11,8 +11,9 @@ const defaultUrl = process.env.NEXT_PUBLIC_SITE_URL
 
 export const metadata: Metadata = {
   metadataBase: new URL(defaultUrl),
-  title: "Project Assurance",
-  description: "Evidence-based project assurance for early warning and executive-ready decisions.",
+  title: "XAssurance PMO",
+  description:
+    "Sistem pemantauan dan penjaminan proyek berbasis bukti untuk deteksi dini dan keputusan eksekutif.",
 };
 
 const geistSans = Geist({
@@ -27,7 +28,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="id" suppressHydrationWarning>
       <body className={`${geistSans.className} antialiased`}>
         <ThemeProvider
           attribute="class"

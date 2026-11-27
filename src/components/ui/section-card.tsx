@@ -32,22 +32,22 @@ export function SectionCard({
   bodyClassName?: string;
 }) {
   return (
-    <section id={id} className={`rounded-2xl border border-ui-border bg-surface shadow-sm ${className}`}>
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ui-border px-5 py-4">
+    <section id={id} className={`rounded-xl border border-ui-border bg-surface ${className}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ui-border px-4 py-3.5 sm:px-5">
         <div className="flex min-w-0 items-start gap-3">
           {Icon && (
-            <span className={`shrink-0 rounded-xl p-2.5 ${iconTones[iconTone]}`}>
-              <Icon className="h-5 w-5" aria-hidden="true" />
+            <span className={`shrink-0 rounded-lg p-2 ${iconTones[iconTone]}`}>
+              <Icon className="h-4 w-4" aria-hidden="true" />
             </span>
           )}
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold leading-6 text-ink">{title}</h2>
-            {subtitle && <p className="mt-1 text-sm leading-6 text-ink-muted">{subtitle}</p>}
+            <h2 className="text-base font-semibold leading-6 text-ink">{title}</h2>
+            {subtitle && <p className="mt-1 max-w-prose text-pretty text-sm leading-5 text-ink-muted">{subtitle}</p>}
           </div>
         </div>
         {aside && <div className="flex shrink-0 items-center gap-2">{aside}</div>}
       </div>
-      {children && <div className={`p-5 ${bodyClassName}`}>{children}</div>}
+      {children && <div className={`p-4 sm:p-5 ${bodyClassName}`}>{children}</div>}
     </section>
   );
 }

@@ -4,14 +4,14 @@
 
 @layer base {
   :root {
-    /* Foundation: cool neutrals, blue interaction, and navy structure. */
-    --base: #f5f7fb;
+    /* Foundation: quiet warm neutrals, one blue interaction accent. */
+    --base: #f6f6f4;
     --surface: #ffffff;
-    --text: #17243b;
-    --text-muted: #506078;
-    --border: #d9e1ec;
+    --text: #1b2430;
+    --text-muted: #5b6675;
+    --border: #e2e4e1;
     --accent: #1d5bd7;
-    --accent-soft: #dbe8ff;
+    --accent-soft: #e4edff;
     --on-accent: #ffffff;
 
     /* Status: reserved for actual project and workflow conditions. */
@@ -34,13 +34,13 @@
     --sidebar-muted: #b0bfd4;
 
     /* RGB channels let Tailwind opacity modifiers keep working. */
-    --base-rgb: 245 247 251;
+    --base-rgb: 246 246 244;
     --surface-rgb: 255 255 255;
-    --text-rgb: 23 36 59;
-    --text-muted-rgb: 80 96 120;
-    --border-rgb: 217 225 236;
+    --text-rgb: 27 36 48;
+    --text-muted-rgb: 91 102 117;
+    --border-rgb: 226 228 225;
     --accent-rgb: 29 91 215;
-    --accent-soft-rgb: 219 232 255;
+    --accent-soft-rgb: 228 237 255;
     --on-accent-rgb: 255 255 255;
     --status-ok-rgb: 8 127 104;
     --status-ok-bg-rgb: 188 235 220;
@@ -114,6 +114,15 @@
 @layer base {
   * {
     @apply border-border;
+  }
+  html {
+    /* Sticky project header: anchored evidence links must not land under it. */
+    scroll-padding-block-start: 7.5rem;
+  }
+  @media (min-width: 768px) {
+    html {
+      scroll-padding-block-start: 5rem;
+    }
   }
   body {
     @apply bg-background text-foreground;

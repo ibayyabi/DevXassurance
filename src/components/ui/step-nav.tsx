@@ -32,14 +32,14 @@ export function StepNav({ label, steps, direction, onSelect }: {
 }) {
   if (direction === "horizontal") {
     return (
-      <ol aria-label={label} className="grid gap-2 sm:grid-cols-5">
+      <ol aria-label={label} className="grid grid-cols-5 gap-1 sm:gap-2">
         {steps.map((step) => {
           const Icon = step.icon;
           return (
             <li
               key={step.key}
               aria-current={step.state === "active" ? "step" : undefined}
-              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium ${
+              className={`flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-lg border px-1 py-1.5 text-center text-[11px] font-medium leading-4 sm:flex-row sm:justify-start sm:gap-2 sm:rounded-xl sm:px-3 sm:py-2 sm:text-left sm:text-sm ${
                 step.state === "active"
                   ? "border-brand bg-brand-soft text-brand"
                   : step.state === "complete"
