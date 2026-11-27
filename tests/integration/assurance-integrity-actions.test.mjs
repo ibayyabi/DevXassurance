@@ -19,7 +19,8 @@ const analysis = parse('src/features/assurance/lib/analysis.ts');
 const costEvidence = parse('src/features/assurance/lib/cost-evidence.ts');
 const costQueries = parse('src/features/assurance/lib/cost-queries.ts');
 const wbsComparison = load('src/features/assurance/lib/wbs-comparison.ts', {'./cost-evidence':costEvidence});
-const scheduleComparison = load('src/features/assurance/lib/schedule-comparison.ts', {'./analysis':analysis,'./wbs-comparison':wbsComparison});
+const progressRagDefaults = parse('src/features/assurance/lib/progress-rag-defaults.ts');
+const scheduleComparison = load('src/features/assurance/lib/schedule-comparison.ts', {'./analysis':analysis,'./wbs-comparison':wbsComparison,'./progress-rag-defaults':progressRagDefaults});
 const riskComparison = parse('src/features/assurance/lib/risk-comparison.ts');
 const reviewPeriod = parse('src/features/assurance/lib/review-period.ts');
 const analysisPipeline = load('src/features/assurance/lib/analysis-pipeline.ts', {
@@ -264,6 +265,39 @@ test('a sibling document with unprocessed schedule coverage does not blank out a
   assert.ok(!schedule.headline.includes('coverage gap'),schedule.headline);
   assert.match(schedule.explanation,/unprocessed/);
 });
+test("a processed source wins over a sibling ambiguous source, and the caveat stays visible", () => {
+  const source = (document_id, progressState) => ({
+    document_id,
+    role: "current",
+    title: `${document_id}.xlsx`,
+    source_version: { content_hash: "a".repeat(64), parser_version: "parser/1", contract_version: "contract/1" },
+    cost_observations: [],
+    assurance_observations: [],
+    assurance_observation_coverage: [{
+      domain: "progress",
+      state: progressState,
+      total_groups: 1,
+      processed_groups: progressState === "processed" ? 1 : 0,
+      reason: progressState === "ambiguous_conflicting" ? "Two conflicting progress readings." : null,
+    }],
+  });
+  const mixed = analysisPipeline.summarizeObservationCoverage([
+    source("current-report", "processed"),
+    source("current-ambiguous", "ambiguous_conflicting"),
+  ]).byRole.current.progress;
+  // A processed source keeps the finding; the sibling conflict is a caveat.
+  assert.equal(mixed.state, "processed");
+  assert.equal(mixed.partial, true);
+  assert.match(mixed.reason, /Two conflicting progress readings/);
+
+  // With no processed source, the conflict still decides the state.
+  const conflicting = analysisPipeline.summarizeObservationCoverage([
+    source("current-ambiguous-a", "ambiguous_conflicting"),
+    source("current-ambiguous-b", "ambiguous_conflicting"),
+  ]).byRole.current.progress;
+  assert.equal(conflicting.state, "ambiguous_conflicting");
+  assert.equal(conflicting.partial, false);
+});
 test('analysis errors finish only the owning attempt with a failure reason',async()=>{
   const f=fixture({queryError:{message:'Cost query failed'}});
   await assert.rejects(()=>f.assurance.runAssuranceAnalysis(form()),/Cost query failed/);
@@ -291,7 +325,7 @@ test('report generation checks context then persists with the same successful an
   assert.ok(contextCall,'the review snapshot is resolved through the context operation');
   assert.ok(createCall,'the draft is persisted through create');
   assert.equal(createCall.input.p_attempt_id,'attempt-1');
-  assert.match(createCall.input.p_payload.sections.key_findings,/Gap - Budget: Missing evidence/);
+  assert.match(createCall.input.p_payload.sections.key_findings,/Keterbatasan - Anggaran: Kesenjangan bukti/);
   assert.equal(createCall.input.p_payload.snapshot_id,'attempt-1');
 });
 test('stale report context and stale approval are rejected before further writes',async()=>{

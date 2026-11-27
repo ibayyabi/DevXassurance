@@ -27,14 +27,17 @@ const analysisSource = resolve("../../src/features/assurance/lib/analysis.ts");
 const costSource = resolve("../../src/features/assurance/lib/cost-evidence.ts");
 const wbsSource = resolve("../../src/features/assurance/lib/wbs-comparison.ts");
 const scheduleSource = resolve("../../src/features/assurance/lib/schedule-comparison.ts");
+const defaultsSource = resolve("../../src/features/assurance/lib/progress-rag-defaults.ts");
 
 const analysisModule = join(dirname(analysisSource), `.analysis-${randomUUID()}.mjs`);
 const costModule = join(dirname(costSource), `.cost-evidence-${randomUUID()}.mjs`);
 const wbsModule = join(dirname(wbsSource), `.wbs-comparison-${randomUUID()}.mjs`);
 const scheduleModule = join(dirname(scheduleSource), `.schedule-comparison-${randomUUID()}.mjs`);
+const defaultsModule = join(dirname(defaultsSource), `.progress-rag-defaults-${randomUUID()}.mjs`);
 
 writeFileSync(analysisModule, compile(analysisSource));
 writeFileSync(costModule, compile(costSource));
+writeFileSync(defaultsModule, compile(defaultsSource));
 writeFileSync(
   wbsModule,
   compile(wbsSource).replace(
@@ -46,10 +49,11 @@ writeFileSync(
   scheduleModule,
   compile(scheduleSource)
     .replace('from "./analysis"', `from "${pathToFileURL(analysisModule).href}"`)
-    .replace('from "./wbs-comparison"', `from "${pathToFileURL(wbsModule).href}"`),
+    .replace('from "./wbs-comparison"', `from "${pathToFileURL(wbsModule).href}"`)
+    .replace('from "./progress-rag-defaults"', `from "${pathToFileURL(defaultsModule).href}"`),
 );
 process.on("exit", () => {
-  for (const file of [analysisModule, costModule, wbsModule, scheduleModule]) {
+  for (const file of [analysisModule, costModule, wbsModule, scheduleModule, defaultsModule]) {
     try {
       unlinkSync(file);
     } catch {
@@ -388,7 +392,7 @@ const approvedRule = {
   approved_at: "2026-10-01T00:00:00.000Z",
 };
 
-test("without an approved per-project rule, paired progress stays unassessed", () => {
+test("without an approved project rule, the documented system default assesses the pair", () => {
   const statuses = buildProgressComputedStatuses({
     observations: [
       progress({ measureKind: "planned", percent: 18.13, asOfDate: "2026-10-16" }),
@@ -399,9 +403,47 @@ test("without an approved per-project rule, paired progress stays unassessed", (
     rule: null,
   });
   assert.equal(statuses.length, 1);
-  assert.equal(statuses[0].condition, "unassessed");
-  assert.equal(statuses[0].reason, "no_approved_rule");
+  assert.equal(statuses[0].condition, "on_track");
+  assert.equal(statuses[0].reason, null);
+  assert.equal(statuses[0].ruleVersion, null, "the default is not an approved rule identity");
+  assert.equal(statuses[0].thresholdSource, "system_default");
   assert.ok(Math.abs(statuses[0].variancePercentPoints - 2.27) < 1e-9);
+});
+
+test("default thresholds are green at -5 pp, amber at -10 pp, red below -10 pp", () => {
+  const statusAt = (variance) => {
+    const statuses = buildProgressComputedStatuses({
+      observations: [
+        progress({ measureKind: "planned", percent: 20, asOfDate: "2026-10-16" }),
+        progress({ measureKind: "actual", percent: 20 + variance, asOfDate: "2026-10-16" }),
+      ],
+      wbsMappings: [],
+      cutoffDate: "2026-10-16",
+      rule: null,
+    });
+    assert.equal(statuses.length, 1);
+    return statuses[0];
+  };
+  assert.equal(statusAt(0).condition, "on_track");
+  assert.equal(statusAt(-5).condition, "on_track", "exactly -5 pp stays on track");
+  assert.equal(statusAt(-5.01).condition, "needs_attention");
+  assert.equal(statusAt(-10).condition, "needs_attention", "exactly -10 pp stays amber");
+  assert.equal(statusAt(-10.01).condition, "critical");
+});
+
+test("missing evidence stays a gap under the default rule, never green or 0%", () => {
+  const statuses = buildProgressComputedStatuses({
+    observations: [
+      progress({ measureKind: "planned", percent: 18.13, asOfDate: "2026-10-16" }),
+    ],
+    wbsMappings: [],
+    cutoffDate: "2026-10-16",
+    rule: null,
+  });
+  assert.equal(statuses.length, 1);
+  assert.equal(statuses[0].condition, "unassessed");
+  assert.equal(statuses[0].reason, "missing_planned_or_actual");
+  assert.equal(statuses[0].thresholdSource, "system_default");
 });
 
 test("only an approved versioned rule assesses a source-backed same-scope pair", () => {
@@ -424,6 +466,7 @@ test("only an approved versioned rule assesses a source-backed same-scope pair",
   assert.equal(statuses[0].scopeLevel, "wbs");
   assert.equal(statuses[0].scopeLabel, "SB01");
   assert.equal(statuses[0].ruleVersion, "progress-rag/1");
+  assert.equal(statuses[0].thresholdSource, "project_rule");
   assert.equal(statuses[0].condition, "on_track");
   assert.ok(Math.abs(statuses[0].variancePercentPoints - 2.27) < 1e-9);
 

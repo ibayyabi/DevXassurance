@@ -8,7 +8,7 @@ import { SectionCard } from "@/components/ui/section-card";
 import { StatusPill } from "@/components/ui/status-pill";
 
 function formatSignedPp(value: number) {
-  return `${value > 0 ? `+${value}` : value} pp`;
+  return `${value > 0 ? `+${value}` : value < 0 ? `−${Math.abs(value)}` : value} pp`;
 }
 
 export function ProgressRagRulePanel({
@@ -25,7 +25,7 @@ export function ProgressRagRulePanel({
       <SectionCard
         icon={SlidersHorizontal}
         title="Aturan Status RAG Progres (Proyek)"
-        subtitle="Status Sesuai rencana / Perlu perhatian / Kritis dihitung dari selisih Actual − Planned (persentase poin) hanya setelah aturan versi proyek disetujui."
+        subtitle="Status Sesuai Rencana / Perlu Perhatian / Kritis dihitung dari selisih Realisasi − Rencana (poin persentase) hanya setelah aturan versi proyek disetujui."
         aside={
           activeRule ? (
             <StatusPill tone="ok" dot>
@@ -41,26 +41,29 @@ export function ProgressRagRulePanel({
         {activeRule ? (
           <div className="rounded-xl border border-ui-border bg-base/50 p-4 text-sm">
             <div className="flex flex-wrap items-center gap-3">
-              <span className="font-semibold text-ink">Versi: {activeRule.ruleVersion}</span>
-              <span className="rounded-md bg-status-ok-bg px-2 py-0.5 text-xs font-medium text-status-ok-text">
-                Sesuai rencana: ≥ {formatSignedPp(activeRule.amberBelowPp)}
+              <span className="font-semibold text-ink">
+                Versi: <span className="tabular-nums">{activeRule.ruleVersion}</span>
               </span>
-              <span className="rounded-md bg-status-warn-bg px-2 py-0.5 text-xs font-medium text-status-warn-text">
-                Perlu perhatian: &lt; {formatSignedPp(activeRule.amberBelowPp)} s/d {formatSignedPp(activeRule.redBelowPp)}
+              <span className="rounded-md bg-status-ok-bg px-2 py-0.5 text-xs font-medium tabular-nums text-status-ok-text">
+                Sesuai Rencana: ≥ {formatSignedPp(activeRule.amberBelowPp)}
               </span>
-              <span className="rounded-md bg-status-critical-bg px-2 py-0.5 text-xs font-medium text-status-critical-text">
+              <span className="rounded-md bg-status-warn-bg px-2 py-0.5 text-xs font-medium tabular-nums text-status-warn-text">
+                Perlu Perhatian: &lt; {formatSignedPp(activeRule.amberBelowPp)} s/d {formatSignedPp(activeRule.redBelowPp)}
+              </span>
+              <span className="rounded-md bg-status-critical-bg px-2 py-0.5 text-xs font-medium tabular-nums text-status-critical-text">
                 Kritis: &lt; {formatSignedPp(activeRule.redBelowPp)}
               </span>
             </div>
-            <p className="mt-2 text-xs text-ink-muted">
+            <p className="mt-2 text-xs tabular-nums text-ink-muted">
               Disetujui {new Date(activeRule.approvedAt).toLocaleDateString("id-ID", { dateStyle: "medium" })}
               {activeRule.note ? ` · Catatan: ${activeRule.note}` : ""}
             </p>
           </div>
         ) : (
-          <p className="rounded-xl bg-status-warn-bg p-3 text-sm text-status-warn-text">
-            Tanpa aturan RAG proyek yang disetujui, nilai Planned dan Actual tetap tampil tetapi status dihitung tetap{" "}
-            <span className="font-semibold">Belum dinilai</span>. Setujui ambang batas (misalnya Perlu perhatian &lt; -5 pp, Kritis &lt; -10 pp) untuk mengaktifkan penilaian otomatis.
+          <p className="rounded-xl bg-status-warn-bg p-3 text-pretty text-sm leading-relaxed text-status-warn-text">
+            Tanpa aturan RAG progres proyek yang disetujui, nilai Rencana dan Realisasi tetap tampil tetapi status
+            hitungnya tetap <span className="font-semibold">Belum dinilai</span>. Setujui ambang batas (misalnya Perlu
+            Perhatian &lt; −5 pp, Kritis &lt; −10 pp) untuk mengaktifkan penilaian otomatis.
           </p>
         )}
 
@@ -79,7 +82,7 @@ export function ProgressRagRulePanel({
               />
             </label>
             <label className="text-xs font-medium text-ink-muted">
-              Ambang Perlu perhatian (&lt; pp)
+              Ambang Perlu Perhatian (&lt; pp)
               <Input
                 name="amberBelowPp"
                 type="number"
@@ -114,8 +117,9 @@ export function ProgressRagRulePanel({
               />
             </label>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 sm:col-span-2 lg:col-span-4">
-              <p className="text-xs text-ink-muted">
-                Menyetujui versi baru akan menggantikan versi aktif sebelumnya (riwayat tetap tersimpan) dan memicu evaluasi ulang snapshot otomatis.
+              <p className="text-xs leading-relaxed text-ink-muted">
+                Menyetujui versi baru akan menggantikan versi aktif sebelumnya (riwayat tetap tersimpan) dan memicu
+                evaluasi ulang snapshot otomatis.
               </p>
               <Button type="submit" size="sm">
                 {activeRule ? "Setujui versi aturan baru" : "Setujui aturan RAG"}

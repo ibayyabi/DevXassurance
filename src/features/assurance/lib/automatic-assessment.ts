@@ -140,7 +140,7 @@ export async function assessClaimedJob(
     );
 
     const budgetFinding = await buildProjectBudgetFinding(
-      supabase, claim.project_id, claim.cutoff, costDecisions.current,
+      supabase, claim.project_id, claim.cutoff, costDecisions.current, costDecisions.baseline,
     );
     const wbs = await buildWbsComparison(
       supabase, claim.project_id, claim.cutoff, costDecisions.baseline, costDecisions.current,

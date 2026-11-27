@@ -28,9 +28,11 @@ const analysis = parse("src/features/assurance/lib/analysis.ts");
 const costEvidence = parse("src/features/assurance/lib/cost-evidence.ts");
 const costQueries = parse("src/features/assurance/lib/cost-queries.ts");
 const wbsComparison = load("src/features/assurance/lib/wbs-comparison.ts", { "./cost-evidence": costEvidence });
+const progressRagDefaults = parse("src/features/assurance/lib/progress-rag-defaults.ts");
 const scheduleComparison = load("src/features/assurance/lib/schedule-comparison.ts", {
   "./analysis": analysis,
   "./wbs-comparison": wbsComparison,
+  "./progress-rag-defaults": progressRagDefaults,
 });
 const riskComparison = parse("src/features/assurance/lib/risk-comparison.ts");
 const reviewPeriod = parse("src/features/assurance/lib/review-period.ts");

@@ -154,7 +154,7 @@ export async function runAssuranceAnalysis(formData: FormData): Promise<void> {
       decisions, sources, currentCostObservations, baselineCostObservations,
     );
     const budgetFinding = await buildProjectBudgetFinding(
-      supabase, projectId, reportingPeriod, costDecisions.current,
+      supabase, projectId, reportingPeriod, costDecisions.current, costDecisions.baseline,
     );
     const wbs = await buildWbsComparison(
       supabase, projectId, reportingPeriod, costDecisions.baseline, costDecisions.current,

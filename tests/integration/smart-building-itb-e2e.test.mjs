@@ -34,9 +34,11 @@ const costQueries = loadTsModule(resolve("../../src/features/assurance/lib/cost-
 const wbsComparison = loadTsModule(resolve("../../src/features/assurance/lib/wbs-comparison.ts"), {
   "./cost-evidence": costEvidence,
 });
+const progressRagDefaults = loadTsModule(resolve("../../src/features/assurance/lib/progress-rag-defaults.ts"));
 const scheduleComparison = loadTsModule(resolve("../../src/features/assurance/lib/schedule-comparison.ts"), {
   "./analysis": analysis,
   "./wbs-comparison": wbsComparison,
+  "./progress-rag-defaults": progressRagDefaults,
 });
 const riskComparison = loadTsModule(resolve("../../src/features/assurance/lib/risk-comparison.ts"));
 const reviewPeriod = loadTsModule(resolve("../../src/features/assurance/lib/review-period.ts"));

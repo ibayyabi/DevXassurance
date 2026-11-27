@@ -3,6 +3,7 @@ import {
   evaluateProjectBudget,
   selectAcceptedCostBaseline,
   selectReportedEac,
+  uniqueApprovedBaselineObservation,
   type CostBaseline,
   type CostObservation,
   type WbsMapping,
@@ -61,6 +62,9 @@ export function buildWbsBudgetFindings(input: {
 }): WbsBudgetFinding[] {
   const { observations, baselines, mappings, asOf } = input;
   const baselineObservations = input.baselineObservations ?? observations;
+  const canonicalBaselineObservations = baselineObservations
+    .filter((observation) => observation.scopeLevel === "wbs" && observation.scopeLabel !== null)
+    .map((observation) => canonicalizeObservation(observation, mappings));
 
   const wbsObservations = observations
     .filter((observation) => observation.scopeLevel === "wbs" && observation.scopeLabel !== null)
@@ -78,17 +82,34 @@ export function buildWbsBudgetFindings(input: {
   for (const observation of wbsObservations) {
     if (observation.measure === "eac") scopes.add(observation.scopeLabel as string);
   }
+  // A WBS scope whose baseline document states one unambiguous approved value is
+  // comparable too, even without a reviewer-accepted cost_baselines row.
+  for (const observation of canonicalBaselineObservations) {
+    if (observation.measure !== "approved_baseline" || observation.scopeLabel === null) continue;
+    if (uniqueApprovedBaselineObservation(canonicalBaselineObservations, {
+      scopeLevel: "wbs",
+      scopeLabel: observation.scopeLabel,
+      asOf,
+    })) {
+      scopes.add(observation.scopeLabel);
+    }
+  }
 
   return [...scopes]
     .sort((first, second) => first.localeCompare(second))
     .map((scope) => {
-      const baseline = selectAcceptedCostBaseline(wbsBaselines, {
+      const fallback = uniqueApprovedBaselineObservation(canonicalBaselineObservations, {
         scopeLevel: "wbs",
         scopeLabel: scope,
         asOf,
       });
+      const baseline = selectAcceptedCostBaseline(wbsBaselines, {
+        scopeLevel: "wbs",
+        scopeLabel: scope,
+        asOf,
+      }) ?? fallback?.baseline ?? null;
       const baselineObservation = baseline?.observationId
-        ? baselineObservations.find((observation) => observation.id === baseline.observationId) ?? null
+        ? canonicalBaselineObservations.find((observation) => observation.id === baseline.observationId) ?? null
         : null;
       const eac = selectReportedEac(wbsObservations, { scopeLevel: "wbs", scopeLabel: scope });
       const separateMeasures = wbsObservations.filter(

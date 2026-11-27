@@ -21,6 +21,7 @@ const MODULES = [
   "cost-evidence",
   "cost-queries",
   "risk-comparison",
+  "progress-rag-defaults",
   "schedule-comparison",
   "wbs-comparison",
   "analysis-pipeline",
@@ -231,6 +232,75 @@ test("a claimed cut-off with no usable evidence publishes gaps per domain, never
   }
 });
 
+/** A cost observation row as published in a source's `cost_observations`. */
+function costObservation(overrides = {}) {
+  return {
+    id: "cost-1",
+    document_id: "doc-current",
+    measure: "approved_baseline",
+    source_value: "IDR 1,000,000",
+    normalized_amount: 1_000_000,
+    currency: "IDR",
+    scope_level: "project",
+    scope_label: null,
+    scope_source_id: null,
+    scope_provenance: null,
+    wbs_code: null,
+    wbs_parent_code: null,
+    wbs_name: null,
+    scope_description: null,
+    period_label: "February 2026",
+    as_of_date: "2026-02-01",
+    status_label: null,
+    evidence_chunk_index: 0,
+    excerpt: "Approved baseline IDR 1,000,000",
+    page_number: 1,
+    section_label: null,
+    source_location: null,
+    ...overrides,
+  };
+}
+
+/** Stub client whose `cost_baselines` read returns the supplied rows. */
+function createBaselineClient({ rpc, baselines = [] }) {
+  const builder = (rows) => {
+    const chain = {
+      select: () => chain,
+      eq: () => chain,
+      in: () => chain,
+      order: () => chain,
+      limit: () => chain,
+      maybeSingle: async () => ({ data: null, error: null }),
+      then: (resolve, reject) =>
+        Promise.resolve({ data: rows, error: null }).then(resolve, reject),
+    };
+    return chain;
+  };
+  return {
+    from(table) {
+      return builder(table === "cost_baselines" ? baselines : []);
+    },
+    rpc,
+  };
+}
+
+function acceptedProjectBaseline(overrides = {}) {
+  return {
+    id: "manual-baseline",
+    scope_level: "project",
+    scope_label: null,
+    amount: 500_000,
+    currency: "IDR",
+    effective_date: "2026-01-01",
+    state: "accepted",
+    observation_id: "cost-manual",
+    source_document_id: "doc-baseline",
+    approval_note: null,
+    approved_at: "2026-01-02T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
 test("a published source snapshot runs the real pipeline and carries its provenance", async () => {
   const network = forbidNetwork();
   try {
@@ -267,6 +337,187 @@ test("a published source snapshot runs the real pipeline and carries its provena
   } finally {
     network.restore();
   }
+});
+
+test("an unambiguous approved baseline observation fills the project budget without an accepted row", async () => {
+  const network = forbidNetwork();
+  try {
+    const recorder = recordRpc();
+    const outcome = await assessClaimedJob(createStubClient({ rpc: recorder.rpc }), claim({
+      sources: [
+        source({
+          document_id: "doc-baseline",
+          role: "baseline",
+          title: "Approved budget",
+          assurance_observations: [],
+          cost_observations: [costObservation({
+            id: "cost-base", document_id: "doc-baseline",
+            measure: "approved_baseline", as_of_date: "2026-02-01",
+          })],
+        }),
+        source({
+          cost_observations: [costObservation({
+            id: "cost-eac", measure: "eac", source_value: "IDR 900,000",
+            normalized_amount: 900_000, as_of_date: "2026-02-28",
+          })],
+        }),
+      ],
+    }));
+
+    assert.equal(outcome.status, "published");
+    const published = recorder.calls.find((call) => call.name === "publish_assurance_assessment_snapshot");
+    const budget = published.args.p_findings.find((finding) => finding.domain === "budget");
+    assert.equal(budget.condition, "on_track", "the baseline document's approved value is compared");
+    assert.equal(budget.baselineValue.amount, 1_000_000);
+    assert.equal(budget.baselineValue.accepted_at, "2026-02-28");
+    assert.equal(budget.variance.comparable, true);
+    assert.ok(
+      budget.sourceExcerpts.some((excerpt) => excerpt.documentId === "doc-baseline"),
+      "the source document that stated the fallback baseline is cited",
+    );
+  } finally {
+    network.restore();
+  }
+});
+
+test("conflicting approved baseline values stay an accepted-baseline gap", async () => {
+  const recorder = recordRpc();
+  const outcome = await assessClaimedJob(createStubClient({ rpc: recorder.rpc }), claim({
+    sources: [
+      source({
+        document_id: "doc-baseline",
+        role: "baseline",
+        assurance_observations: [],
+        cost_observations: [
+          costObservation({ id: "cost-base-a", document_id: "doc-baseline", normalized_amount: 1_000_000 }),
+          costObservation({ id: "cost-base-b", document_id: "doc-baseline", normalized_amount: 1_200_000 }),
+        ],
+      }),
+      source({
+        cost_observations: [costObservation({
+          id: "cost-eac", measure: "eac", normalized_amount: 900_000, as_of_date: "2026-02-28",
+        })],
+      }),
+    ],
+  }));
+
+  assert.equal(outcome.status, "published");
+  const published = recorder.calls.find((call) => call.name === "publish_assurance_assessment_snapshot");
+  const budget = published.args.p_findings.find((finding) => finding.domain === "budget");
+  assert.equal(budget.variance.reason, "baseline_not_accepted");
+  assert.equal(budget.baselineValue, null);
+});
+
+test("an accepted cost baseline row wins over the source document's approved value", async () => {
+  const recorder = recordRpc();
+  const outcome = await assessClaimedJob(
+    createBaselineClient({ rpc: recorder.rpc, baselines: [acceptedProjectBaseline()] }),
+    claim({
+      sources: [
+        source({
+          document_id: "doc-baseline",
+          role: "baseline",
+          assurance_observations: [],
+          cost_observations: [costObservation({ id: "cost-base", document_id: "doc-baseline" })],
+        }),
+        source({
+          cost_observations: [costObservation({
+            id: "cost-eac", measure: "eac", normalized_amount: 900_000, as_of_date: "2026-02-28",
+          })],
+        }),
+      ],
+    }),
+  );
+
+  assert.equal(outcome.status, "published");
+  const published = recorder.calls.find((call) => call.name === "publish_assurance_assessment_snapshot");
+  const budget = published.args.p_findings.find((finding) => finding.domain === "budget");
+  assert.equal(budget.baselineValue.amount, 500_000, "the accepted row is used, not the source value");
+  assert.equal(budget.variance.percent, 80);
+  assert.equal(budget.condition, "critical");
+});
+
+test("without a project RAG rule the documented default assesses progress without faking approval", async () => {
+  const recorder = recordRpc();
+  const plannedActual = source({
+    assurance_observations: [
+      {
+        id: "obs-planned",
+        domain: "progress",
+        observation_type: "progress",
+        observation: {
+          scope_level: "project",
+          percent: 23,
+          measure_kind: "planned",
+          period_label: "W2",
+          period_basis: "weekly",
+          as_of_date: "2026-02-28",
+        },
+        evidence_chunk_index: 0,
+        excerpt: "Planned progress 23% at W2",
+        page_number: 1,
+        section_label: null,
+        source_location: null,
+      },
+      {
+        id: "obs-actual",
+        domain: "progress",
+        observation_type: "progress",
+        observation: {
+          scope_level: "project",
+          percent: 18,
+          measure_kind: "actual",
+          period_label: "W2",
+          period_basis: "weekly",
+          as_of_date: "2026-02-28",
+        },
+        evidence_chunk_index: 0,
+        excerpt: "Actual progress 18% at W2",
+        page_number: 1,
+        section_label: null,
+        source_location: null,
+      },
+    ],
+  });
+  const outcome = await assessClaimedJob(
+    createStubClient({ rpc: recorder.rpc }),
+    claim({ sources: [plannedActual] }),
+  );
+
+  assert.equal(outcome.status, "published");
+  const published = recorder.calls.find((call) => call.name === "publish_assurance_assessment_snapshot");
+  const rule = published.args.p_metadata.results.progress_rag_rule;
+  assert.equal(rule, null, "the system default is never stored as an approved project rule");
+  const status = published.args.p_metadata.results.progress_computed_statuses[0];
+  assert.equal(status.variancePercentPoints, -5);
+  assert.equal(status.condition, "on_track", "exactly -5 pp is green under the default");
+  assert.equal(status.ruleVersion, null);
+  assert.equal(status.thresholdSource, "system_default");
+  assert.equal(status.reason, null);
+});
+
+test("a project-approved RAG rule still takes precedence over the default", async () => {
+  const recorder = recordRpc();
+  const outcome = await assessClaimedJob(createStubClient({ rpc: recorder.rpc }), claim({
+    progress_rag_rule: {
+      id: "rule-1",
+      rule_version: "project-v2",
+      thresholds: { amber_below_pp: 2, red_below_pp: -2 },
+      note: "Project approved",
+      approved_by: "pmo",
+      approved_at: "2026-01-15",
+    },
+  }));
+
+  assert.equal(outcome.status, "published");
+  const published = recorder.calls.find((call) => call.name === "publish_assurance_assessment_snapshot");
+  const rule = published.args.p_metadata.results.progress_rag_rule;
+  assert.equal(rule.rule_version, "project-v2");
+  assert.deepEqual(rule.thresholds, { amber_below_pp: 2, red_below_pp: -2 });
+  assert.equal(
+    published.args.p_metadata.results.progress_computed_statuses[0].ruleVersion,
+    "project-v2",
+  );
 });
 
 test("evidence that changed while computing requeues instead of publishing", async () => {

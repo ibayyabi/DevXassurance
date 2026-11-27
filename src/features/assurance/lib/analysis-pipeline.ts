@@ -22,6 +22,7 @@ import {
   evaluateProjectBudget,
   selectAcceptedCostBaseline,
   selectReportedEac,
+  uniqueApprovedBaselineObservation,
 } from "./cost-evidence";
 import {
   costBaselineColumns,
@@ -207,6 +208,7 @@ export async function buildProjectBudgetFinding(
   projectId: string,
   asOf: string,
   currentObservationRows: CostObservationRow[],
+  baselineObservationRows: CostObservationRow[] = [],
 ): Promise<EvaluatedFinding> {
   const { data, error } = await supabase
     .from("cost_baselines")
@@ -217,7 +219,7 @@ export async function buildProjectBudgetFinding(
 
   const baselines = ((data ?? []) as CostBaselineRow[]).map(mapCostBaselineRow);
   const observations = currentObservationRows.map(mapCostObservationRow);
-  const baseline = selectAcceptedCostBaseline(baselines, { scopeLevel: "project", asOf });
+  let baseline = selectAcceptedCostBaseline(baselines, { scopeLevel: "project", asOf });
 
   let baselineObservation = null;
   if (baseline?.observationId) {
@@ -231,6 +233,20 @@ export async function buildProjectBudgetFinding(
     baselineObservation = observation
       ? mapCostObservationRow(observation as CostObservationRow)
       : null;
+  }
+
+  // A reviewer-accepted baseline row always wins. Only when none applies do we
+  // fall back to the baseline document's own approved value — and only if it is
+  // unambiguous; conflicting source values stay a gap for review.
+  if (!baseline) {
+    const fallback = uniqueApprovedBaselineObservation(
+      baselineObservationRows.map(mapCostObservationRow),
+      { scopeLevel: "project", asOf },
+    );
+    if (fallback) {
+      baseline = fallback.baseline;
+      baselineObservation = fallback.observation;
+    }
   }
 
   return evaluateProjectBudget({
@@ -327,6 +343,10 @@ export async function buildScheduleComparison(
     mapMilestoneMappingRow,
   );
   const wbsMappings = ((wbsMappingResult.data ?? []) as WbsMappingRow[]).map(mapWbsMappingRow);
+
+  // An approved project rule always wins. Without one the computed statuses
+  // use the documented system default thresholds, but `progress_rag_rule`
+  // stays null: a default is not a project approval.
 
   const comparisons = buildMilestoneComparisons({
     baselineMilestones: extraction.schedule.baselineMilestones,
@@ -513,19 +533,18 @@ export function summarizeObservationCoverage(sources: AssuranceSource[]): Observ
       });
       const missingCoverage = rows.length !== roleSources.length;
       const states = rows.map(({ row }) => row.state);
-      // A conflicting source always wins: mixed/contradictory evidence for a
-      // domain is unsafe to use even if other sources are clean. Otherwise,
-      // at least one genuinely processed source is enough to let a
-      // comparison stand on that source's own evidence -- a sibling
-      // document that hasn't been processed yet (or has none at all) is a
-      // gap at *that document's* level, not grounds to blank out a
-      // comparison that other documents already support (see CONTEXT.md,
-      // "Comparison level": missing/incomparable evidence at one scope must
-      // not suppress a supported comparison elsewhere).
-      const state: ObservationCoverageState = states.includes("ambiguous_conflicting")
-        ? "ambiguous_conflicting"
-        : states.includes("processed")
-          ? "processed"
+      // At least one genuinely processed source is enough to let a comparison
+      // stand on that source's own evidence; a sibling document that is
+      // conflicting, unprocessed, or has no record is a caveat at *that
+      // document's* level, not grounds to blank out a comparison other
+      // documents already support (see CONTEXT.md, "Comparison level":
+      // missing/incomparable evidence at one scope must not suppress a
+      // supported comparison elsewhere). Only when no source processed the
+      // domain does a conflict decide the state, then unprocessed/absent.
+      const state: ObservationCoverageState = states.includes("processed")
+        ? "processed"
+        : states.includes("ambiguous_conflicting")
+          ? "ambiguous_conflicting"
           : missingCoverage || states.includes("unprocessed")
             ? "unprocessed"
             : "absent";

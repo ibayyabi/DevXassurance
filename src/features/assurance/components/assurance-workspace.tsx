@@ -48,6 +48,7 @@ import { isReviewEvidenceSelectable } from "@/features/assurance/lib/evidence-re
 import { Button } from "@/components/ui/button";
 import { ReviewEvidenceFilters } from "@/features/assurance/components/review-evidence-filters";
 import { Input } from "@/components/ui/input";
+import { Disclosure, Notice } from "@/components/ui/notice";
 import { SectionCard } from "@/components/ui/section-card";
 import { StatusPill, type StatusTone } from "@/components/ui/status-pill";
 import { StepNav } from "@/components/ui/step-nav";
@@ -63,11 +64,13 @@ const steps = [
 const domainLabels: Record<string, string> = { budget: "Anggaran", schedule: "Jadwal", risk: "Risiko" };
 const roleLabels: Record<string, string> = { baseline: "Baseline", current: "Periode Berjalan" };
 const priorityLabels: Record<string, string> = { low: "Rendah", medium: "Sedang", high: "Tinggi" };
-const reviewStatusLabels: Record<string, string> = {
-  draft: "Draf",
-  analyzing: "Menganalisis",
-  in_progress: "Sedang berjalan",
-  completed: "Selesai",
+const reviewStatusLabels: Record<string, { label: string; tone: StatusTone }> = {
+  draft: { label: "Draf", tone: "neutral" },
+  evidence_ready: { label: "Bukti siap", tone: "brand" },
+  analyzing: { label: "Menganalisis", tone: "brand" },
+  findings_ready: { label: "Temuan siap", tone: "ok" },
+  in_progress: { label: "Sedang berjalan", tone: "brand" },
+  completed: { label: "Selesai", tone: "ok" },
 };
 
 export function AssuranceWorkspace({
@@ -110,22 +113,22 @@ export function AssuranceWorkspace({
       <div className="space-y-5">
         <section className="mx-auto max-w-3xl rounded-2xl border border-ui-border bg-surface p-6 shadow-sm md:p-8">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-plan-track text-ink-muted">
-            <FileCheck2 className="h-6 w-6" />
+            <FileCheck2 className="h-6 w-6" aria-hidden="true" />
           </div>
-          <h2 className="mt-5 text-2xl font-semibold text-ink">
-            Mulai satu tinjauan assurance yang jelas
+          <h2 className="mt-5 text-balance text-2xl font-semibold text-ink">
+            Mulai satu tinjauan jaminan mutu yang jelas
           </h2>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-muted">
+          <p className="mt-2 max-w-prose text-pretty text-sm leading-relaxed text-ink-muted">
             Satu tinjauan menilai proyek pada satu tanggal cut-off. Periode ini
             adalah patokan waktu, bukan penyaring: bukti tidak otomatis dibuang
             berdasarkan tanggalnya; bukti yang periodenya tercatat dan berada di
             luar cut-off ditandai agar tidak tercampur diam-diam.
           </p>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-muted">
+          <p className="mt-2 max-w-prose text-pretty text-sm leading-relaxed text-ink-muted">
             <span className="font-semibold text-ink">Baseline</span> adalah patokan
             yang disetujui reviewer, referensi pembandingnya;{" "}
-            <span className="font-semibold text-ink">Current</span> adalah bukti
-            pada cut-off yang sedang dinilai. Selanjutnya Anda mendapatkan tiga
+            <span className="font-semibold text-ink">Periode Berjalan</span> adalah
+            bukti pada cut-off yang sedang dinilai. Hasilnya, Anda meninjau tiga
             kondisi: Anggaran, Jadwal, dan Risiko.
           </p>
           <form action={createAssuranceReview} className="mt-6 flex max-w-md flex-col gap-3 sm:flex-row sm:items-end">
@@ -142,7 +145,7 @@ export function AssuranceWorkspace({
             </label>
             <Button type="submit">
               Mulai tinjauan
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Button>
           </form>
         </section>
@@ -191,55 +194,82 @@ export function AssuranceWorkspace({
     return [{ title: document.title, role, period: document.detectedReportingPeriod, direction }];
   });
 
+  const reviewAttention = [
+    missingBaseline
+      ? "Pilih minimal satu dokumen Baseline Disetujui yang siap ditinjau."
+      : null,
+    missingCurrent
+      ? "Pilih minimal satu dokumen Periode Berjalan yang siap ditinjau."
+      : null,
+    unavailableSelectedCount > 0
+      ? `${unavailableSelectedCount} dokumen terpilih tidak tersedia. Coba lagi atau ganti di Pustaka Bukti.`
+      : null,
+    selectedNeedsReviewCount > 0
+      ? `${selectedNeedsReviewCount} dokumen terpilih masih berstatus Perlu diperiksa. Analisis hanya memakai observasi tervalidasi; domain yang belum diproses tetap menjadi kesenjangan bukti.`
+      : null,
+    failedCount > 0 || activeProcessing
+      ? `${failedCount > 0 ? `${failedCount} file lainnya gagal diproses` : "Beberapa file masih diproses"}; bukti yang sudah siap ditinjau tetap dapat dianalisis.`
+      : null,
+  ].filter((item): item is string => Boolean(item));
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <ProcessingRefresh active={activeProcessing} />
       <ReviewSelector projectId={projectId} reviews={reviews} activeReviewId={review.id} />
-      {periodMismatches.length > 0 && (
-        <div className="rounded-lg bg-status-warn-bg p-3 text-sm text-status-warn-text" role="status">
-          <p className="font-semibold">
-            Bukti terpilih berada di luar tanggal cut-off ({formatReportingPeriod(review.reportingPeriod)}):
-          </p>
-          <ul className="mt-1 list-disc space-y-1 pl-5">
-            {periodMismatches.map((item) => (
-              <li key={`${item.role}-${item.title}`}>
-                {item.title} · {item.role === "baseline" ? "baseline" : "current"} · periode {item.period}{" "}
-                ({item.direction === "newer" ? "lebih baru" : "lebih lama"} dari cut-off)
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
       <ReviewHeader review={review} evidenceReady={reviewReady} />
-      {!reviewReady && (
-        <section className="rounded-xl border border-status-warn bg-status-warn-bg p-4 text-status-warn-text" role="status">
-          <h2 className="font-semibold">Lengkapi bukti tinjauan</h2>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
-            {missingBaseline && <li>Pilih minimal satu dokumen Baseline Disetujui yang siap ditinjau.</li>}
-            {missingCurrent && <li>Pilih minimal satu dokumen Periode Berjalan yang siap ditinjau.</li>}
-          </ul>
-          <Link href={`/app/projects/${projectId}/documents`} className="mt-3 inline-flex items-center gap-1 text-sm font-semibold underline underline-offset-4">
-            Buka Pustaka Bukti <ArrowRight className="h-4 w-4" />
-          </Link>
-        </section>
+      {periodMismatches.length > 0 && (
+        <Notice
+          tone="warn"
+          icon={CalendarDays}
+          title={`${periodMismatches.length} bukti terpilih di luar cut-off`}
+          meta={formatReportingPeriod(review.reportingPeriod)}
+        >
+          <p className="mt-0.5">
+            Bukti tetap dipakai pada tinjauan ini; periode sumbernya perlu dibandingkan
+            sebelum menyimpulkan kondisi.
+          </p>
+          <Disclosure className="mt-1.5" summary="Lihat setiap bukti">
+            <ul className="list-disc space-y-1 ps-4">
+              {periodMismatches.map((item) => (
+                <li key={`${item.role}-${item.title}`}>
+                  {item.title} · {item.role === "baseline" ? "baseline" : "periode berjalan"} ·{" "}
+                  <span className="tabular-nums">
+                    {item.period && /^\d{4}-\d{2}-\d{2}$/.test(item.period)
+                      ? formatReportingPeriod(item.period)
+                      : item.period}
+                  </span>{" "}
+                  ({item.direction === "newer" ? "lebih baru" : "lebih lama"} dari cut-off)
+                </li>
+              ))}
+            </ul>
+          </Disclosure>
+        </Notice>
       )}
-      {unavailableSelectedCount > 0 && (
-        <p className="rounded-lg bg-status-warn-bg p-3 text-sm text-status-warn-text" role="status">
-          {unavailableSelectedCount} dokumen terpilih tidak tersedia. Coba lagi atau ganti di Pustaka Bukti.
-        </p>
-      )}
-      {selectedNeedsReviewCount > 0 && (
-        <p className="rounded-lg bg-status-warn-bg p-3 text-sm text-status-warn-text" role="status">
-          {selectedNeedsReviewCount} dokumen terpilih masih berstatus Perlu diperiksa. Analisis menggunakan observasi tervalidasi saja; domain yang belum diproses tetap menjadi kesenjangan bukti.
-        </p>
-      )}
-      {(failedCount > 0 || activeProcessing) && (
-        <p className="rounded-lg bg-status-warn-bg p-3 text-sm text-status-warn-text" role="status">
-          {failedCount > 0 ? `${failedCount} file lainnya gagal diproses` : "Beberapa file masih diproses"}; bukti yang sudah siap ditinjau tetap dapat dianalisis.
-        </p>
+      {reviewAttention.length > 0 && (
+        <Notice
+          tone={reviewReady ? "neutral" : "warn"}
+          icon={AlertCircle}
+          title={reviewReady ? `${reviewAttention.length} catatan bukti` : "Lengkapi bukti tinjauan"}
+        >
+          <Disclosure className="mt-1" summary="Lihat catatan" count={reviewAttention.length}>
+            <ul className="list-disc space-y-1 ps-4">
+              {reviewAttention.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </Disclosure>
+          {!reviewReady && (
+            <Link
+              href={`/app/projects/${projectId}/documents`}
+              className="mt-2 inline-flex min-h-8 items-center gap-1 font-semibold underline underline-offset-4"
+            >
+              Buka Pustaka Bukti <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          )}
+        </Notice>
       )}
 
-      <section className="grid gap-5 xl:grid-cols-[0.9fr_1.1fr]">
+      <section className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
         <EvidenceStep
           projectId={projectId}
           review={review}
@@ -307,12 +337,12 @@ export function AssuranceWorkspace({
 
       <SectionCard
         icon={FileText}
-        title="Langkah 5, Laporan — siapkan laporan manajemen"
+        title="Langkah 5 · Laporan"
         subtitle="Lanjutkan setelah meninjau tiga kondisi dan menetapkan penanggung jawab untuk tindakan yang diperlukan. Laporan memakai periode pelaporan ini, bukan mencampur seluruh riwayat proyek."
         aside={reviewReady ? (
           <Button asChild className="shrink-0">
             <Link href={`/app/projects/${projectId}/reports?review=${review.id}`}>
-              Lanjut ke laporan <ArrowRight className="h-4 w-4" />
+              Lanjut ke laporan <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Link>
           </Button>
         ) : (
@@ -334,26 +364,29 @@ function ReviewSelector({
   activeReviewId: string;
 }) {
   return (
-    <section className="rounded-2xl border border-ui-border bg-surface p-4 shadow-sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-semibold text-ink-muted">Tinjauan:</span>
-        {reviews.map((item) => {
-          const active = item.id === activeReviewId;
-          return (
-            <Link
-              key={item.id}
-              href={`/app/projects/${projectId}/assurance?review=${item.id}`}
-              className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                active
-                  ? "bg-brand text-white"
-                  : "bg-base text-ink hover:bg-plan-track"
-              }`}
-            >
-              {formatReportingPeriod(item.reportingPeriod)}
-            </Link>
-          );
-        })}
-        <form action={createAssuranceReview} className="flex items-center gap-2">
+    <section className="rounded-xl border border-ui-border bg-surface px-3.5 py-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
+        <span className="text-xs font-medium text-ink-muted">Tinjauan</span>
+        <div className="flex flex-wrap items-center gap-1">
+          {reviews.map((item) => {
+            const active = item.id === activeReviewId;
+            return (
+              <Link
+                key={item.id}
+                href={`/app/projects/${projectId}/assurance?review=${item.id}`}
+                aria-current={active ? "page" : undefined}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                  active
+                    ? "border-brand/40 bg-brand-soft/60 font-semibold text-ink"
+                    : "border-ui-border bg-surface text-ink-muted hover:bg-plan-track hover:text-ink"
+                }`}
+              >
+                {formatReportingPeriod(item.reportingPeriod)}
+              </Link>
+            );
+          })}
+        </div>
+        <form action={createAssuranceReview} className="ms-auto flex items-center gap-2">
           <input type="hidden" name="projectId" value={projectId} />
           <Input
             type="date"
@@ -368,11 +401,9 @@ function ReviewSelector({
           </Button>
         </form>
       </div>
-      <p className="mt-2 text-xs leading-5 text-ink-muted">
-        Setiap tinjauan memakai satu tanggal cut-off. Periode ini bukan penyaring
-        bukti; bukti yang periodenya tercatat di luar cut-off ditandai agar tidak
-        tercampur diam-diam. Baseline = patokan yang disetujui; current = cut-off
-        yang dinilai.
+      <p className="mt-1.5 max-w-3xl text-pretty text-xs leading-5 text-ink-muted">
+        Satu cut-off per tinjauan. Baseline = patokan disetujui; Periode Berjalan =
+        periode yang dinilai.
       </p>
     </section>
   );
@@ -405,20 +436,29 @@ function ReviewHeader({ review, evidenceReady }: { review: AssuranceReview; evid
       )
     : 0;
 
+  const status = evidenceReady
+    ? reviewStatusLabels[review.status] ?? {
+        label: review.status.replaceAll("_", " "),
+        tone: "neutral" as StatusTone,
+      }
+    : { label: "Bukti belum lengkap", tone: "warn" as StatusTone };
+
   return (
-    <section className="rounded-2xl border border-ui-border bg-surface p-5 shadow-sm">
+    <section className="rounded-xl border border-ui-border bg-surface px-4 py-4">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <p className="text-sm font-medium text-brand">Tinjauan berjalan</p>
-          <h2 className="mt-1 text-2xl font-semibold text-ink">
-            {review.title}
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted">
+            Tinjauan berjalan
+          </p>
+          <h2 className="mt-1 text-balance text-xl font-semibold tabular-nums text-ink">
+            Tinjauan {formatReportingPeriod(review.reportingPeriod)}
           </h2>
         </div>
-        <span className={`w-fit rounded-full px-3 py-1 text-xs font-semibold capitalize ${evidenceReady ? "bg-plan-track text-ink-muted" : "bg-status-warn-bg text-status-warn-text"}`}>
-          {evidenceReady ? reviewStatusLabels[review.status] ?? review.status.replaceAll("_", " ") : "Bukti belum lengkap"}
-        </span>
+        <StatusPill tone={status.tone} dot>
+          {status.label}
+        </StatusPill>
       </div>
-      <div className="mt-5">
+      <div className="mt-4">
         <StepNav
           label="Progres tinjauan"
           direction="horizontal"
@@ -447,7 +487,7 @@ function EvidenceStep({
   currentIds: Set<string>;
 }) {
   return (
-    <SectionCard icon={UploadCloud} title="Langkah 1, Bukti — pilih bukti baseline dan periode berjalan" subtitle="Dokumen selesai dapat dipilih. Dokumen berstatus Perlu diperiksa hanya dapat dipilih jika observasi assurance untuk versi file saat ini tersedia; warning pemrosesan dan kesenjangan domain tetap ditampilkan.">
+    <SectionCard icon={UploadCloud} title="Langkah 1 · Bukti" subtitle="Dokumen selesai dapat dipilih. Dokumen berstatus Perlu diperiksa hanya dapat dipilih jika observasi jaminan mutu untuk versi file saat ini tersedia; peringatan pemrosesan dan kesenjangan domain tetap ditampilkan.">
       {documents.length === 0 ? (
         <Link
           href={`/app/projects/${projectId}/documents`}
@@ -484,16 +524,16 @@ function AnalysisStep({
   evidenceReady: boolean;
 }) {
   return (
-    <SectionCard icon={FileSearch} title="Langkah 2, Analisis — bandingkan apa yang benar-benar tertulis di dokumen" subtitle="AI mengekstrak nilai dan kutipan sumber. Aturan tetap—bukan model—yang kemudian menghitung kondisi Anggaran, Jadwal, dan Risiko.">
+    <SectionCard icon={FileSearch} title="Langkah 2 · Analisis" subtitle="AI mengekstrak nilai dan kutipan sumbernya. Aturan tetap — bukan model — yang kemudian menghitung kondisi Anggaran, Jadwal, dan Risiko.">
       <div className="grid gap-3 sm:grid-cols-3">
-        <AnalysisDomain icon={CircleDollarSign} title="Anggaran" help="Baseline disetujui vs EAC yang dilaporkan" />
-        <AnalysisDomain icon={CalendarDays} title="Jadwal" help="Tanggal baseline vs prakiraan terkini" />
+        <AnalysisDomain icon={CircleDollarSign} title="Anggaran" help="Baseline disetujui dibandingkan EAC yang dilaporkan" />
+        <AnalysisDomain icon={CalendarDays} title="Jadwal" help="Tanggal Baseline dibandingkan prakiraan terkini" />
         <AnalysisDomain icon={ShieldAlert} title="Risiko" help="Risiko kritis dan tak terkendali saat ini" />
       </div>
 
       {review.analysisError && (
         <div className="mt-4 flex gap-2 rounded-lg border border-status-critical bg-status-critical-bg p-3 text-sm text-status-critical-text">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <p>{review.analysisError}</p>
         </div>
       )}
@@ -508,9 +548,9 @@ function AnalysisStep({
           className="border-ui-border bg-surface text-ink hover:bg-plan-track"
         >
           {review.status === "analyzing" ? (
-            <LoaderCircle className="h-4 w-4 animate-spin" />
+            <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
           ) : (
-            <FileCheck2 className="h-4 w-4" />
+            <FileCheck2 className="h-4 w-4" aria-hidden="true" />
           )}
           {review.findings.length > 0 ? "Jalankan analisis lagi" : "Jalankan analisis"}
         </Button>
@@ -530,9 +570,9 @@ function AnalysisDomain({
 }) {
   return (
     <div className="rounded-xl border border-ui-border bg-base p-3">
-      <Icon className="h-5 w-5 text-ink-muted" />
+      <Icon className="h-5 w-5 text-ink-muted" aria-hidden="true" />
       <p className="mt-2 text-sm font-semibold text-ink">{title}</p>
-      <p className="mt-1 text-xs leading-5 text-ink-muted">{help}</p>
+      <p className="mt-1 text-xs leading-relaxed text-pretty text-ink-muted">{help}</p>
     </div>
   );
 }
@@ -558,7 +598,7 @@ function FindingsStep({
   return (
     <SectionCard
       icon={ListChecks}
-      title="Langkah 3, Temuan — tiga kondisi, dengan alasan berbahasa sederhana"
+      title="Langkah 3 · Temuan"
       subtitle="Tanpa persentase kesehatan. Bukti yang kurang tetap terlihat belum lengkap."
       aside={
         review.findings.length > 0 && evidenceReady ? (
@@ -614,15 +654,15 @@ function FindingCard({
   canCorrect: boolean;
 }) {
   return (
-    <article className="rounded-xl border border-ui-border p-4">
+    <article className="min-w-0 rounded-xl border border-ui-border p-4">
       <div className="flex items-start justify-between gap-3">
         <p className="font-semibold text-ink">{domainLabels[finding.domain] ?? finding.domain}</p>
         <StatusPill tone={conditionTone(finding.condition)}>{conditionLabel(finding.condition)}</StatusPill>
       </div>
-      <h3 className="mt-4 font-semibold leading-6 text-ink">
+      <h3 className="mt-4 min-w-0 break-words text-balance font-semibold leading-6 text-ink">
         {finding.headline}
       </h3>
-      <p className="mt-2 text-sm leading-6 text-ink-muted">{finding.explanation}</p>
+      <p className="mt-2 max-w-prose break-words text-pretty text-sm leading-relaxed text-ink-muted">{finding.explanation}</p>
       {finding.requiredEvidence.length > 0 && (
         <div className="mt-3 rounded-lg bg-base p-3 text-xs text-ink-muted">
           <p className="font-semibold">Masih dibutuhkan</p>
@@ -679,7 +719,7 @@ function FindingCard({
           variant="outline"
           disabled={finding.confirmationState === "user_confirmed"}
         >
-          <CheckCircle2 className="h-4 w-4" />
+          <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
           {finding.confirmationState === "user_confirmed" ? "Terkonfirmasi" : "Konfirmasi temuan"}
         </Button>
       </form>
@@ -769,7 +809,7 @@ function ActionsStep({
   review: AssuranceReview;
 }) {
   return (
-    <SectionCard icon={ClipboardList} title="Langkah 4, Tindakan — jadikan temuan penting sebagai tindak lanjut dengan penanggung jawab" subtitle="Hanya temuan Perlu Perhatian atau Kritis yang menjadi tindakan.">
+    <SectionCard icon={ClipboardList} title="Langkah 4 · Tindakan" subtitle="Hanya temuan Perlu Perhatian atau Kritis yang menjadi tindakan.">
       <div className="grid gap-3">
         {review.actions.length === 0 ? (
           <p className="rounded-xl bg-base p-4 text-sm text-ink-muted">
@@ -801,7 +841,7 @@ function ActionsStep({
               </label>
               <label className="text-xs font-medium text-ink-muted">
                 Status
-                <select name="status" defaultValue={action.status} className="mt-1 h-9 w-full rounded-md border border-ui-border bg-surface px-3 text-sm">
+                <select name="status" defaultValue={action.status} className="mt-1 h-9 w-full rounded-md border border-ui-border bg-surface px-3 text-base sm:text-sm">
                   <option value="open">Terbuka</option>
                   <option value="in_progress">Sedang berjalan</option>
                   <option value="completed">Selesai</option>

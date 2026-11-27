@@ -28,9 +28,11 @@ const analysis = parse("src/features/assurance/lib/analysis.ts");
 const costEvidence = parse("src/features/assurance/lib/cost-evidence.ts");
 const costQueries = parse("src/features/assurance/lib/cost-queries.ts");
 const wbsComparison = load("src/features/assurance/lib/wbs-comparison.ts", { "./cost-evidence": costEvidence });
+const progressRagDefaults = parse("src/features/assurance/lib/progress-rag-defaults.ts");
 const scheduleComparison = load("src/features/assurance/lib/schedule-comparison.ts", {
   "./analysis": analysis,
   "./wbs-comparison": wbsComparison,
+  "./progress-rag-defaults": progressRagDefaults,
 });
 const riskComparison = parse("src/features/assurance/lib/risk-comparison.ts");
 const reviewPeriod = parse("src/features/assurance/lib/review-period.ts");
@@ -334,11 +336,14 @@ test("correction replaces the compared percent; the metadata keeps the original 
   assert.equal(ragClaim.freshness, "cached_formula_unverified");
   assert.equal(ragClaim.source_version.content_hash, "b".repeat(64));
   assert.equal(ragClaim.source_location.cellRangeStart, "F8");
+  const computed = publication.input.p_result_metadata.progress_computed_statuses[0];
   assert.equal(
-    publication.input.p_result_metadata.progress_computed_statuses[0].reason,
-    "no_approved_rule",
-    "the correction never supplies a project RAG rule",
+    computed.ruleVersion,
+    null,
+    "the correction never supplies a project RAG rule, so the default has no approved rule identity",
   );
+  assert.equal(computed.thresholdSource, "system_default");
+  assert.notEqual(computed.reason, "no_approved_rule");
   const summary = publication.input.p_metadata.observation_review_summary;
   assert.deepEqual(
     { reviewed: summary.reviewed, corrected: summary.corrected, total: summary.total_observations },

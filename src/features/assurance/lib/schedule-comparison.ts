@@ -9,6 +9,7 @@ import {
 } from "./analysis";
 import { canonicalWbsLabel } from "./wbs-comparison";
 import type { WbsMapping } from "./cost-evidence";
+import { DEFAULT_PROGRESS_RAG_THRESHOLDS } from "./progress-rag-defaults";
 
 /**
  * A reviewer-accepted statement that a source milestone label is the same
@@ -577,7 +578,10 @@ export type ProgressComputedStatus = {
   variancePercentPoints: number | null;
   condition: "on_track" | "needs_attention" | "critical" | "unassessed";
   ruleVersion: string | null;
+  /** Where the thresholds came from. A system default is never a project approval. */
+  thresholdSource: "project_rule" | "system_default";
   reason:
+    /** Kept for pinned historical snapshots; new computations use the default instead. */
     | "no_approved_rule"
     | "invalid_rule"
     | "unknown_scope"
@@ -646,7 +650,10 @@ function sameProgressVarianceFormulaRow(
 /**
  * Computed progress RAG is an actual-minus-planned variance for one proven
  * scope, exact current cut-off, equal source period labels, and matching proven
- * measurement bases. Thresholds come only from an approved project rule.
+ * measurement bases. Thresholds come from the approved project rule when one
+ * applies, otherwise from the documented system default (-5 / -10 pp). The
+ * default is not an approval: missing evidence still leaves the status
+ * unassessed with its reason, and `progress_rag_rule` stays null.
  */
 export function buildProgressComputedStatuses(input: {
   observations: readonly ProgressObservation[];
@@ -656,8 +663,12 @@ export function buildProgressComputedStatuses(input: {
 }): ProgressComputedStatus[] {
   const rule = input.rule;
   const thresholds = rule?.thresholds;
-  const amberBelow = thresholds?.amber_below_pp;
-  const redBelow = thresholds?.red_below_pp;
+  const amberBelow = rule === null
+    ? DEFAULT_PROGRESS_RAG_THRESHOLDS.amberBelowPp
+    : thresholds?.amber_below_pp;
+  const redBelow = rule === null
+    ? DEFAULT_PROGRESS_RAG_THRESHOLDS.redBelowPp
+    : thresholds?.red_below_pp;
   const hasApproval = rule !== null &&
     typeof rule.rule_version === "string" &&
     rule.rule_version.trim().length > 0 &&
@@ -665,11 +676,13 @@ export function buildProgressComputedStatuses(input: {
     rule.approved_by.trim().length > 0 &&
     typeof rule.approved_at === "string" &&
     rule.approved_at.trim().length > 0;
-  const validRule = hasApproval &&
+  const validRule = rule === null || (
+    hasApproval &&
     typeof amberBelow === "number" && Number.isFinite(amberBelow) &&
     amberBelow >= -100 && amberBelow <= 100 &&
     typeof redBelow === "number" && Number.isFinite(redBelow) &&
-    redBelow >= -100 && redBelow <= 100 && redBelow < amberBelow;
+    redBelow >= -100 && redBelow <= 100 && redBelow < amberBelow
+  );
   const entries = new Map<string, ProgressStatusEntry>();
   const splitGroups = projectDocumentSplitGroups(input.observations);
   input.observations.forEach((observation, index) => {
@@ -725,11 +738,9 @@ export function buildProgressComputedStatuses(input: {
         ? actual.percent - planned.percent
         : null;
     const reason: ProgressComputedStatus["reason"] =
-      !input.rule
-        ? "no_approved_rule"
-        : !validRule
-          ? "invalid_rule"
-          : entry.scopeLevel === "unknown" ||
+      rule !== null && !validRule
+        ? "invalid_rule"
+        : entry.scopeLevel === "unknown" ||
               (entry.scopeLevel === "wbs" && !entry.scopeLabel)
             ? "unknown_scope"
             : !entry.asOfDate || !input.cutoffDate
@@ -771,7 +782,8 @@ export function buildProgressComputedStatuses(input: {
       actual,
       variancePercentPoints,
       condition,
-      ruleVersion: input.rule?.rule_version ?? null,
+      ruleVersion: rule?.rule_version ?? null,
+      thresholdSource: rule === null ? "system_default" : "project_rule",
       reason,
     };
   });

@@ -298,6 +298,49 @@ export function selectAcceptedCostBaseline(
   );
 }
 
+/**
+ * A source document's own "approved" baseline value, used only when no
+ * reviewer-accepted `cost_baselines` row applies. Exactly one distinct
+ * (amount, currency) among the matching observations is required; zero or
+ * conflicting values stay a gap. A caller must still prefer an accepted
+ * baseline row over this fallback.
+ */
+export function uniqueApprovedBaselineObservation(
+  observations: readonly CostObservation[],
+  options: { scopeLevel?: CostScopeLevel; scopeLabel?: string | null; asOf?: string | null } = {},
+): { baseline: CostBaseline; observation: CostObservation } | null {
+  const { scopeLevel = "project", scopeLabel = null, asOf = null } = options;
+  const candidates = observations.filter(
+    (observation) =>
+      observation.measure === "approved_baseline" &&
+      observation.scopeLevel === scopeLevel &&
+      (observation.scopeLabel ?? null) === scopeLabel &&
+      observation.normalizedAmount !== null &&
+      observation.currency !== null,
+  );
+  const distinct = new Set(
+    candidates.map((observation) => `${observation.normalizedAmount}\0${observation.currency}`),
+  );
+  if (distinct.size !== 1) return null;
+  const observation = candidates[0];
+  return {
+    observation,
+    baseline: {
+      id: `auto-${observation.id}`,
+      scopeLevel,
+      scopeLabel,
+      amount: observation.normalizedAmount as number,
+      currency: observation.currency as string,
+      effectiveDate: observation.asOfDate ?? asOf ?? "",
+      state: "accepted",
+      observationId: observation.id,
+      sourceDocumentId: observation.documentId,
+      approvalNote: "Auto-derived from baseline document",
+      approvedAt: asOf ?? observation.asOfDate ?? "",
+    },
+  };
+}
+
 export type ReportedEac =
   | { state: "missing"; observations: CostObservation[] }
   | { state: "reported"; amount: number; currency: string; observations: CostObservation[] }

@@ -27,21 +27,25 @@ const analysisSrc = resolveSrc("../../src/features/assurance/lib/analysis.ts");
 const costSrc = resolveSrc("../../src/features/assurance/lib/cost-evidence.ts");
 const wbsSrc = resolveSrc("../../src/features/assurance/lib/wbs-comparison.ts");
 const scheduleSrc = resolveSrc("../../src/features/assurance/lib/schedule-comparison.ts");
+const defaultsSrc = resolveSrc("../../src/features/assurance/lib/progress-rag-defaults.ts");
 const analysisMod = join(dirname(analysisSrc), `.analysis-${randomUUID()}.mjs`);
 const costMod = join(dirname(costSrc), `.cost-evidence-${randomUUID()}.mjs`);
 const wbsMod = join(dirname(wbsSrc), `.wbs-comparison-${randomUUID()}.mjs`);
 const scheduleMod = join(dirname(scheduleSrc), `.schedule-comparison-${randomUUID()}.mjs`);
+const defaultsMod = join(dirname(defaultsSrc), `.progress-rag-defaults-${randomUUID()}.mjs`);
 writeFileSync(analysisMod, compile(analysisSrc));
 writeFileSync(costMod, compile(costSrc));
+writeFileSync(defaultsMod, compile(defaultsSrc));
 writeFileSync(wbsMod, compile(wbsSrc).replace('from "./cost-evidence"', `from "${pathToFileURL(costMod).href}"`));
 writeFileSync(
   scheduleMod,
   compile(scheduleSrc)
     .replace('from "./analysis"', `from "${pathToFileURL(analysisMod).href}"`)
-    .replace('from "./wbs-comparison"', `from "${pathToFileURL(wbsMod).href}"`),
+    .replace('from "./wbs-comparison"', `from "${pathToFileURL(wbsMod).href}"`)
+    .replace('from "./progress-rag-defaults"', `from "${pathToFileURL(defaultsMod).href}"`),
 );
 process.on("exit", () => {
-  for (const file of [analysisMod, costMod, wbsMod, scheduleMod]) {
+  for (const file of [analysisMod, costMod, wbsMod, scheduleMod, defaultsMod]) {
     try {
       unlinkSync(file);
     } catch {

@@ -136,6 +136,53 @@ test("matching WBS records compare baseline against reported EAC with project th
   assert.equal(critical[0].condition, "critical");
 });
 
+test("an unambiguous approved baseline observation fills a WBS comparison without an accepted row", () => {
+  const findings = buildWbsBudgetFindings({
+    observations: [observation({ id: "cur", normalizedAmount: 110_000 })],
+    baselineObservations: [
+      observation({
+        id: "base", documentId: "doc-baseline", measure: "approved_baseline",
+        sourceValue: "USD 100,000", normalizedAmount: 100_000, asOfDate: "2026-01-01",
+      }),
+    ],
+    baselines: [],
+    mappings: [],
+    asOf: "2026-10-31",
+  });
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].scopeLabel, "1.2");
+  assert.equal(findings[0].variance.comparable, true);
+  assert.equal(findings[0].baselineValue.amount, 100_000);
+  assert.equal(findings[0].baselineValue.accepted_at, "2026-10-31");
+});
+
+test("conflicting WBS approved values stay a gap while an accepted row wins", () => {
+  const conflicting = buildWbsBudgetFindings({
+    observations: [observation({ normalizedAmount: 110_000 })],
+    baselineObservations: [
+      observation({ id: "base-a", measure: "approved_baseline", normalizedAmount: 100_000 }),
+      observation({ id: "base-b", measure: "approved_baseline", normalizedAmount: 120_000 }),
+    ],
+    baselines: [],
+    mappings: [],
+    asOf: "2026-10-31",
+  });
+  assert.equal(conflicting.length, 1, "the reported EAC still surfaces the scope");
+  assert.equal(conflicting[0].variance.reason, "baseline_not_accepted");
+
+  const accepted = buildWbsBudgetFindings({
+    observations: [observation({ normalizedAmount: 110_000 })],
+    baselineObservations: [
+      observation({ id: "base", measure: "approved_baseline", normalizedAmount: 100_000 }),
+    ],
+    baselines: [baseline({ amount: 200_000 })],
+    mappings: [],
+    asOf: "2026-10-31",
+  });
+  assert.equal(accepted[0].baselineValue.amount, 200_000, "the accepted row beats the source value");
+  assert.equal(accepted[0].variance.comparable, true);
+});
+
 test("differing WBS labels do not compare without an accepted mapping", () => {
   const findings = buildWbsBudgetFindings({
     observations: [observation({ scopeLabel: "WP-1.2", wbsCode: "WP-1.2" })],

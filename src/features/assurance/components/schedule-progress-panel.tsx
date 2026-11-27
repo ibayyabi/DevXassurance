@@ -304,8 +304,8 @@ export function ScheduleProgressPanel({
         <div className="mt-4">
           <h3 className="text-sm font-semibold text-ink">Status RAG dilaporkan sumber (klaim bersitasi)</h3>
           <p className="mt-1 text-xs leading-5 text-ink-muted">
-            Ini kata sumber, bukan hasil aturan sistem. Status hitungan hanya dinilai dengan
-            aturan proyek yang disetujui dan berversi.
+            Ini kata sumber, bukan hasil aturan sistem. Status hitungan memakai aturan proyek yang
+            disetujui, atau ambang default PMO bila proyek belum punya aturan.
           </p>
           <ul className="mt-2 space-y-1 border-l-2 border-ui-border pl-3 text-xs text-ink-muted">
             {progressRagClaims.map((claim, index) => (
@@ -349,8 +349,9 @@ export function ScheduleProgressPanel({
           </p>
         ) : (
           <p className="mt-1 rounded-md bg-plan-track px-2 py-1 text-xs text-ink-muted">
-            Belum ada aturan ambang yang disetujui dan berversi untuk proyek ini — status hitungan
-            belum dinilai. Nilai yang dilaporkan dan klaim RAG sumber tetap terlihat di atas.
+            Belum ada aturan proyek yang disetujui; status hitungan memakai ambang default PMO
+            (−5 pp perlu perhatian, −10 pp kritis), bukan persetujuan proyek. Nilai yang
+            dilaporkan dan klaim RAG sumber tetap terlihat di atas.
           </p>
         )}
         {!analysisHasCurrentResults ? null : progressComputedStatuses.length === 0 ? (
