@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { useFormStatus } from "react-dom";
 import Link from "next/link";
 
 import {
@@ -123,17 +124,24 @@ export function DocumentIntelligence({
   facts,
   summaries,
   uploadSubmissions,
+  initialDocumentId = null,
 }: {
   projectId: string;
   documents: EvidenceDocument[];
   facts: ExtractedFact[];
   summaries: DocumentSummary[];
   uploadSubmissions: UploadSubmission[];
+  initialDocumentId?: string | null;
 }) {
-  const [step, setStep] = useState("prepare");
+  const linkedDocumentFound = initialDocumentId ? documents.some((document) => document.id === initialDocumentId) : false;
+  const [step, setStep] = useState(initialDocumentId ? "check" : "prepare");
   const focusStep = useRef(false);
-  const [sourceRequest, setSourceRequest] = useState<{ documentId: string } | null>(null);
-  const [sourceMessage, setSourceMessage] = useState("");
+  const [sourceRequest, setSourceRequest] = useState<{ documentId: string } | null>(
+    initialDocumentId && linkedDocumentFound ? { documentId: initialDocumentId } : null,
+  );
+  const [sourceMessage, setSourceMessage] = useState(
+    initialDocumentId && !linkedDocumentFound ? "Dokumen sumber yang ditautkan tidak ditemukan di proyek ini." : "",
+  );
 
   function navigateStep(next: string) {
     focusStep.current = true;
@@ -193,17 +201,16 @@ export function DocumentIntelligence({
           </div>
           <div id="evidence-check" hidden={step !== "check"} tabIndex={-1} className="space-y-5 scroll-mt-24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
             <h2 className="text-lg font-semibold text-ink">Baca &amp; periksa</h2>
-            <p className="text-sm text-ink-muted">Periksa status dokumen, metadata, keterbatasan pembacaan, dan sumber pendukung sebelum melanjutkan ke Tinjauan Assurance.</p>
+            <p className="text-sm text-ink-muted">Periksa status dokumen, metadata, keterbatasan pembacaan, dan sumber pendukung. Setelah dokumen selesai diproses, hasil anggaran, jadwal, dan risiko langsung tersedia di Ringkasan.</p>
             <DocumentLibrary projectId={projectId} documents={documents} facts={facts} summaries={summaries} sourceRequest={sourceRequest} />
           </div>
       <section id="evidence-review" hidden={step !== "review"} tabIndex={-1} className="scroll-mt-24 rounded-2xl border border-ui-border bg-surface p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
         <h2 className="text-lg font-semibold text-ink">Tinjau hasil</h2>
-        <p className="mt-2 text-sm text-ink-muted">Hasil asesmen tidak tersedia di layar ini. Buka Tinjauan Assurance untuk memeriksa hasil atau pilih bukti dan jalankan alur asesmen yang ada.</p>
+        <p className="mt-2 text-sm text-ink-muted">Anggaran, jadwal/progres, dan risiko terbaru sudah dirangkum di Ringkasan. Buka Ringkasan untuk melihat hasilnya, atau Laporan untuk laporan lengkap.</p>
         <Button asChild className="mt-3">
-          <Link prefetch={false} href={`/app/projects/${projectId}/assurance`}>Buka Tinjauan Assurance</Link>
+          <Link prefetch={false} href={`/app/projects/${projectId}/dashboard`}>Buka Ringkasan</Link>
         </Button>
         <div className="mt-3 flex flex-wrap gap-4 text-sm text-brand underline">
-          <Link prefetch={false} href={`/app/projects/${projectId}/dashboard`}>Buka Overview</Link>
           <Link prefetch={false} href={`/app/projects/${projectId}/reports`}>Buka Laporan</Link>
         </div>
       </section>
@@ -297,7 +304,7 @@ function ArchiveSubmissionStatus({ projectId, submissions }: { projectId: string
 
   return (
     <section className="rounded-2xl border border-ui-border bg-surface p-5 shadow-sm">
-      <h2 className="font-semibold text-ink">ZIP import status</h2>
+      <h2 className="font-semibold text-ink">Status impor arsip ZIP</h2>
       <ul className="mt-3 divide-y divide-ui-border">
         {archives.map((submission) => {
           const manifest = archiveMembers(submission.archiveManifest);
@@ -510,7 +517,7 @@ function DocumentLibrary({
     document.querySelectorAll<HTMLDialogElement>("#evidence-library dialog[open]").forEach((dialog) => dialog.close());
     target.querySelector<HTMLButtonElement>(":scope > button")?.focus({ preventScroll: true });
     target.scrollIntoView({ block: "center" });
-    panel.showModal();
+    if (!panel.open) panel.showModal();
     focusedRequest.current = sourceRequest;
   }, [sourceRequest, filters, search, currentPage, filteredDocuments]);
 
@@ -520,7 +527,7 @@ function DocumentLibrary({
       icon={Layers}
       title="Dokumen proyek"
       subtitle="Arsip proyek. Peran tinjauan terpisah dari jenis artefak."
-      aside={<MetaPill icon={Archive}><span role="status" aria-live="polite">{documents.length} file dalam arsip</span></MetaPill>}
+      aside={<MetaPill icon={Archive}><span role="status" aria-live="polite" className="tabular-nums">{documents.length} file dalam arsip</span></MetaPill>}
     >
       <PillTabs
         label="Tampilan evidence"
@@ -540,7 +547,7 @@ function DocumentLibrary({
         <label className="relative grid min-w-0 flex-1 basis-full gap-1 text-sm text-ink sm:basis-72">
           <span className="sr-only">Cari nama file</span>
           <Search className="pointer-events-none absolute bottom-2.5 left-3 h-4 w-4 text-ink-muted" aria-hidden="true" />
-          <Input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Cari nama file, mis. proposal, laporan, alarm…" className="pl-9" />
+          <Input type="search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} placeholder="Cari nama file, mis. proposal, laporan, alarm…" className="pl-9 text-base sm:text-sm" />
         </label>
         <FilterChip pressed={filters.status === "failed"} onToggle={() => updateFilters({ ...filters, status: filters.status === "failed" ? "all" : "failed" })} dotTone="critical">
           Gagal{documents.some((document) => document.processingStatus === "failed") && ` (${documents.filter((document) => document.processingStatus === "failed").length})`}
@@ -558,21 +565,21 @@ function DocumentLibrary({
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
         <label className="grid gap-1 text-xs font-medium text-ink-muted">
           Periode pelaporan
-          <select value={filters.period} onChange={(event) => updateFilters({ ...filters, period: event.target.value })} className="h-10 rounded-md border border-ui-border bg-surface px-3 text-sm text-ink">
+          <select value={filters.period} onChange={(event) => updateFilters({ ...filters, period: event.target.value })} className="h-10 rounded-md border border-ui-border bg-surface px-3 text-base sm:text-sm text-ink">
             <option value="all">Semua periode</option>
             {uniqueDocumentValues(documents, (document) => document.effectiveReportingPeriod).map((period) => <option key={period} value={period}>{periodLabel(period)}</option>)}
           </select>
         </label>
         <label className="grid gap-1 text-xs font-medium text-ink-muted">
           Workstream
-          <select value={filters.workstream} onChange={(event) => updateFilters({ ...filters, workstream: event.target.value })} className="h-10 rounded-md border border-ui-border bg-surface px-3 text-sm text-ink">
+          <select value={filters.workstream} onChange={(event) => updateFilters({ ...filters, workstream: event.target.value })} className="h-10 rounded-md border border-ui-border bg-surface px-3 text-base sm:text-sm text-ink">
             <option value="all">Semua workstream</option>
             {uniqueDocumentValues(documents, (document) => document.effectiveWorkstream).map((workstream) => <option key={workstream} value={workstream}>{workstream}</option>)}
           </select>
         </label>
         <label className="grid gap-1 text-xs font-medium text-ink-muted">
           Status pemrosesan
-          <select value={filters.status} onChange={(event) => updateFilters({ ...filters, status: event.target.value })} className="h-10 rounded-md border border-ui-border bg-surface px-3 text-sm text-ink">
+          <select value={filters.status} onChange={(event) => updateFilters({ ...filters, status: event.target.value })} className="h-10 rounded-md border border-ui-border bg-surface px-3 text-base sm:text-sm text-ink">
             <option value="all">Semua status</option>
             {Object.entries(statusLabels).map(([status, label]) => <option key={status} value={status}>{statusLabelsId[status as keyof typeof statusLabelsId] ?? label}</option>)}
           </select>
@@ -583,7 +590,7 @@ function DocumentLibrary({
         <label className="flex min-w-0 flex-wrap items-center gap-2 text-xs font-medium text-ink-muted">
           Jenis dokumen
           <span className="relative inline-flex max-w-full">
-            <select aria-label="Jenis dokumen" aria-controls="document-results" value={filters.type} onChange={(event) => updateFilters({ ...filters, type: event.target.value })} className="h-9 max-w-full appearance-none rounded-md border border-ui-border bg-surface px-3 pe-9 text-sm text-ink">
+            <select aria-label="Jenis dokumen" aria-controls="document-results" value={filters.type} onChange={(event) => updateFilters({ ...filters, type: event.target.value })} className="h-9 max-w-full appearance-none rounded-md border border-ui-border bg-surface px-3 pe-9 text-base sm:text-sm text-ink">
               <option value="all">Semua jenis ({categoryDocuments.length})</option>
               {documentTypes.map((type) => <option key={type} value={type}>{documentTypeLabels[type]} ({categoryDocuments.filter((document) => document.effectiveDocumentType === type).length})</option>)}
             </select>
@@ -592,7 +599,7 @@ function DocumentLibrary({
         </label>
         <label className="flex min-w-0 flex-wrap items-center gap-2 text-xs font-medium text-ink-muted">
           Urutkan
-          <select aria-label="Urutkan dokumen" value={sort} onChange={(event) => { setSort(event.target.value); setPage(0); }} className="h-9 max-w-full rounded-md border border-ui-border bg-surface px-3 text-sm text-ink">
+          <select aria-label="Urutkan dokumen" value={sort} onChange={(event) => { setSort(event.target.value); setPage(0); }} className="h-9 max-w-full rounded-md border border-ui-border bg-surface px-3 text-base sm:text-sm text-ink">
             <option value="newest">Unggahan terbaru</option>
             <option value="name-asc">Nama file A–Z</option>
             <option value="name-desc">Nama file Z–A</option>
@@ -645,7 +652,7 @@ function DocumentLibrary({
         )}
       </div>
       <PaginationFooter
-        rangeLabel={<span role="status" aria-live="polite">Menampilkan {filteredDocuments.length ? currentPage * 10 + 1 : 0}&#8211;{Math.min((currentPage + 1) * 10, filteredDocuments.length)} dari {filteredDocuments.length}</span>}
+        rangeLabel={<span role="status" aria-live="polite" className="tabular-nums">Menampilkan {filteredDocuments.length ? currentPage * 10 + 1 : 0}&#8211;{Math.min((currentPage + 1) * 10, filteredDocuments.length)} dari {filteredDocuments.length}</span>}
         page={currentPage + 1}
         pageCount={pageCount}
         onPrevious={() => setPage(currentPage - 1)}
@@ -670,6 +677,67 @@ function versionBadgeTone(versionInfo: DocumentVersionInfo): StatusTone {
   if (versionInfo.contentRelation === "updated_content") return "brand";
   if (versionInfo.contentRelation === "identical_content") return "warn";
   return "neutral";
+}
+
+/** AI suggestions can be accepted without opening the detail dialog. */
+function needsMetadataConfirmation(document: EvidenceDocument) {
+  return (
+    !document.confirmedAt &&
+    (document.processingStatus === "completed" || document.processingStatus === "needs_review") &&
+    Boolean(document.suggestedDocumentType || document.suggestedEvidenceRole || document.detectedReportingPeriod)
+  );
+}
+
+function ConfirmMetadataButton({ fileName }: { fileName: string }) {
+  const { pending } = useFormStatus();
+  return (
+    <Button
+      type="submit"
+      size="sm"
+      variant="outline"
+      disabled={pending}
+      className="shrink-0"
+      aria-label={`Konfirmasi saran metadata untuk ${fileName}`}
+    >
+      {pending ? "Menyimpan…" : "Konfirmasi saran"}
+    </Button>
+  );
+}
+
+function MetadataConfirmationForm({
+  projectId,
+  document,
+  describe = false,
+}: {
+  projectId: string;
+  document: EvidenceDocument;
+  describe?: boolean;
+}) {
+  return (
+    <form
+      action={updateDocumentClassification}
+      data-confirm-suggested-metadata
+      className={describe ? "mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-ui-border bg-base p-3 text-sm" : ""}
+    >
+      <input type="hidden" name="projectId" value={projectId} />
+      <input type="hidden" name="documentId" value={document.id} />
+      <input type="hidden" name="documentType" value={document.suggestedDocumentType ?? document.documentTypeHint ?? "unknown"} />
+      <input type="hidden" name="evidenceRole" value={document.suggestedEvidenceRole ?? ""} />
+      <input type="hidden" name="documentDate" value={document.suggestedDocumentDate ?? document.documentDateHint ?? document.documentDate ?? ""} />
+      <input type="hidden" name="reportingPeriod" value={document.detectedReportingPeriod ?? document.reportingPeriodHint ?? ""} />
+      <input type="hidden" name="workstream" value={document.suggestedWorkstream ?? document.workstreamHint ?? ""} />
+      {describe && (
+        <p className="min-w-0 flex-1 text-ink-muted">
+          Saran AI siap dikonfirmasi: {documentTypeLabels[document.suggestedDocumentType ?? document.documentTypeHint ?? "unknown"]}
+          {document.detectedReportingPeriod ?? document.reportingPeriodHint
+            ? ` · ${periodLabel((document.detectedReportingPeriod ?? document.reportingPeriodHint)!)}`
+            : ""}
+          . Periksa manual di bagian metadata bila perlu.
+        </p>
+      )}
+      <ConfirmMetadataButton fileName={document.fileName} />
+    </form>
+  );
 }
 
 function DocumentRow({
@@ -713,7 +781,8 @@ function DocumentRow({
   }, [hidden]);
   return (
     <article hidden={hidden} tabIndex={-1} id={`document-${document.id}`} className="border-b border-ui-border last:border-b-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand">
-        <button type="button" aria-haspopup="dialog" aria-controls={`document-panel-${document.id}`} onClick={() => panelRef.current?.showModal()} className="grid w-full cursor-pointer text-left grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-3.5 text-sm text-ink hover:bg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand 2xl:grid-cols-[minmax(0,1fr)_8rem_8rem_9rem_11rem]">
+      <div className="flex items-center gap-2 pr-2">
+        <button type="button" aria-haspopup="dialog" aria-controls={`document-panel-${document.id}`} onClick={() => panelRef.current?.showModal()} className="grid w-full min-w-0 flex-1 cursor-pointer text-left grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-3.5 text-sm text-ink hover:bg-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand 2xl:grid-cols-[minmax(0,1fr)_8rem_8rem_9rem_11rem]">
           <span className="col-span-2 flex min-w-0 items-center gap-2.5 2xl:col-span-1">
             <FileTypeIcon fileName={document.fileName} mimeType={document.mimeType} />
             <span className="min-w-0 flex-1">
@@ -737,12 +806,19 @@ function DocumentRow({
           <span className="justify-self-end 2xl:justify-self-start"><StatusBadge status={document.processingStatus} /></span>
           <span className={`col-span-2 text-xs 2xl:col-span-1 ${document.processingStatus === "failed" && facts.length ? "text-status-warn-text" : "text-ink-muted"}`}>{extractionPointer(facts.length, document.processingStatus)}</span>
         </button>
+        {needsMetadataConfirmation(document) && (
+          <MetadataConfirmationForm projectId={projectId} document={document} />
+        )}
+      </div>
       <dialog ref={panelRef} data-document-details id={`document-panel-${document.id}`} aria-labelledby={`document-title-${document.id}`} className="fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-2xl overflow-y-auto overscroll-contain border-l border-ui-border bg-surface p-0 text-ink shadow-xl backdrop:bg-ink/20">
         <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-ui-border bg-surface p-5">
           <div className="min-w-0"><h3 id={`document-title-${document.id}`} className="text-base font-semibold text-ink [overflow-wrap:anywhere]">{document.fileName}</h3><div className="mt-2 flex flex-wrap items-center gap-2"><StatusBadge status={document.processingStatus} />{versionInfo && <StatusPill tone={versionBadgeTone(versionInfo)}>{versionBadgeLabel(versionInfo, true)}</StatusPill>}</div><ProcessingStatusNote status={document.processingStatus} diagnostic={document.jobDiagnostic} processingError={document.processingError} /></div>
           <Button type="button" variant="outline" size="sm" className="shrink-0" aria-label="Tutup detail dokumen" onClick={() => panelRef.current?.close()}>Tutup</Button>
         </header>
         <div className="p-5 [overflow-wrap:anywhere]">
+          {needsMetadataConfirmation(document) && (
+            <MetadataConfirmationForm projectId={projectId} document={document} describe />
+          )}
           <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
             <div className={`rounded-lg border border-ui-border p-3 ${document.effectiveDocumentType === "unknown" ? "bg-status-warn-bg text-status-warn-text" : "bg-base text-ink"}`}><p className="text-xs">Jenis artefak</p><p className="mt-1 text-sm font-semibold">{documentTypeLabels[document.effectiveDocumentType]}</p></div>
             <div className="rounded-lg border border-ui-border bg-base p-3 text-ink"><p className="text-xs">Periode pelaporan</p><p className="mt-1 text-sm font-semibold">{document.effectiveReportingPeriod ? periodLabel(document.effectiveReportingPeriod) : "Tidak dicantumkan"}</p></div>
@@ -750,8 +826,8 @@ function DocumentRow({
           </div>
           <section className="mb-4 space-y-3">
             <h4 className="text-sm font-semibold text-ink">Pratinjau ringkasan</h4>
-            <p className="text-sm leading-6 text-ink-muted">{condensed.length < summaryText.trim().length ? `${condensed.replace(/[.!?…]+$/, "")}…` : condensed || "Belum ada ringkasan."}</p>
-            {condensed.length < summaryText.trim().length && <details ref={fullSummaryRef}><summary className="cursor-pointer text-sm font-medium text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">Tampilkan ringkasan lengkap</summary><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-ink-muted">{summaryText}</p></details>}
+            <p className="text-sm leading-relaxed text-ink-muted">{condensed.length < summaryText.trim().length ? `${condensed.replace(/[.!?…]+$/, "")}…` : condensed || "Belum ada ringkasan."}</p>
+            {condensed.length < summaryText.trim().length && <details ref={fullSummaryRef}><summary className="cursor-pointer text-sm font-medium text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">Tampilkan ringkasan lengkap</summary><p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-ink-muted">{summaryText}</p></details>}
           </section>
           {hasReviewNotice && <aside aria-label="Catatan peninjauan dokumen" className="my-4 space-y-2 rounded-lg bg-status-warn-bg p-3 text-sm text-status-warn-text">
             {flagged.length > 0 && <p>{extractedCounts(flagged)} terekstraksi. Kategori ini bukan temuan yang terverifikasi.</p>}
@@ -819,7 +895,7 @@ function DocumentRow({
           </span>
           <div className="min-w-0">
             {document.title !== document.fileName && <p className="mt-1 text-sm text-ink-muted">{document.title}</p>}
-            <p className="mt-1 text-xs leading-5 text-ink-muted">
+            <p className="mt-1 text-xs leading-relaxed text-ink-muted">
               {fileKindLabel(document.mimeType, document.fileName)} · {formatBytes(document.fileSize)} · {document.effectiveDocumentDate ? `Tanggal dokumen ${formatDate(document.effectiveDocumentDate)}` : "Tanpa tanggal dokumen"} · Diunggah {formatDate(document.createdAt)}
               {document.contentHash ? ` · ID konten #${document.contentHash.slice(0, 8)}` : ""}
             </p>
@@ -891,7 +967,7 @@ function DocumentRow({
                   <li key={`${detail.key}-${index}`}>{entry}</li>
                 ))}
                 {detail.omittedCount > 0 && (
-                  <li>{detail.omittedCount} additional entries not shown.</li>
+                  <li>{detail.omittedCount} entri lain tidak ditampilkan.</li>
                 )}
               </ul>
             </details>
@@ -914,7 +990,7 @@ function DocumentRow({
 
       <section className="mt-3 text-sm" aria-label="Ringkasan, dasar saran, dan metadata">
       {document.classificationReason && (
-        <p className="mt-3 text-sm leading-6 text-ink-muted">
+        <p className="mt-3 text-sm leading-relaxed text-ink-muted">
           <span className="font-medium text-ink">Dasar saran:</span>{" "}
           {document.classificationReason}
         </p>
@@ -935,13 +1011,13 @@ function DocumentRow({
           <input type="hidden" name="documentId" value={document.id} />
           <label className="grid gap-1 text-xs font-medium text-ink-muted">
             Jenis artefak
-            <select name="documentType" defaultValue={document.confirmedDocumentType ?? document.suggestedDocumentType ?? document.documentTypeHint ?? "unknown"} className="h-10 rounded-md border border-ui-border bg-surface px-3 text-sm text-ink">
+            <select name="documentType" defaultValue={document.confirmedDocumentType ?? document.suggestedDocumentType ?? document.documentTypeHint ?? "unknown"} className="h-10 rounded-md border border-ui-border bg-surface px-3 text-base sm:text-sm text-ink">
               {documentTypes.map((type) => <option key={type} value={type}>{documentTypeLabels[type]}</option>)}
             </select>
           </label>
           <label className="grid gap-1 text-xs font-medium text-ink-muted">
-            Peran bukti (bukan akses pengguna)
-            <select name="evidenceRole" defaultValue={document.confirmedEvidenceRole ?? document.suggestedEvidenceRole ?? ""} className="h-10 rounded-md border border-ui-border bg-surface px-3 text-sm text-ink">
+            Peran dokumen
+            <select name="evidenceRole" defaultValue={document.confirmedEvidenceRole ?? document.suggestedEvidenceRole ?? ""} className="h-10 rounded-md border border-ui-border bg-surface px-3 text-base sm:text-sm text-ink">
               <option value="">Belum ditetapkan</option>
               <option value="baseline">Baseline Disetujui</option>
               <option value="current">Periode Berjalan</option>
@@ -950,15 +1026,15 @@ function DocumentRow({
           </label>
           <label className="grid gap-1 text-xs font-medium text-ink-muted">
             Tanggal dokumen
-            <Input name="documentDate" type="date" defaultValue={document.confirmedDocumentDate ?? document.suggestedDocumentDate ?? document.documentDateHint ?? document.documentDate ?? ""} className="h-10" />
+            <Input name="documentDate" type="date" defaultValue={document.confirmedDocumentDate ?? document.suggestedDocumentDate ?? document.documentDateHint ?? document.documentDate ?? ""} className="h-10 text-base sm:text-sm" />
           </label>
           <label className="grid gap-1 text-xs font-medium text-ink-muted">
             Periode pelaporan
-            <Input name="reportingPeriod" type="date" defaultValue={document.confirmedReportingPeriod ?? document.detectedReportingPeriod ?? document.reportingPeriodHint ?? ""} className="h-10" />
+            <Input name="reportingPeriod" type="date" defaultValue={document.confirmedReportingPeriod ?? document.detectedReportingPeriod ?? document.reportingPeriodHint ?? ""} className="h-10 text-base sm:text-sm" />
           </label>
           <label className="grid gap-1 text-xs font-medium text-ink-muted sm:col-span-2">
             Workstream
-            <Input name="workstream" maxLength={120} defaultValue={document.confirmedWorkstream ?? document.suggestedWorkstream ?? document.workstreamHint ?? ""} className="h-10" />
+            <Input name="workstream" maxLength={120} defaultValue={document.confirmedWorkstream ?? document.suggestedWorkstream ?? document.workstreamHint ?? ""} className="h-10 text-base sm:text-sm" />
           </label>
           <Button type="submit" size="sm" className="sm:col-span-2">Simpan metadata peninjauan</Button>
         </form>
@@ -983,14 +1059,14 @@ function JobDiagnosticDetails({
   const leaseState = diagnostic.leaseActive
     ? "Lease masih aktif saat diagnostik dibaca; statusnya dapat berubah."
     : diagnostic.leaseExpired
-      ? "Lease kedaluwarsa; ini tidak memastikan proses worker sudah berhenti."
+      ? "Batas waktu tunggu tugas sudah lewat; ini tidak memastikan proses di latar belakang berhenti."
       : diagnostic.leaseUnknown
-        ? "Waktu kedaluwarsa lease tidak tersedia; status kepemilikan tidak dapat dipastikan."
+        ? "Batas waktu tunggu tugas tidak diketahui; kepemilikan proses belum dapat dipastikan."
         : null;
   const backoff = diagnostic.retryPending
     ? /http 429\b/i.test(diagnostic.errorMessage ?? "")
-      ? "Retry kuota HTTP 429 menunggu backoff; pulihkan kuota dan pastikan worker tersedia. Kelompok yang selesai tidak dikirim ulang."
-      : "Retry menunggu jeda backoff dan hanya berjalan saat worker tersedia; kelompok yang selesai tidak dikirim ulang."
+      ? "Percobaan ulang menunggu kuota HTTP 429 pulih dan layanan pemrosesan tersedia; bagian yang sudah selesai tidak diproses ulang."
+      : "Menunggu jeda otomatis sebelum mencoba ulang; bagian yang sudah selesai tidak diproses ulang."
     : null;
   return (
     <details>
@@ -1047,7 +1123,7 @@ function formatBytes(value: number) {
 }
 
 function formatDate(value: string) {
-  return new Intl.DateTimeFormat("en", {
+  return new Intl.DateTimeFormat("id-ID", {
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -1078,7 +1154,7 @@ function periodLabel(value: string) {
   const match = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(value);
   if (!match) return value;
   const date = new Date(`${match[1]}-${match[2]}-${match[3] ?? "01"}T00:00:00Z`);
-  return new Intl.DateTimeFormat("en", match[3]
+  return new Intl.DateTimeFormat("id-ID", match[3]
     ? { day: "numeric", month: "long", timeZone: "UTC", year: "numeric" }
     : { month: "long", timeZone: "UTC", year: "numeric" }).format(date);
 }

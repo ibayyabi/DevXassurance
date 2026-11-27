@@ -22,24 +22,24 @@ export const documentTypes = [
 export type DocumentType = (typeof documentTypes)[number];
 
 export const documentTypeLabels: Record<DocumentType, string> = {
-  unknown: "Not sure",
-  project_plan: "Project Plan",
-  approved_baseline: "Approved Baseline",
-  progress_report: "Progress Report",
-  meeting_minutes: "Meeting Minutes",
-  decision_record: "Decision Record",
-  procurement_request: "Procurement Request",
-  cost_report: "Cost Report",
-  risk_register: "Risk Register",
-  issue_log: "Issue Log",
-  change_record: "Change Record",
-  approval: "Approval",
-  technical_reference: "Technical Reference",
+  unknown: "Belum ditentukan",
+  project_plan: "Rencana Proyek",
+  approved_baseline: "Baseline Disetujui",
+  progress_report: "Laporan Progres",
+  meeting_minutes: "Notula Rapat",
+  decision_record: "Catatan Keputusan",
+  procurement_request: "Pengajuan Pengadaan",
+  cost_report: "Laporan Biaya",
+  risk_register: "Register Risiko",
+  issue_log: "Daftar Kendala",
+  change_record: "Catatan Perubahan",
+  approval: "Persetujuan",
+  technical_reference: "Referensi Teknis",
   proposal: "Proposal",
-  other: "Other",
-  schedule: "Schedule",
-  claim: "Claim",
-  governance_reference: "Governance Reference",
+  other: "Lainnya",
+  schedule: "Jadwal",
+  claim: "Klaim",
+  governance_reference: "Referensi Tata Kelola",
 };
 
 export const processingStatuses = [
@@ -55,13 +55,13 @@ export const processingStatuses = [
 export type ProcessingStatus = (typeof processingStatuses)[number];
 
 export const statusLabels: Record<ProcessingStatus, string> = {
-  uploaded: "Uploaded",
-  queued: "Queued",
-  processing: "Processing",
-  needs_review: "Needs Review",
-  completed: "Completed",
-  failed: "Failed",
-  cancelled: "Cancelled",
+  uploaded: "Diunggah",
+  queued: "Dalam antrean",
+  processing: "Diproses",
+  needs_review: "Perlu diperiksa",
+  completed: "Selesai",
+  failed: "Gagal",
+  cancelled: "Dibatalkan",
 };
 
 export const factTypes = [
@@ -75,9 +75,9 @@ export const factTypes = [
 export type FactType = (typeof factTypes)[number];
 
 export const factTypeLabels: Record<FactType, string> = {
-  risk: "Risks",
-  issue: "Issues",
-  milestone: "Milestones",
-  decision: "Decisions",
-  owner_action: "Owners & Actions",
+  risk: "Risiko",
+  issue: "Kendala",
+  milestone: "Tonggak Jadwal",
+  decision: "Keputusan",
+  owner_action: "Penanggung Jawab & Tindakan",
 };

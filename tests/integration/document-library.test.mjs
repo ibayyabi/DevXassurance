@@ -7,6 +7,7 @@ import ts from "typescript";
 import { factReview, facts } from "./helpers/fact-review.mjs";
 
 const source = readFileSync("src/features/documents/components/document-intelligence.tsx", "utf8");
+const pageSource = readFileSync("src/app/app/projects/[projectId]/documents/page.tsx", "utf8");
 // Isolate the private UI from server actions; exercise its actual filtering and rows.
 export const libraryCode = ts.transpileModule(
   source.slice(source.indexOf("function DocumentLibrary("), source.indexOf("function StatusBadge(")) +
@@ -35,7 +36,7 @@ export function renderLibrary({ filters = defaultFilters, search = "", items = d
   let state = 0;
   const values = [filters, search, sort, page];
   const dependencies = {
-    React, useState: (initial) => [state < 4 ? values[state++] : initial, () => {}], useRef: () => ({ current: null }), useEffect: () => {}, useContext: () => () => {}, SourceNavigation: {},
+    React, useState: (initial) => [state < 4 ? values[state++] : initial, () => {}], useRef: () => ({ current: null }), useEffect: () => {}, useContext: () => () => {}, useFormStatus: () => ({ pending: false }), SourceNavigation: {},
     ...factReview,
     ...constants, roleLabels: { baseline: "Approved Baseline", current: "Current Period", supporting: "Supporting Evidence" },
     statusLabelsId,
@@ -128,6 +129,41 @@ test("category and combined filters use effective metadata and retain hidden rev
   assert.match(html, /name="workstream"/);
 });
 
+test("unconfirmed AI suggestions confirm in one click and the action disappears once confirmed", () => {
+  const suggested = {
+    ...documents[2],
+    id: "doc-suggested",
+    fileName: "Bukti Weekly.pdf",
+    confirmedAt: null,
+    processingStatus: "completed",
+    suggestedDocumentType: "weekly_report",
+    documentTypeHint: null,
+    suggestedEvidenceRole: "current",
+    suggestedDocumentDate: "2026-10-05",
+    documentDateHint: null,
+    documentDate: null,
+    detectedReportingPeriod: "2026-10",
+    reportingPeriodHint: null,
+    suggestedWorkstream: "Design",
+    workstreamHint: null,
+  };
+  const html = renderLibrary({ items: [suggested] });
+  assert.match(html, /data-confirm-suggested-metadata="true"[^>]*action="\/review"/);
+  assert.match(html, /name="documentType" value="weekly_report"/);
+  assert.match(html, /name="evidenceRole" value="current"/);
+  assert.match(html, /name="documentDate" value="2026-10-05"/);
+  assert.match(html, /name="reportingPeriod" value="2026-10"/);
+  assert.match(html, /name="workstream" value="Design"/);
+  assert.match(html, /Konfirmasi saran/);
+  assert.match(html, /aria-label="Konfirmasi saran metadata untuk Bukti Weekly.pdf"/);
+  // Row and detail dialog each expose the one-click action.
+  assert.equal((html.match(/data-confirm-suggested-metadata=/g) ?? []).length, 2);
+
+  const confirmed = renderLibrary({ items: [{ ...suggested, confirmedAt: "2026-10-06T00:00:00Z" }] });
+  assert.doesNotMatch(confirmed, /data-confirm-suggested-metadata/);
+  assert.match(confirmed, /Ubah metadata terkonfirmasi/);
+});
+
 test("empty matches, quick statuses, and empty archives remain distinct", () => {
   assert.deepEqual(visibleIds(renderLibrary({ filters: { ...defaultFilters, status: "failed" } })), ["doc-0"]);
   assert.deepEqual(visibleIds(renderLibrary({ filters: { ...defaultFilters, status: "needs_review" } })), ["doc-1"]);
@@ -169,7 +205,7 @@ test("sorting handles filenames naturally, optional periods last, types, process
   assert.deepEqual(ids("period-asc"), ["a2", "a10", "z"]);
   assert.deepEqual(ids("period-desc"), ["a10", "a2", "z"]);
   assert.deepEqual(ids("type"), ["a10", "z", "a2"]);
-  assert.deepEqual(ids("status"), ["a10", "z", "a2"]);
+  assert.deepEqual(ids("status"), ["z", "a2", "a10"]);
   assert.deepEqual(ids("newest"), ["z", "a2", "a10"]);
   const longName = "Full source filename ".repeat(25) + ".pdf";
   const html = renderLibrary({ items: [{ ...items[0], fileName: longName }] });
@@ -293,4 +329,16 @@ test("same-filename documents display distinct version and content relation badg
   assert.match(html, /v3 · Isi identik/);
   assert.match(html, /ID konten #aaaa1111/);
   assert.match(html, /ID konten #bbbb4444/);
+});
+
+test("a linked document opens the evidence library on the check step and reports a missing link", () => {
+  assert.match(pageSource, /searchParams:\s*Promise<\{\s*document\?: string\s*\}>/);
+  assert.match(pageSource, /await searchParams/);
+  assert.match(pageSource, /initialDocumentId=\{document\?\.trim\(\) \|\| null\}/);
+  assert.match(source, /initialDocumentId\?: string \| null;/);
+  assert.match(source, /useState\(initialDocumentId \? "check" : "prepare"\)/);
+  assert.match(source, /initialDocumentId && linkedDocumentFound \? \{ documentId: initialDocumentId \} : null/);
+  assert.match(source, /Dokumen sumber yang ditautkan tidak ditemukan di proyek ini\./);
+  assert.match(source, /if \(!panel\.open\) panel\.showModal\(\);/);
+  assert.doesNotMatch(source, /^\s*panel\.showModal\(\);$/m);
 });
