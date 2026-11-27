@@ -3,8 +3,8 @@
   "nodes": [
     {
       "parameters": {
-        "content": "Automatic assurance assessment (no provider calls)\n\nTwo entry points, one job: drain public.assurance_assessment_jobs.\n\n1. Database Webhook (recommended): create a Supabase Database Webhook on public.assurance_assessment_jobs INSERT and point it at this workflow's webhook path. The queue row is written inside the final publication transaction of rpc/complete_document_job, so import a document, publish it, and the assessment runs without anyone opening the dashboard.\n2. Schedule (required safety net): runs every 5 minutes, so a missed webhook, an expired lease, or a retry that was waiting on backoff is picked up automatically.\n\nThis workflow calls rpc/claim_next_assurance_assessment_job through the app route, which only ever consumes published observations, coverage, provenance, and source versions. It never calls a model, never queues extraction, and never retries an extraction group.",
-        "height": 360,
+        "content": "Automatic assurance assessment (no provider calls)\n\nTwo entry points, one job: drain public.assurance_assessment_jobs.\n\n1. Database Webhook (recommended): create a Supabase Database Webhook on public.assurance_assessment_jobs INSERT and point it at this workflow's webhook path. This path goes Webhook -> Verify Webhook Secret -> Build Assessment Request, so a configured XASS_ASSESSMENT_WEBHOOK_SECRET gates inbound calls only. The queue row is written inside the final publication transaction of rpc/complete_document_job, so import a document, publish it, and the assessment runs without anyone opening the dashboard.\n2. Schedule (required safety net): runs every 5 minutes and goes straight to Build Assessment Request with no header check, so it keeps working whether or not the webhook secret is configured. A missed webhook, an expired lease, or a retry that was waiting on backoff is picked up automatically.\n\nThis workflow calls rpc/claim_next_assurance_assessment_job through the app route, which only ever consumes published observations, coverage, provenance, and source versions. It never calls a model, never queues extraction, and never retries an extraction group.",
+        "height": 380,
         "width": 420
       },
       "id": "assessment-setup-note",
@@ -18,7 +18,7 @@
     },
     {
       "parameters": {
-        "content": "Required n8n environment variables\n\nXASS_APP_URL                 base URL of the Next.js app (no trailing slash)\nXASS_ASSESSMENT_SECRET       shared secret for /api/internal/assurance/assessment\nXASS_ASSESSMENT_WEBHOOK_SECRET  optional; when set, the webhook entry point rejects requests without it\n\nThe service-role key stays in the app and, for document processing, in its own workflow. Never send it to this webhook.",
+        "content": "Required n8n environment variables\n\nXASS_APP_URL                 base URL of the Next.js app (no trailing slash)\nXASS_ASSESSMENT_SECRET       shared secret for /api/internal/assurance/assessment\nXASS_ASSESSMENT_WEBHOOK_SECRET  optional; read only by Verify Webhook Secret, which sits on the webhook path alone. When set, that path rejects requests without it; the schedule never sends or checks it.\n\nThe service-role key stays in the app and, for document processing, in its own workflow. Never send it to this webhook.",
         "height": 260,
         "width": 420,
         "color": 5
@@ -73,7 +73,20 @@
     },
     {
       "parameters": {
-        "jsCode": "// The webhook path is optional: a publication signal is enough reason to\n// drain the queue. When the shared webhook secret is configured, reject a\n// caller that cannot present it, then hand a bounded batch size downstream.\nconst input = $input.first();\nconst headers = input?.json?.headers ?? {};\nconst expectedSecret = $env.XASS_ASSESSMENT_WEBHOOK_SECRET;\n\nif (expectedSecret) {\n  const provided = headers['x-xass-assessment-webhook-secret'] ?? headers['X-Xass-Assessment-Webhook-Secret'];\n  if (provided !== expectedSecret) {\n    throw new Error('Invalid X-Assurance assessment webhook secret.');\n  }\n}\n\nconst limit = Number.isInteger($env.XASS_ASSESSMENT_BATCH_LIMIT)\n  ? Number($env.XASS_ASSESSMENT_BATCH_LIMIT)\n  : 5;\n\nreturn [{ json: { limit } }];"
+        "jsCode": "// Webhook entry only. The schedule reaches Build Assessment Request\n// directly, so this gate can never block the internal drain.\nconst expectedSecret = $env.XASS_ASSESSMENT_WEBHOOK_SECRET;\n\nif (expectedSecret) {\n  const headers = $input.first()?.json?.headers ?? {};\n  const provided =\n    headers['x-xass-assessment-webhook-secret'] ??\n    headers['X-Xass-Assessment-Webhook-Secret'];\n\n  if (provided !== expectedSecret) {\n    throw new Error('Invalid X-Assurance assessment webhook secret.');\n  }\n}\n\nreturn $input.all().map((item) => ({ json: item.json }));"
+      },
+      "id": "assessment-verify-webhook-secret",
+      "name": "Verify Webhook Secret",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared by both entry points. Header validation lives in Verify Webhook\n// Secret on the webhook path, so the schedule can build a bounded batch\n// without any inbound request or header.\nconst limit = Number.isInteger($env.XASS_ASSESSMENT_BATCH_LIMIT)\n  ? Number($env.XASS_ASSESSMENT_BATCH_LIMIT)\n  : 5;\n\nreturn [{ json: { limit } }];"
       },
       "id": "assessment-build-request",
       "name": "Build Assessment Request",
@@ -125,6 +138,17 @@
   ],
   "connections": {
     "Assessment Queue Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify Webhook Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Webhook Secret": {
       "main": [
         [
           {

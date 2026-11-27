@@ -13,7 +13,24 @@ back to the tables already used by the UI.
 Import `x-assurance-automatic-assessment.json` into n8n.
 
 This workflow refreshes the published assessment for a project cut-off without
-anyone opening the dashboard, and it never calls a model:
+anyone opening the dashboard, and it never calls a model. It has two entry
+points into one job:
+
+1. **Webhook** (`x-assurance-assessment-jobs`): the path is
+   `Assessment Queue Webhook` → `Verify Webhook Secret` → `Build Assessment
+   Request` → `Run Automatic Assessment`. This is the low-latency path for a
+   Supabase Database Webhook.
+2. **Schedule** (every 5 minutes): the path is `Assessment Recovery Schedule` →
+   `Build Assessment Request` → `Run Automatic Assessment`. It sends no request
+   headers and never touches `Verify Webhook Secret`.
+
+The shared secret `XASS_ASSESSMENT_WEBHOOK_SECRET` is checked only by
+`Verify Webhook Secret`, so it gates inbound webhook calls and nothing else.
+When it is set, the schedule keeps working because it never reaches that node
+and never sends the header. When it is unset or empty, the webhook accepts
+requests without the header.
+
+What runs after either entry point:
 
 1. `public.complete_document_job` queues an assessment for the document's
    reviewer-confirmed reporting period inside the same transaction that
@@ -36,6 +53,10 @@ XASS_ASSESSMENT_SECRET=same-value-as-the-root-app
 XASS_ASSESSMENT_WEBHOOK_SECRET=optional-shared-secret-for-the-webhook-entry
 XASS_ASSESSMENT_BATCH_LIMIT=5
 ```
+
+`workflows/n8n/docker-compose.yml` forwards `XASS_ASSESSMENT_WEBHOOK_SECRET`
+(empty when the variable is unset), so the optional secret reaches the workflow
+without extra wiring.
 
 Optional Supabase Database Webhook for low latency:
 

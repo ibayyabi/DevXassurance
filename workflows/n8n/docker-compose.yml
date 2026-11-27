@@ -53,6 +53,8 @@ services:
       XASS_DOCUMENT_WORKER_URL: ${XASS_DOCUMENT_WORKER_URL}
       XASS_APP_URL: ${XASS_APP_URL:-http://host.docker.internal:3000}
       XASS_ASSESSMENT_SECRET: ${XASS_ASSESSMENT_SECRET:?set same as root app .env.local}
+      # Optional: when set, Verify Webhook Secret gates inbound webhook calls only.
+      XASS_ASSESSMENT_WEBHOOK_SECRET: ${XASS_ASSESSMENT_WEBHOOK_SECRET:-}
       XASS_N8N_WEBHOOK_SECRET: ${XASS_N8N_WEBHOOK_SECRET}
       XASS_WORKER_SECRET: ${XASS_WORKER_SECRET}
     volumes:
