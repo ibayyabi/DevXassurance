@@ -1,3 +1,5 @@
+export type AssistantSourceKind = "document_chunk" | "assessment_snapshot";
+
 export type AssistantSource = {
   id: string;
   documentId: string;
@@ -11,6 +13,10 @@ export type AssistantSource = {
   evidenceRole: string | null;
   reviewIds: string[];
   retrievalRank: number;
+  sourceKind?: AssistantSourceKind;
+  snapshotId?: string | null;
+  snapshotCutoff?: string | null;
+  snapshotStatus?: "complete" | "partial" | null;
 };
 
 export type AssistantRecommendation = {
