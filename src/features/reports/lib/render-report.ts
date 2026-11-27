@@ -23,11 +23,22 @@ export type RenderReportInput = {
 };
 
 const sectionLabels: Record<string, string> = {
-  project_health: "Project Condition",
-  key_findings: "Key Findings",
-  critical_risks: "Critical Risks",
-  recommended_actions: "Recommended Actions",
+  project_health: "Kondisi Proyek",
+  key_findings: "Temuan Utama",
+  critical_risks: "Risiko Kritis & Register Risiko",
+  recommended_actions: "Tindakan & Rekomendasi",
 };
+
+const countLabels: Record<string, string> = {
+  snapshot_documents: "Dokumen snapshot",
+  assessed_domains: "Domain dinilai",
+  evidence_gaps: "Kesenjangan bukti",
+  critical_conditions: "Kondisi kritis",
+  actions: "Tindakan tercatat",
+  confirmed_findings: "Temuan terkonfirmasi",
+};
+
+const APPENDIX_TITLE = "Lampiran Ringkasan Bukti";
 
 const sectionOrder = Object.keys(sectionLabels);
 
@@ -43,74 +54,148 @@ function orderedSections(sections: RenderReportInput["sections"]) {
 // Export renderers cannot read browser CSS variables, so these values mirror
 // the global foundation tokens in src/app/globals.css.
 const reportColors = {
-  text: "#151515",
-  textMuted: "#666662",
+  text: "#17243B",
+  textMuted: "#506078",
+  accent: "#1D5BD7",
+  border: "#D9E1EC",
 } as const;
 
+/** Reads as a local, human date rather than an ISO timestamp. */
+function generatedLabel(value: Date) {
+  return new Intl.DateTimeFormat("id-ID", {
+    dateStyle: "long",
+    timeStyle: "short",
+    timeZone: "Asia/Jakarta",
+  }).format(value);
+}
+
+function metadataLines(input: RenderReportInput) {
+  return [
+    ["Proyek", input.projectName],
+    ["Jenis laporan", reportTypeLabels[input.reportType]],
+    ["Periode pelaporan", input.reportingPeriod],
+    ["Dibuat pada", generatedLabel(input.generatedAt)],
+  ] as const;
+}
+
+function appendixRows(evidenceCounts: Record<string, number>) {
+  return Object.entries(evidenceCounts).map(
+    ([key, value]) => [countLabels[key] ?? titleCase(key), value] as const,
+  );
+}
+
 export async function renderReportPdf(input: RenderReportInput): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const document = new PDFDocument({ margin: 52, size: "A4" });
-    const chunks: Buffer[] = [];
+  const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
+  const document = new PDFDocument({ margin: 52, size: "A4" });
+  const chunks: Buffer[] = [];
+  const left = document.page.margins.left;
+  const right = document.page.width - document.page.margins.right;
 
-    document.on("data", (chunk: Buffer) => chunks.push(chunk));
-    document.on("end", () => resolve(Buffer.concat(chunks)));
-    document.on("error", reject);
+  document.on("data", (chunk: Buffer) => chunks.push(chunk));
+  document.on("end", () => resolve(Buffer.concat(chunks)));
+  document.on("error", reject);
 
+  document
+    .fontSize(19)
+    .fillColor(reportColors.text)
+    .text("Laporan Pemantauan & Jaminan Mutu Proyek", { continued: false });
+  document.moveDown(0.35);
+  document
+    .strokeColor(reportColors.accent)
+    .lineWidth(2)
+    .moveTo(left, document.y)
+    .lineTo(right, document.y)
+    .stroke();
+  document.moveDown(0.7);
+
+  document.fontSize(10.5);
+  for (const [label, value] of metadataLines(input)) {
+    document.fillColor(reportColors.textMuted).text(`${label}: `, { continued: true });
+    document.fillColor(reportColors.text).text(value);
+  }
+
+  document.moveDown(1.1);
+  orderedSections(input.sections).forEach(([key, value]) => {
+    document.fontSize(13).fillColor(reportColors.text).text(sectionLabels[key] ?? titleCase(key));
+    document.moveDown(0.15);
     document
-      .fontSize(18)
-      .fillColor(reportColors.text)
-      .text("Project Assurance Report", { continued: false });
-    document.moveDown(0.4);
-    document.fontSize(11).fillColor(reportColors.textMuted);
-    document.text(`Project: ${input.projectName}`);
-    document.text(`Report type: ${reportTypeLabels[input.reportType]}`);
-    document.text(`Reporting period: ${input.reportingPeriod}`);
-    document.text(`Generated: ${input.generatedAt.toLocaleString("en-GB")}`);
-
-    document.moveDown(1);
-    orderedSections(input.sections).forEach(([key, value]) => {
-      document.fontSize(13).fillColor(reportColors.text).text(sectionLabels[key] ?? titleCase(key), {
-        underline: false,
-      });
-      document.moveDown(0.25);
-      document.fontSize(10.5).fillColor(reportColors.textMuted).text(cleanReportText(value), {
-        lineGap: 3,
-      });
-      document.moveDown(0.8);
+      .strokeColor(reportColors.border)
+      .lineWidth(0.75)
+      .moveTo(left, document.y)
+      .lineTo(right, document.y)
+      .stroke();
+    document.moveDown(0.35);
+    document.fontSize(10.5).fillColor(reportColors.textMuted).text(cleanReportText(value), {
+      lineGap: 3,
     });
-
-    document.addPage();
-    document.fontSize(14).fillColor(reportColors.text).text("Evidence Appendix");
-    document.moveDown(0.5);
-    Object.entries(input.evidenceCounts).forEach(([key, value]) => {
-      document
-        .fontSize(10.5)
-        .fillColor(reportColors.textMuted)
-        .text(`${titleCase(key)}: ${value}`);
-    });
-
-    document.end();
+    document.moveDown(0.9);
   });
+
+  document.addPage();
+  document.fontSize(15).fillColor(reportColors.text).text(APPENDIX_TITLE);
+  document.moveDown(0.2);
+  document
+    .strokeColor(reportColors.accent)
+    .lineWidth(2)
+    .moveTo(left, document.y)
+    .lineTo(right, document.y)
+    .stroke();
+  document.moveDown(0.7);
+
+  for (const [label, value] of appendixRows(input.evidenceCounts)) {
+    const rowTop = document.y;
+    const halfWidth = (right - left) / 2;
+    document.fontSize(10.5).fillColor(reportColors.textMuted).text(label, left, rowTop, {
+      width: halfWidth,
+    });
+    document
+      .fontSize(10.5)
+      .fillColor(reportColors.text)
+      .text(String(value), left + halfWidth, rowTop, { width: halfWidth, align: "right" });
+    document.moveDown(0.35);
+    document
+      .strokeColor(reportColors.border)
+      .lineWidth(0.75)
+      .moveTo(left, document.y)
+      .lineTo(right, document.y)
+      .stroke();
+    document.moveDown(0.35);
+  }
+
+  document.end();
+  return promise;
 }
 
 export async function renderReportDocx(input: RenderReportInput): Promise<Buffer> {
   const children: (Paragraph | Table)[] = [
     new Paragraph({
-      text: "Project Assurance Report",
       heading: HeadingLevel.TITLE,
+      children: [new TextRun({ text: "Laporan Pemantauan & Jaminan Mutu Proyek", color: reportColors.text })],
+      border: { bottom: { style: "single", size: 12, color: reportColors.accent, space: 6 } },
+      spacing: { after: 240 },
     }),
-    new Paragraph({ text: `Project: ${input.projectName}` }),
-    new Paragraph({ text: `Report type: ${reportTypeLabels[input.reportType]}` }),
-    new Paragraph({ text: `Reporting period: ${input.reportingPeriod}` }),
-    new Paragraph({ text: `Generated: ${input.generatedAt.toLocaleString("en-GB")}` }),
+    ...metadataLines(input).map(
+      ([label, value]) =>
+        new Paragraph({
+          children: [
+            new TextRun({ text: `${label}: `, color: reportColors.textMuted }),
+            new TextRun({ text: value, color: reportColors.text }),
+          ],
+          spacing: { after: 80 },
+        }),
+    ),
     new Paragraph({ text: "" }),
   ];
 
+  // The document structure reads in the same foundation tokens as the app
+  // without restyling every run.
   orderedSections(input.sections).forEach(([key, value]) => {
     children.push(
       new Paragraph({
-        text: sectionLabels[key] ?? titleCase(key),
         heading: HeadingLevel.HEADING_2,
+        children: [new TextRun({ text: sectionLabels[key] ?? titleCase(key), color: reportColors.text })],
+        border: { bottom: { style: "single", size: 4, color: reportColors.border, space: 4 } },
+        spacing: { before: 240, after: 120 },
       }),
       ...paragraphsFromText(value),
       new Paragraph({ text: "" }),
@@ -119,20 +204,48 @@ export async function renderReportDocx(input: RenderReportInput): Promise<Buffer
 
   children.push(
     new Paragraph({
-      text: "Evidence Appendix",
       heading: HeadingLevel.HEADING_2,
+      children: [new TextRun({ text: APPENDIX_TITLE, color: reportColors.text })],
+      border: { bottom: { style: "single", size: 4, color: reportColors.border, space: 4 } },
+      spacing: { before: 240, after: 120 },
     }),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
-      rows: Object.entries(input.evidenceCounts).map(
-        ([key, value]) =>
-          new TableRow({
-            children: [
-              new TableCell({ children: [new Paragraph(titleCase(key))] }),
-              new TableCell({ children: [new Paragraph(String(value))] }),
-            ],
-          }),
-      ),
+      borders: {
+        top: { style: "single", size: 4, color: reportColors.border },
+        bottom: { style: "single", size: 4, color: reportColors.border },
+        left: { style: "single", size: 4, color: reportColors.border },
+        right: { style: "single", size: 4, color: reportColors.border },
+        insideHorizontal: { style: "single", size: 4, color: reportColors.border },
+        insideVertical: { style: "single", size: 4, color: reportColors.border },
+      },
+      rows: [
+        new TableRow({
+          tableHeader: true,
+          children: ["Ringkasan bukti", "Jumlah"].map(
+            (heading) =>
+              new TableCell({
+                shading: { fill: reportColors.accent },
+                children: [
+                  new Paragraph({
+                    children: [new TextRun({ text: heading, bold: true, color: "#FFFFFF" })],
+                  }),
+                ],
+              }),
+          ),
+        }),
+        ...appendixRows(input.evidenceCounts).map(
+          ([label, value]) =>
+            new TableRow({
+              children: [
+                new TableCell({ children: [new Paragraph(label)] }),
+                new TableCell({
+                  children: [new Paragraph({ children: [new TextRun(String(value))], alignment: "right" })],
+                }),
+              ],
+            }),
+        ),
+      ],
     }),
   );
 
@@ -151,14 +264,14 @@ function paragraphsFromText(value: string) {
     .map(
       (line) =>
         new Paragraph({
-          children: [new TextRun(line)],
+          children: [new TextRun({ text: line, color: reportColors.textMuted })],
           spacing: { after: 120 },
         }),
     );
 }
 
 function cleanReportText(value: string) {
-  return value.trim() || "No evidence-backed content available.";
+  return value.trim() || "Belum ada isi yang didukung bukti pada snapshot ini.";
 }
 
 function titleCase(value: string) {

@@ -2,6 +2,7 @@ import { Suspense } from "react";
 
 import { ReportWorkspace } from "@/features/reports/components/report-workspace";
 import { getReportsWorkspace } from "@/features/reports/lib/queries";
+import { PageHeader } from "@/components/ui/page-header";
 
 export default function ReportsPage({
   params,
@@ -38,26 +39,40 @@ async function ReportsContent({
   } = await getReportsWorkspace(projectId, previewParam);
 
   return (
-    <ReportWorkspace
-      projectId={projectId}
-      projectName={membership.projectName}
-      canManage={canManage}
-      preview={preview}
-      previews={previews}
-      exports={exports}
-      snapshots={snapshots}
-      latestSnapshotId={latestSnapshotId}
-      newerSnapshotAvailable={newerSnapshotAvailable}
-    />
+    <div className="mx-auto w-full max-w-[1400px] space-y-4">
+      <PageHeader
+        eyebrow="Keluaran manajemen"
+        title="Laporan manajemen"
+        description="Susun laporan dari snapshot asesmen, tinjau redaksinya, lalu setujui dan buat berkas. Draf terpin ke snapshot saat dibuat."
+        aside={
+          <span className="text-xs font-medium tabular-nums text-ink-muted">
+            {snapshots.length} snapshot · {previews.length} draf
+          </span>
+        }
+      />
+      <ReportWorkspace
+        projectId={projectId}
+        projectName={membership.projectName}
+        canManage={canManage}
+        preview={preview}
+        previews={previews}
+        exports={exports}
+        snapshots={snapshots}
+        latestSnapshotId={latestSnapshotId}
+        newerSnapshotAvailable={newerSnapshotAvailable}
+      />
+    </div>
   );
 }
 
 function ReportsLoading() {
   return (
-    <div className="grid gap-5 xl:grid-cols-[0.8fr_1.35fr_0.85fr]">
-      <div className="h-96 rounded-lg bg-surface shadow-sm" />
-      <div className="h-96 rounded-lg bg-surface shadow-sm" />
-      <div className="h-96 rounded-lg bg-surface shadow-sm" />
+    <div className="mx-auto w-full max-w-[1400px] space-y-4">
+      <div className="h-12 w-full max-w-xl rounded-lg bg-surface" />
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(300px,0.7fr)]">
+        <div className="h-96 rounded-xl bg-surface" />
+        <div className="h-96 rounded-xl bg-surface" />
+      </div>
     </div>
   );
 }

@@ -6,6 +6,8 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 import {
   buildReportSections,
+  formatReportPercent,
+  formatReportVariance,
   snapshotFromManifest,
 } from "../../src/features/reports/lib/snapshot.ts";
 
@@ -49,9 +51,9 @@ test("a draft never states a combined project condition", () => {
   const everything = Object.values(build.sections).join("\n");
   assert.doesNotMatch(everything, /overall condition/i);
   assert.doesNotMatch(everything, /overall status/i);
-  assert.match(build.sections.project_health, /Budget - Critical: Overrun/);
-  assert.match(build.sections.project_health, /Schedule - On Track: On schedule/);
-  assert.match(build.sections.project_health, /Risk - Needs Attention: Open risk/);
+  assert.match(build.sections.project_health, /Anggaran - Kritis: Overrun/);
+  assert.match(build.sections.project_health, /Jadwal - Sesuai Rencana: On schedule/);
+  assert.match(build.sections.project_health, /Risiko - Perlu Perhatian: Open risk/);
 });
 
 test("empty sections are limitations, never risk or action clearance", () => {
@@ -60,19 +62,26 @@ test("empty sections are limitations, never risk or action clearance", () => {
     options,
   );
   // An empty critical list must not read as "there is no risk".
-  assert.match(build.sections.critical_risks, /no critical condition is supported by the evidence/i);
-  assert.match(build.sections.critical_risks, /does not establish that no critical risk exists/i);
-  assert.match(build.sections.recommended_actions, /no action is recorded in this snapshot/i);
-  assert.doesNotMatch(build.sections.recommended_actions, /not required|no action required/i);
-  assert.match(build.sections.key_findings, /Gap - Budget: No baseline for the period/);
-  assert.match(build.sections.project_health, /Evidence limitations in this snapshot:/);
+  assert.match(build.sections.critical_risks, /Belum ada kondisi kritis yang dapat disimpulkan/);
+  assert.match(build.sections.critical_risks, /tidak membuktikan bahwa risiko kritis tidak ada/);
+  assert.match(build.sections.recommended_actions, /Belum ada tindak lanjut yang tercatat/);
+  assert.doesNotMatch(build.sections.recommended_actions, /not required|tidak diperlukan/i);
+  assert.match(build.sections.key_findings, /Keterbatasan - Anggaran:/);
+  assert.match(build.sections.project_health, /Keterbatasan bukti pada snapshot ini:/);
+  // Raw validator English never reaches the Indonesian draft.
+  assert.doesNotMatch(build.sections.project_health, /No baseline for the period/);
 });
 
 test("a draft names the snapshot and cut-off it was built from", () => {
   const build = buildReportSections(snapshot(), options);
-  assert.match(build.sections.project_health, /Reporting period: October 2026 \(cut-off 2026-10-16\)/);
-  assert.match(build.sections.project_health, /Snapshot: attempt-1 \(version attempt-1\)/);
-  assert.match(build.sections.project_health, /Evidence in this snapshot: 2 document\(s\)/);
+  assert.match(build.sections.project_health, /Periode pelaporan: Oktober 2026 \(cut-off 2026-10-16\)/);
+  assert.match(build.sections.project_health, /Jumlah dokumen bukti: 2 berkas/);
+  // Provenance identity is an appendix concern, not the executive condition.
+  assert.doesNotMatch(build.sections.project_health, /Snapshot: attempt-1/);
+  assert.match(
+    buildReportSections(snapshot(), { ...options, detailLevel: "Detailed" }).sections.project_health,
+    /Snapshot: attempt-1 \(versi attempt-1\)/,
+  );
   assert.deepEqual(build.counts, {
     snapshot_documents: 2,
     assessed_domains: 1,
@@ -130,6 +139,7 @@ test("a detailed draft cites the concrete evidence version, not a table name", (
     }),
     { audience: "PMO", detailLevel: "Detailed" },
   );
+  assert.match(build.sections.key_findings, /Sumber Snapshot:/);
   assert.match(build.sections.key_findings, /baseline\.pdf \[baseline\] documents:doc-1/);
   assert.match(build.sections.key_findings, /cccccccccccc \(parser\/1\)/);
 });
@@ -141,8 +151,105 @@ test("detail level changes verbosity without changing the pinned snapshot", () =
   assert.doesNotMatch(executive.sections.key_findings, /Variance is within the approved range/);
   assert.match(detailed.sections.key_findings, /Variance is within the approved range/);
   assert.match(detailed.sections.key_findings, /assurance_reviews:review-1#attempt-1/);
-  assert.match(executive.sections.project_health, /Snapshot: attempt-1/);
+  assert.doesNotMatch(executive.sections.project_health, /Snapshot: attempt-1/);
   assert.match(detailed.sections.project_health, /Snapshot: attempt-1/);
+});
+
+test("only progress rows dated at the snapshot cut-off are reported", () => {
+  const build = buildReportSections(snapshot({
+    details: {
+      milestones: [],
+      progress: [
+        { scopeLevel: "project", scopeLabel: null, asOfDate: "2026-10-16", planned: { percent: 60 }, actual: { percent: 61 }, variancePercentPoints: 1, condition: "on_track", ruleVersion: "v1", reason: null },
+        { scopeLevel: "project", scopeLabel: null, asOfDate: "2026-11-16", planned: { percent: 71 }, actual: { percent: 72 }, variancePercentPoints: 1, condition: "on_track", ruleVersion: "v1", reason: null },
+        { scopeLevel: "project", scopeLabel: null, asOfDate: "2026-09-16", planned: { percent: 81 }, actual: { percent: 82 }, variancePercentPoints: 1, condition: "on_track", ruleVersion: "v1", reason: null },
+        { scopeLevel: "wbs", scopeLabel: "1.1", asOfDate: null, planned: { percent: 91 }, actual: { percent: 92 }, variancePercentPoints: 1, condition: "on_track", ruleVersion: "v1", reason: null },
+        { scopeLevel: "wbs", scopeLabel: "   ", asOfDate: "2026-10-16", planned: { percent: 93 }, actual: { percent: 94 }, variancePercentPoints: 1, condition: "on_track", ruleVersion: "v1", reason: null },
+        { scopeLevel: "wbs", scopeLabel: "Electrical", asOfDate: "2026-10-16", planned: { percent: 95 }, actual: { percent: 94 }, variancePercentPoints: -1, condition: "needs_attention", ruleVersion: "v1", reason: null },
+      ],
+      reportedRag: [],
+      risks: [],
+      unidentifiedRisks: [],
+    },
+  }), options);
+  assert.match(build.sections.key_findings, /Proyek \(2026-10-16\): rencana 60%; realisasi 61%/);
+  assert.match(build.sections.key_findings, /Electrical \(2026-10-16\): rencana 95%; realisasi 94%/);
+  for (const stale of ["71%", "81%", "91%", "93%"]) {
+    assert.doesNotMatch(build.sections.key_findings, new RegExp(stale));
+  }
+
+  const empty = buildReportSections(snapshot({
+    details: {
+      milestones: [],
+      progress: [
+        { scopeLevel: "project", scopeLabel: null, asOfDate: "2026-11-16", planned: { percent: 71 }, actual: { percent: 72 }, variancePercentPoints: 1, condition: "on_track", ruleVersion: "v1", reason: null },
+      ],
+      reportedRag: [],
+      risks: [],
+      unidentifiedRisks: [],
+    },
+  }), options);
+  assert.match(empty.sections.key_findings, /Belum ada data progres tervalidasi untuk cut-off ini\./);
+});
+
+test("floating-point percent and variance render rounded, never raw IEEE-754 noise", () => {
+  assert.equal(formatReportVariance(0.08000000000000007), "0.08 pp");
+  assert.equal(formatReportVariance(2.2699999999999996), "2.27 pp");
+  assert.equal(formatReportPercent(78.33333333333334), "78.33%");
+  assert.equal(formatReportPercent(85), "85%");
+
+  const build = buildReportSections(snapshot({
+    details: {
+      milestones: [],
+      progress: [{
+        scopeLevel: "project",
+        scopeLabel: null,
+        asOfDate: "2026-10-16",
+        planned: { percent: 78.33333333333334 },
+        actual: { percent: 78.25333333333333 },
+        variancePercentPoints: 0.08000000000000007,
+        condition: "on_track",
+        ruleVersion: "v1",
+        reason: null,
+      }],
+      reportedRag: [],
+      risks: [],
+      unidentifiedRisks: [],
+    },
+  }), options);
+  assert.match(build.sections.key_findings, /selisih 0\.08 pp/);
+  assert.match(build.sections.key_findings, /rencana 78\.33%/);
+  assert.doesNotMatch(build.sections.key_findings, /0\.08000000000000007|78\.33333333333334/);
+});
+
+test("a Critical register risk is stated even when no domain is assessed critical", () => {
+  const build = buildReportSections(snapshot({
+    details: {
+      milestones: [],
+      progress: [],
+      reportedRag: [],
+      risks: [
+        {
+          canonicalId: "R-002",
+          changeType: "present",
+          current: { name: "Permit delay", status: "Open", ratingLabel: "High", sourceRef: { documentTitle: "SB05 risk register" } },
+        },
+        {
+          canonicalId: "R-001",
+          changeType: "new",
+          current: { name: "Delivery delay", status: "Open", ratingLabel: "Critical", sourceRef: { documentTitle: "SB05 risk register" } },
+        },
+      ],
+      unidentifiedRisks: [],
+    },
+  }), options);
+  assert.match(build.sections.critical_risks, /register risiko mencatat 1 risiko berperingkat Kritis/);
+  assert.doesNotMatch(build.sections.critical_risks, /Belum ada kondisi kritis/);
+  // Severity ordering: the Critical row leads the register list.
+  assert.match(
+    build.sections.critical_risks,
+    /\[SB05 risk register\] R-001: Delivery delay[\s\S]+\[SB05 risk register\] R-002: Permit delay/,
+  );
 });
 
 test("PDF and DOCX keep the pinned automatic findings, milestones, progress and risks", async () => {
@@ -204,9 +311,9 @@ test("PDF and DOCX keep the pinned automatic findings, milestones, progress and 
     await pdf.destroy();
   }
   for (const content of [docx, pdfText.join(" ").replace(/\s+/g, " ")]) {
-    assert.match(content, /Project Condition[\s\S]+Key Findings/);
-    assert.match(content, /Handover sign-off: baseline not reported; current 2026-10-20/);
-    assert.match(content, /Electrical \(2026-10-16\): planned 85%; actual 0%; computed Unassessed/);
+    assert.match(content, /Kondisi Proyek[\s\S]+Temuan Utama/);
+    assert.match(content, /Handover sign-off: target tidak tercatat; realisasi\/proyeksi 2026-10-20/);
+    assert.match(content, /Electrical \(2026-10-16\): rencana 85%; realisasi 0%; status Belum dinilai/);
     assert.match(content, /2026-10-16\): Amber/);
     assert.doesNotMatch(content, /Old status/);
     assert.equal((content.match(/\[SB0[1-6](?: risk register)?\] R-00[1-7]:/g) ?? []).length, 19);
@@ -214,6 +321,9 @@ test("PDF and DOCX keep the pinned automatic findings, milestones, progress and 
       new Set([...content.matchAll(/\[(SB0[1-6])(?: risk register)?\] R-001:/g)].map((match) => match[1])),
       new Set(["SB01", "SB02", "SB03", "SB04", "SB05", "SB06"]),
     );
-    assert.match(content, /\[SB05 risk register\] R-001: Delivery delay; status: Open; rating: Critical/);
+    assert.match(content, /\[SB05 risk register\] R-001: Delivery delay; status: Open; peringkat: Critical/);
   }
+  assert.match(docx, /Lampiran Ringkasan Bukti/);
+  assert.match(docx, /Dokumen snapshot/);
+  assert.match(pdfText.join(" ").replace(/\s+/g, " "), /Laporan Pemantauan & Jaminan Mutu Proyek/);
 });

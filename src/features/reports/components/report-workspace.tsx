@@ -10,9 +10,17 @@ import {
   markReportReviewed,
   saveReportEdits,
 } from "@/features/reports/actions/report-actions";
-import { audiences, detailLevels } from "@/features/reports/lib/constants";
+import {
+  audienceLabels,
+  audiences,
+  detailLevelLabels,
+  detailLevels,
+  reviewStateLabels,
+  type ReviewState,
+} from "@/features/reports/lib/constants";
 import {
   conditionLabel,
+  reportDomainLabel,
   snapshotFromManifest,
   type ReportSectionKey,
 } from "@/features/reports/lib/snapshot";
@@ -23,6 +31,7 @@ import type {
 } from "@/features/reports/lib/queries";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Notice } from "@/components/ui/notice";
 import { StatusPill } from "@/components/ui/status-pill";
 
 const sectionMeta: Record<ReportSectionKey, { label: string; help: string }> = {
@@ -90,41 +99,38 @@ export function ReportWorkspace({
     );
   }
 
+  const latestSnapshot =
+    snapshots.find((snapshot) => snapshot.snapshotId === latestSnapshotId) ?? null;
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {newerSnapshotAvailable && (
-        <section
-          className="rounded-2xl border border-ui-border bg-plan-track p-4 text-ink-muted"
-          role="status"
-        >
-          <p className="text-sm leading-6">
-            Snapshot asesmen yang lebih baru sudah terbit. Draf di bawah tetap
-            dipin ke snapshot saat dibuat dan isinya tidak berubah. Buat draf
-            baru dari snapshot terbaru bila ingin merevisi.
+        <Notice tone="neutral" title="Snapshot asesmen yang lebih baru sudah terbit">
+          <p className="mt-0.5">
+            Draf di bawah tetap terpin ke snapshot saat dibuat dan isinya tidak
+            berubah. Buat draf baru dari snapshot terbaru bila ingin merevisi.
           </p>
-        </section>
+        </Notice>
       )}
 
       {!canManage && (
-        <section className="flex items-start gap-3 rounded-2xl border border-ui-border bg-surface p-4 text-ink-muted">
-          <Lock className="mt-0.5 h-4 w-4" />
-          <p className="text-sm leading-6">
-            Peran Anda hanya dapat membaca laporan. Membuat, mengubah,
-            menyetujui, dan mengekspor laporan terbatas pada peran pengelola
-            proyek.
+        <Notice tone="neutral" icon={Lock} title="Akses baca saja">
+          <p className="mt-0.5">
+            Peran Anda hanya dapat membaca laporan. Membuat, mengubah, menyetujui,
+            dan mengekspor laporan terbatas pada peran pengelola proyek.
           </p>
-        </section>
+        </Notice>
       )}
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(300px,0.7fr)]">
-        <section className="rounded-2xl border border-ui-border bg-surface p-5 shadow-sm md:p-6">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.3fr)_minmax(300px,0.7fr)]">
+        <section className="min-w-0 rounded-xl border border-ui-border bg-surface p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ui-border pb-4">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-brand">
-                Laporan manajemen
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted">
+                {preview ? "Draf terpilih" : "Belum ada draf"}
               </p>
-              <h2 className="mt-1 text-2xl font-semibold text-ink">{projectName}</h2>
-              <p className="mt-1 text-sm text-ink-muted">
+              <h2 className="mt-1 text-balance text-xl font-semibold text-ink">{projectName}</h2>
+              <p className="mt-1 text-sm leading-5 text-ink-muted">
                 Tinjau redaksi sebelum menyetujui dan mengekspor.
               </p>
             </div>
@@ -134,7 +140,11 @@ export function ReportWorkspace({
           </div>
 
           {preview ? (
-            <SnapshotIdentity preview={preview} isLatest={preview.snapshotId === latestSnapshotId} />
+            <SnapshotIdentity
+              preview={preview}
+              isLatest={preview.snapshotId === latestSnapshotId}
+              latestCutoff={latestSnapshot?.cutoff ?? null}
+            />
           ) : null}
 
           {preview && currentSections ? (
@@ -167,53 +177,63 @@ export function ReportWorkspace({
           )}
         </section>
 
-        <aside className="space-y-5">
+        <aside className="min-w-0 space-y-4">
           {canManage && snapshots.length > 0 && (
             <form
               action={generateReportPreview}
-              className="rounded-2xl border border-ui-border bg-surface p-5 shadow-sm"
+              className="min-w-0 rounded-xl border border-ui-border bg-surface p-4 sm:p-5"
             >
               <input type="hidden" name="projectId" value={projectId} />
-              <h2 className="text-lg font-semibold text-ink">Opsi laporan</h2>
-              <div className="mt-4 grid gap-4">
-                <label className="grid gap-1.5 text-sm font-medium text-ink">
+              <h2 className="text-base font-semibold text-ink">Opsi laporan</h2>
+              <div className="mt-4 grid min-w-0 gap-4">
+                <label className="grid min-w-0 gap-1.5 text-sm font-medium text-ink">
                   Snapshot
                   <select
                     name="snapshotId"
                     defaultValue={latestSnapshotId ?? snapshots[0].snapshotId}
-                    className="h-10 rounded-md border border-ui-border bg-surface px-3 text-sm text-ink shadow-sm"
+                    className="h-10 w-full min-w-0 max-w-full rounded-md border border-ui-border bg-surface px-3 text-base text-ink sm:text-sm"
                   >
                     {snapshots.map((snapshot) => (
                       <option key={snapshot.snapshotId} value={snapshot.snapshotId}>
-                        {snapshot.reportingPeriod} · cut-off {snapshot.cutoff} · {snapshot.reviewId ? "Tinjauan" : "Asesmen otomatis"}
+                        {[
+                          snapshotDateLabel(snapshot.cutoff),
+                          snapshot.reviewId ? "Tinjauan" : "Asesmen otomatis",
+                        ].join(" · ")}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-xs font-normal leading-5 text-ink-muted">
+                    Tanggal cut-off · sumber. Snapshot terbaru dipilih secara default.
+                  </span>
+                </label>
+                <label className="grid min-w-0 gap-1.5 text-sm font-medium text-ink">
+                  Audiens
+                  <select
+                    name="audience"
+                    className="h-10 w-full min-w-0 max-w-full rounded-md border border-ui-border bg-surface px-3 text-base text-ink sm:text-sm"
+                  >
+                    {audiences.map((audience) => (
+                      <option key={audience} value={audience}>
+                        {audienceLabels[audience]}
                       </option>
                     ))}
                   </select>
                 </label>
-                <label className="grid gap-1.5 text-sm font-medium text-ink">
-                  Audiens
-                  <select
-                    name="audience"
-                    className="h-10 rounded-md border border-ui-border bg-surface px-3 text-sm text-ink shadow-sm"
-                  >
-                    {audiences.map((audience) => (
-                      <option key={audience}>{audience}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="grid gap-1.5 text-sm font-medium text-ink">
+                <label className="grid min-w-0 gap-1.5 text-sm font-medium text-ink">
                   Tingkat detail
                   <select
                     name="detailLevel"
                     defaultValue="Standard"
-                    className="h-10 rounded-md border border-ui-border bg-surface px-3 text-sm text-ink shadow-sm"
+                    className="h-10 w-full min-w-0 max-w-full rounded-md border border-ui-border bg-surface px-3 text-base text-ink sm:text-sm"
                   >
                     {detailLevels.map((level) => (
-                      <option key={level}>{level}</option>
+                      <option key={level} value={level}>
+                        {detailLevelLabels[level]}
+                      </option>
                     ))}
                   </select>
                 </label>
-                <Button type="submit" className="bg-brand text-brand-foreground hover:bg-brand/90">
+                <Button type="submit" className="w-full bg-brand text-brand-foreground hover:bg-brand/90">
                   <Sparkles className="h-4 w-4" />
                   Buat draf dari snapshot
                 </Button>
@@ -222,13 +242,13 @@ export function ReportWorkspace({
           )}
 
           {canManage && (
-            <section className="rounded-2xl border border-ui-border bg-surface p-5 shadow-sm">
-              <h2 className="font-semibold text-ink">Setujui dan buat berkas</h2>
+            <section className="rounded-xl border border-ui-border bg-surface p-4 sm:p-5">
+              <h2 className="text-base font-semibold text-ink">Setujui dan buat berkas</h2>
               <p className="mt-1 text-sm leading-6 text-ink-muted">
                 Setujui redaksi, buat format yang diminta, lalu unduh dari
                 Unduhan terbaru.
               </p>
-              <div className="mt-4 grid gap-2">
+              <div className="mt-4 grid min-w-0 gap-2">
                 <form action={automatic ? approveAutomaticReport : markReportReviewed}>
                   <input type="hidden" name="projectId" value={projectId} />
                   <input type="hidden" name="previewId" value={preview?.id ?? ""} />
@@ -274,30 +294,52 @@ export function ReportWorkspace({
 function SnapshotIdentity({
   preview,
   isLatest,
+  latestCutoff,
 }: {
   preview: ReportPreview;
   isLatest: boolean;
+  latestCutoff: string | null;
 }) {
   return (
-    <dl className="mt-4 grid gap-2 rounded-xl bg-base px-4 py-3 text-sm sm:grid-cols-3">
-      <div>
-        <dt className="text-xs uppercase tracking-wide text-ink-muted">Periode cut-off</dt>
-        <dd className="mt-0.5 font-medium text-ink">{preview.snapshotCutoff ?? "tidak tercatat"}</dd>
-      </div>
-      <div>
-        <dt className="text-xs uppercase tracking-wide text-ink-muted">Versi snapshot</dt>
-        <dd className="mt-0.5 break-all font-mono text-xs text-ink">
-          {preview.snapshotVersion ?? "tidak tercatat"}
+    <dl className="mt-4 grid gap-3 rounded-lg border border-ui-border bg-base/60 px-3.5 py-3 text-sm sm:grid-cols-3">
+      <div className="min-w-0">
+        <dt className="text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
+          Snapshot draf
+        </dt>
+        <dd className="mt-0.5 font-medium tabular-nums text-ink">
+          {snapshotDateLabel(preview.snapshotCutoff)}
+        </dd>
+        <dd className="text-xs text-ink-muted">
+          {preview.snapshotId?.startsWith("assessment:") ? "Asesmen otomatis" : "Tinjauan"}
         </dd>
       </div>
-      <div>
-        <dt className="text-xs uppercase tracking-wide text-ink-muted">Status</dt>
+      <div className="min-w-0">
+        <dt className="text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
+          Versi snapshot
+        </dt>
+        <dd
+          className="mt-0.5 font-mono text-xs tabular-nums text-ink"
+          title={preview.snapshotVersion ?? undefined}
+        >
+          {snapshotVersionLabel(preview.snapshotVersion)}
+        </dd>
+      </div>
+      <div className="min-w-0">
+        <dt className="text-[11px] font-medium uppercase tracking-[0.06em] text-ink-muted">
+          Status snapshot
+        </dt>
         <dd className="mt-0.5">
           <StatusPill tone={isLatest ? "ok" : "warn"} dot>
             {isLatest ? "Snapshot terbaru" : "Snapshot historis"}
           </StatusPill>
         </dd>
       </div>
+      {!isLatest && latestCutoff ? (
+        <div className="text-pretty text-xs leading-5 text-ink-muted sm:col-span-3">
+          Snapshot terbaru tersedia untuk cut-off {snapshotDateLabel(latestCutoff)}. Draf
+          ini tetap memakai snapshot saat dibuat.
+        </div>
+      ) : null}
     </dl>
   );
 }
@@ -316,14 +358,14 @@ function PreviewSection({
   readOnly: boolean;
 }) {
   return (
-    <label className="grid gap-2 rounded-xl border border-ui-border bg-surface p-4">
+    <label className="grid min-w-0 gap-2 rounded-xl border border-ui-border bg-surface p-4">
       <span className="font-semibold text-ink">{title}</span>
       <span className="text-xs leading-5 text-ink-muted">{help}</span>
       <textarea
         name={name}
         defaultValue={value ?? ""}
         readOnly={readOnly}
-        className="min-h-32 rounded-lg border border-ui-border bg-base p-3 text-sm leading-6 text-ink outline-none focus:border-brand focus:bg-surface focus:ring-2 focus:ring-brand/20 read-only:text-ink-muted"
+        className="min-h-32 w-full min-w-0 resize-y rounded-lg border border-ui-border bg-base p-3 text-base leading-6 text-ink outline-none focus:border-brand focus:bg-surface focus:ring-2 focus:ring-brand/20 read-only:text-ink-muted sm:text-sm"
       />
     </label>
   );
@@ -364,7 +406,7 @@ function ExportButton({
 function SnapshotSource({ preview }: { preview: ReportPreview | null }) {
   const snapshot = snapshotFromManifest(preview?.snapshotManifest);
   return (
-    <details className="min-w-0 rounded-2xl border border-ui-border bg-surface p-5 shadow-sm">
+    <details className="min-w-0 rounded-xl border border-ui-border bg-surface p-4 sm:p-5">
       <summary className="cursor-pointer font-semibold text-ink">
         Sumber dan keterbatasan snapshot
       </summary>
@@ -373,24 +415,24 @@ function SnapshotSource({ preview }: { preview: ReportPreview | null }) {
           <dl className="grid grid-cols-2 gap-2">
             <div className="rounded-xl bg-base px-3 py-3">
               <dt className="text-xs text-ink-muted">Bukti dalam snapshot</dt>
-              <dd className="mt-1 text-xl font-semibold text-ink">{snapshot.evidenceCount}</dd>
+              <dd className="mt-1 text-xl font-semibold tabular-nums text-ink">{snapshot.evidenceCount}</dd>
             </div>
             <div className="rounded-xl bg-base px-3 py-3">
               <dt className="text-xs text-ink-muted">Gap bukti</dt>
-              <dd className="mt-1 text-xl font-semibold text-ink">{snapshot.gaps.length}</dd>
+              <dd className="mt-1 text-xl font-semibold tabular-nums text-ink">{snapshot.gaps.length}</dd>
             </div>
           </dl>
           <ul className="grid gap-2">
             {snapshot.values.map((value) => (
               <li key={value.domain} className="rounded-xl bg-base px-3 py-2 text-sm text-ink">
-                <span className="font-medium capitalize">{value.domain}</span>
+                <span className="font-medium">{reportDomainLabel(value.domain)}</span>
                 <span className="text-ink-muted"> · {conditionLabel(value.condition)}</span>
                 <span className="mt-0.5 block text-ink-muted">{value.headline}</span>
               </li>
             ))}
             {snapshot.gaps.map((gap) => (
               <li key={`gap-${gap.domain}`} className="rounded-xl bg-plan-track px-3 py-2 text-sm text-ink">
-                <span className="font-medium capitalize">{gap.domain}</span>
+                <span className="font-medium">{reportDomainLabel(gap.domain)}</span>
                 <span className="text-ink-muted"> · {conditionLabel("more_evidence_required")}</span>
                 <span className="mt-0.5 block text-ink-muted">{gap.reason}</span>
               </li>
@@ -413,7 +455,7 @@ function SnapshotSource({ preview }: { preview: ReportPreview | null }) {
 
 function ReportProvenance({ preview }: { preview: ReportPreview | null }) {
   return (
-    <details className="rounded-2xl border border-ui-border bg-surface p-5 shadow-sm">
+    <details className="rounded-xl border border-ui-border bg-surface p-4 sm:p-5">
       <summary className="cursor-pointer font-semibold text-ink">
         Keterlacakan teknis
       </summary>
@@ -421,7 +463,7 @@ function ReportProvenance({ preview }: { preview: ReportPreview | null }) {
         Gunakan ini saat auditor perlu melacak laporan kembali ke catatan yang
         tersimpan.
       </p>
-      <div className="mt-4 grid gap-2">
+      <div className="mt-4 grid min-w-0 gap-2">
         {preview?.provenance.length ? (
           preview.provenance.map((item) => (
             <div key={`${item.label}-${item.source}`} className="rounded-xl bg-base px-3 py-3">
@@ -433,10 +475,10 @@ function ReportProvenance({ preview }: { preview: ReportPreview | null }) {
               </p>
               <p className="mt-1 break-all font-mono text-xs text-ink-muted">{item.source}</p>
               {item.documentId ? (
-                <p className="mt-1 break-all font-mono text-xs text-ink-muted">
+                <p className="mt-1 break-all font-mono text-xs tabular-nums text-ink-muted">
                   {item.contentHash
-                    ? `source version ${item.contentHash.slice(0, 12)} (${item.parserVersion ?? "parser not recorded"})`
-                    : "source version not recorded"}
+                    ? `versi sumber #${item.contentHash.slice(0, 12)} (${item.parserVersion ?? "parser tidak tercatat"})`
+                    : "versi sumber tidak tercatat"}
                 </p>
               ) : null}
             </div>
@@ -461,13 +503,13 @@ function DraftHistory({
   selectedId: string | null;
 }) {
   return (
-    <section className="min-w-0 rounded-2xl border border-ui-border bg-surface p-5 shadow-sm">
+    <section className="min-w-0 rounded-xl border border-ui-border bg-surface p-4 sm:p-5">
       <h2 className="font-semibold text-ink">Riwayat draf</h2>
       <p className="mt-1 text-sm leading-6 text-ink-muted">
         Setiap draf menyimpan snapshot asalnya; draf lama tidak berubah saat
         asesmen terbaru terbit.
       </p>
-      <div className="mt-4 grid gap-2">
+      <div className="mt-4 grid min-w-0 gap-2">
         {previews.length === 0 ? (
           <p className="rounded-xl bg-base p-4 text-sm text-ink-muted">
             Belum ada draf laporan.
@@ -477,20 +519,25 @@ function DraftHistory({
             <Link
               key={item.id}
               href={`/app/projects/${projectId}/reports?preview=${item.id}`}
-              className={`flex flex-col gap-1 rounded-xl border p-3 text-sm sm:flex-row sm:items-center sm:justify-between ${
-                item.id === selectedId ? "border-brand bg-plan-track" : "border-ui-border"
+              className={`flex min-w-0 flex-col gap-1 rounded-xl border p-3 text-sm ${
+                item.id === selectedId ? "border-brand/40 bg-brand-soft/40" : "border-ui-border"
               }`}
             >
               <span className="min-w-0">
                 <span className="block font-medium text-ink">
-                  {item.reportingPeriod} · cut-off {item.snapshotCutoff ?? "tidak tercatat"}
+                  {snapshotDateLabel(item.snapshotCutoff)} ·{" "}
+                  {item.snapshotId?.startsWith("assessment:") ? "Asesmen otomatis" : "Tinjauan"}
                 </span>
-                <span className="mt-0.5 block break-all font-mono text-xs text-ink-muted">
-                  {item.snapshotVersion ?? "versi tidak tercatat"}
+                <span
+                  className="mt-0.5 block break-all font-mono text-xs tabular-nums text-ink-muted"
+                  title={item.snapshotVersion ?? undefined}
+                >
+                  Versi {snapshotVersionLabel(item.snapshotVersion)}
                 </span>
               </span>
-              <span className="text-xs text-ink-muted">
-                {item.reviewState} · {formatExportDate(item.createdAt)}
+              <span className="text-xs tabular-nums text-ink-muted">
+                {reviewStateLabels[item.reviewState as ReviewState] ?? item.reviewState} ·{" "}
+                {formatExportDate(item.createdAt)}
               </span>
             </Link>
           ))
@@ -502,9 +549,9 @@ function DraftHistory({
 
 function ExportHistory({ exports }: { exports: ReportExport[] }) {
   return (
-    <section className="min-w-0 rounded-2xl border border-ui-border bg-surface p-5 shadow-sm">
+    <section className="min-w-0 rounded-xl border border-ui-border bg-surface p-4 sm:p-5">
       <h2 className="font-semibold text-ink">Unduhan terbaru</h2>
-      <div className="mt-4 grid gap-2">
+      <div className="mt-4 grid min-w-0 gap-2">
         {exports.length === 0 ? (
           <p className="rounded-xl bg-base p-4 text-sm text-ink-muted">
             Laporan yang diunduh akan muncul di sini.
@@ -513,17 +560,17 @@ function ExportHistory({ exports }: { exports: ReportExport[] }) {
           exports.map((item) => (
             <div
               key={item.id}
-              className="flex flex-col gap-3 rounded-xl border border-ui-border p-3 sm:flex-row sm:items-center sm:justify-between"
+              className="flex min-w-0 flex-col gap-3 rounded-xl border border-ui-border p-3 sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="min-w-0">
-                <p className="break-all text-sm font-medium text-ink sm:truncate">{item.fileName}</p>
-                <p className="mt-1 text-xs text-ink-muted">
+                <p className="break-all text-sm font-medium text-ink sm:truncate" title={item.fileName}>{item.fileName}</p>
+                <p className="mt-1 text-xs tabular-nums text-ink-muted">
                   {item.format.toUpperCase()} · {formatFileSize(item.fileSize)} ·{" "}
                   {formatExportDate(item.createdAt)}
                 </p>
               </div>
               {item.downloadUrl ? (
-                <Button asChild size="sm" variant="outline" className="bg-surface text-ink">
+                <Button asChild size="sm" variant="outline" className="shrink-0 bg-surface text-ink">
                   <Link href={item.downloadUrl}>Unduh</Link>
                 </Button>
               ) : (
@@ -537,6 +584,23 @@ function ExportHistory({ exports }: { exports: ReportExport[] }) {
   );
 }
 
+const snapshotDateFormatter = new Intl.DateTimeFormat("id-ID", {
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+  year: "numeric",
+});
+
+function snapshotDateLabel(value: string | null) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "tidak tercatat";
+  return snapshotDateFormatter.format(new Date(`${value}T00:00:00Z`));
+}
+
+function snapshotVersionLabel(value: string | null) {
+  if (!value) return "tidak tercatat";
+  return `#${value.replace(/^assessment:/, "").slice(0, 8)}`;
+}
+
 function formatFileSize(size: number) {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
@@ -544,7 +608,7 @@ function formatFileSize(size: number) {
 }
 
 function formatExportDate(value: string) {
-  return new Intl.DateTimeFormat("en-GB", {
+  return new Intl.DateTimeFormat("id-ID", {
     day: "2-digit",
     month: "short",
     timeZone: "UTC",
