@@ -47,7 +47,7 @@ export async function getProjectMembersWorkspace(projectId: string) {
   const members = ((rows ?? []) as unknown as ProjectMemberRow[]).map((row) => ({
     id: row.id,
     userId: row.user_id,
-    email: usersById.get(row.user_id)?.email ?? "Unknown email",
+    email: usersById.get(row.user_id)?.email ?? "Email tidak diketahui",
     fullName: row.profiles?.full_name ?? null,
     role: row.role,
     roleLabel: roleLabels[row.role],

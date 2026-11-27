@@ -18,7 +18,7 @@ export function DeleteProjectButton({
       onSubmit={(event) => {
         if (
           !window.confirm(
-            `Delete "${projectName}" and all of its evidence, reports, and analysis?`,
+            `Hapus proyek "${projectName}" beserta seluruh bukti, laporan, dan hasil analisisnya? Tindakan ini tidak dapat dibatalkan.`,
           )
         ) {
           event.preventDefault();
@@ -31,8 +31,8 @@ export function DeleteProjectButton({
         variant="outline"
         className="h-9 border-status-critical px-3 text-status-critical-text hover:bg-status-critical-bg hover:text-status-critical-text"
       >
-        <Trash2 className="mr-2 h-4 w-4" />
-        Delete
+        <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />
+        Hapus proyek
       </Button>
     </form>
   );

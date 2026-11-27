@@ -25,19 +25,23 @@ export async function addProjectMember(
   const role = String(formData.get("role") ?? "");
 
   if (!projectId || !email || !isProjectRole(role)) {
-    return { ok: false, message: "Add an email and valid project role." };
+    return { ok: false, message: "Masukkan email dan peran proyek yang valid." };
   }
 
   const { membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) {
-    return { ok: false, message: "Your role cannot manage project members." };
+    return {
+      ok: false,
+      message: "Peran Anda tidak memiliki izin untuk mengelola anggota proyek.",
+    };
   }
 
   const authUser = await findAuthUserByEmail(email);
   if (!authUser) {
     return {
       ok: false,
-      message: "No Supabase auth user exists for that email. Ask them to sign up first.",
+      message:
+        "Belum ada akun terdaftar untuk email tersebut. Minta pengguna mendaftar terlebih dahulu.",
     };
   }
 
@@ -71,7 +75,10 @@ export async function addProjectMember(
   revalidatePath(`/app/projects/${projectId}/members`);
   revalidatePath(`/app/projects`);
 
-  return { ok: true, message: `${authUser.email ?? email} is now a project member.` };
+  return {
+    ok: true,
+    message: `${authUser.email ?? email} berhasil ditambahkan sebagai anggota proyek.`,
+  };
 }
 
 export async function updateProjectMemberRole(formData: FormData) {

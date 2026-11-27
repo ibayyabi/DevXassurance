@@ -10,7 +10,7 @@ import { createServiceRoleClient } from "@/lib/supabase/service-role";
 export async function createProject(formData: FormData) {
   const projectName = String(formData.get("projectName") ?? "").trim();
   const organizationName =
-    String(formData.get("organizationName") ?? "").trim() || "Project Assurance Workspace";
+    String(formData.get("organizationName") ?? "").trim() || "Ruang Kerja Penjaminan Proyek";
 
   if (!projectName) return;
 

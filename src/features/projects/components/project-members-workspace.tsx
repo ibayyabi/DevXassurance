@@ -3,6 +3,12 @@
 import { useActionState } from "react";
 import { ShieldCheck, UserMinus, UserPlus, Users } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Input } from "@/components/ui/input";
+import { Notice } from "@/components/ui/notice";
+import { SectionCard } from "@/components/ui/section-card";
+import { MetaPill } from "@/components/ui/status-pill";
 import {
   addProjectMember,
   removeProjectMember,
@@ -11,10 +17,6 @@ import {
 } from "@/features/projects/actions/member-actions";
 import type { ProjectMember } from "@/features/projects/lib/members";
 import { projectRoles, roleLabels } from "@/features/projects/lib/roles";
-import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
-import { Input } from "@/components/ui/input";
-import { MetaPill } from "@/components/ui/status-pill";
 
 const initialState: MemberActionState = {
   ok: false,
@@ -33,40 +35,32 @@ export function ProjectMembersWorkspace({
   const [state, formAction, pending] = useActionState(addProjectMember, initialState);
 
   return (
-    <div className="grid gap-5 lg:grid-cols-[0.85fr_1.4fr]">
-      <section className="rounded-2xl border border-ui-border bg-surface p-5 shadow-sm">
-        <div className="flex items-start gap-3">
-          <span className="rounded-xl bg-plan-track p-2.5 text-ink-muted">
-            <UserPlus className="h-5 w-5" />
-          </span>
-          <div>
-            <h2 className="font-semibold text-ink">Tambah Anggota Proyek</h2>
-            <p className="mt-1 text-sm leading-6 text-ink-muted">
-              Tambahkan pengguna yang sudah memiliki akun Supabase Auth, lalu
-              tetapkan peran proyeknya.
-            </p>
-          </div>
-        </div>
-
-        <form action={formAction} className="mt-5 grid gap-4">
+    <div className="grid gap-5 lg:grid-cols-[0.85fr_1.4fr] lg:items-start">
+      <SectionCard
+        icon={UserPlus}
+        iconTone="brand"
+        title="Tambah anggota proyek"
+        subtitle="Tambahkan pengguna yang sudah memiliki akun terdaftar, lalu tetapkan peran proyeknya."
+      >
+        <form action={formAction} className="grid gap-4">
           <input type="hidden" name="projectId" value={projectId} />
-          <label className="text-sm font-medium text-ink-muted">
+          <label className="text-sm font-medium text-ink">
             Email
             <Input
               name="email"
               type="email"
-              placeholder="member@example.com"
+              placeholder="nama@perusahaan.com"
               disabled={!canManageMembers || pending}
               required
-              className="mt-1"
+              className="mt-1.5"
             />
           </label>
-          <label className="text-sm font-medium text-ink-muted">
+          <label className="text-sm font-medium text-ink">
             Peran
             <select
               name="role"
               disabled={!canManageMembers || pending}
-              className="mt-1 h-9 w-full rounded-md border border-ui-border bg-surface px-3 text-sm shadow-sm disabled:opacity-50"
+              className="mt-1.5 h-9 w-full rounded-md border border-ui-border bg-surface px-3 text-sm text-ink disabled:opacity-50"
               defaultValue="project_manager"
             >
               {projectRoles.map((role) => (
@@ -81,60 +75,58 @@ export function ProjectMembersWorkspace({
             disabled={!canManageMembers || pending}
             className="bg-brand text-brand-foreground hover:bg-brand/90"
           >
-            <UserPlus className="h-4 w-4" />
-            {pending ? "Menambahkan..." : "Tambah Anggota"}
+            <UserPlus className="h-4 w-4" aria-hidden="true" />
+            {pending ? "Menambahkan..." : "Tambah anggota"}
           </Button>
+
           {!canManageMembers && (
-            <p className="rounded-md bg-base p-3 text-sm text-ink-muted">
-              Peran Anda dapat melihat anggota tetapi tidak dapat mengelola akses.
-            </p>
+            <Notice tone="neutral" title="Akses hanya-baca">
+              Peran Anda dapat melihat daftar anggota tetapi tidak dapat mengelola akses.
+            </Notice>
           )}
+
           {state.message && (
             <p
               className={
                 state.ok
-                  ? "rounded-md bg-status-ok-bg p-3 text-sm text-status-ok-text"
-                  : "rounded-md bg-status-critical-bg p-3 text-sm text-status-critical-text"
+                  ? "rounded-lg border border-status-ok/30 bg-status-ok-bg/60 px-3.5 py-2.5 text-sm text-status-ok-text"
+                  : "rounded-lg border border-status-critical/35 bg-status-critical-bg/60 px-3.5 py-2.5 text-sm text-status-critical-text"
               }
             >
               {state.message}
             </p>
           )}
         </form>
-      </section>
+      </SectionCard>
 
-      <section className="rounded-2xl border border-ui-border bg-surface p-5 shadow-sm">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="font-semibold text-ink">Anggota Proyek</h2>
-            <p className="mt-1 text-sm text-ink-muted">
-              {members.length} anggota aktif
-            </p>
-          </div>
-          <span className="rounded-xl bg-base p-2.5 text-ink-muted">
-            <Users className="h-5 w-5" />
-          </span>
-        </div>
-
-        <div className="mt-5 grid gap-3">
-          {members.length === 0 ? (
+      <SectionCard
+        icon={Users}
+        title="Anggota proyek"
+        subtitle="Daftar pengguna yang memiliki akses ke ruang kerja proyek ini."
+        aside={<MetaPill className="tabular-nums">{members.length} anggota aktif</MetaPill>}
+        bodyClassName="!p-0"
+      >
+        {members.length === 0 ? (
+          <div className="p-4 sm:p-5">
             <EmptyState
               icon={Users}
               title="Belum ada anggota proyek"
               description="Anggota proyek yang ditambahkan akan muncul di sini."
             />
-          ) : (
-            members.map((member) => (
+          </div>
+        ) : (
+          <div className="divide-y divide-ui-border">
+            {members.map((member) => (
               <MemberRow
                 key={member.id}
                 projectId={projectId}
                 member={member}
                 canManageMembers={canManageMembers}
               />
-            ))
-          )}
-        </div>
-      </section>
+            ))}
+          </div>
+        )}
+      </SectionCard>
     </div>
   );
 }
@@ -148,20 +140,25 @@ function MemberRow({
   member: ProjectMember;
   canManageMembers: boolean;
 }) {
+  const displayName = member.fullName || member.email;
+  const showEmailSeparately = Boolean(
+    member.fullName && member.fullName !== member.email,
+  );
+
   return (
-    <div className="rounded-2xl border border-ui-border p-4">
+    <div className="px-4 py-4 sm:px-5">
       <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="truncate font-medium text-ink">
-              {member.fullName ?? member.email}
-            </p>
+            <p className="truncate font-medium text-ink">{displayName}</p>
             {member.isCurrentUser && <MetaPill>Anda</MetaPill>}
           </div>
-          <p className="mt-1 text-sm text-ink-muted">{member.email}</p>
-          <p className="mt-1 flex items-center gap-1 text-xs text-ink-muted">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Peran saat ini: {member.roleLabel}
+          {showEmailSeparately && (
+            <p className="mt-0.5 truncate text-sm text-ink-muted">{member.email}</p>
+          )}
+          <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-muted">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Peran saat ini: {member.roleLabel}</span>
           </p>
         </div>
 
@@ -173,7 +170,8 @@ function MemberRow({
               name="role"
               defaultValue={member.role}
               disabled={!canManageMembers}
-              className="h-9 min-w-44 rounded-md border border-ui-border bg-surface px-3 text-sm shadow-sm disabled:opacity-50"
+              aria-label={`Peran untuk ${member.email}`}
+              className="h-9 min-w-44 rounded-md border border-ui-border bg-surface px-3 text-sm text-ink disabled:opacity-50"
             >
               {projectRoles.map((role) => (
                 <option key={role} value={role}>
@@ -196,7 +194,7 @@ function MemberRow({
               disabled={!canManageMembers || member.isCurrentUser}
               aria-label={`Hapus ${member.email}`}
             >
-              <UserMinus className="h-4 w-4" />
+              <UserMinus className="h-4 w-4" aria-hidden="true" />
               Hapus
             </Button>
           </form>
