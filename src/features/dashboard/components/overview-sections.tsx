@@ -188,21 +188,23 @@ export function OverviewWarnings({
     ...freshness,
   ].filter((message): message is string => message !== null);
 
+  if (topMessages.length === 0 && coverage.length === 0) {
+    return null;
+  }
+
   return (
     <section
-      aria-label="Peringatan bukti dan kesegaran analisis"
+      aria-label="Peringatan bukti dan pembaruan analisis"
       aria-roledescription="Peringatan"
       className="rounded-xl border border-status-warn bg-status-warn-bg p-4 text-sm text-status-warn-text"
     >
       <h2 className="font-semibold">Peringatan bukti</h2>
-      {topMessages.length > 0 ? (
+      {topMessages.length > 0 && (
         <ul className="mt-2 list-disc space-y-1 pl-5 leading-6">
           {topMessages.map((message) => (
             <li key={message}>{message}</li>
           ))}
         </ul>
-      ) : (
-        <p className="mt-1 text-sm">Tidak ada peringatan kesegaran atau kegagalan analisis.</p>
       )}
 
       {coverage.length > 0 ? (
@@ -477,7 +479,7 @@ export function ProgressOverviewSection({
       )}
 
       <div className="mt-5">
-        <h3 className="text-sm font-semibold text-ink">Status hitungan (aturan proyek)</h3>
+        <h3 className="text-sm font-semibold text-ink">Status hitungan progres</h3>
         {gated ? (
           <p className="mt-1 rounded-md bg-plan-track px-2 py-1 text-xs leading-5 text-ink-muted">
             Status hitungan belum mutakhir. Jalankan analisis ulang sebelum memakai status ini.
@@ -486,7 +488,7 @@ export function ProgressOverviewSection({
           <>
             <p className="mt-1 text-xs leading-5 text-ink-muted">
               {ruleNote ??
-                "Belum ada aturan ambang yang disetujui dan berversi untuk proyek ini — status hitungan belum dinilai."}
+                "Belum ada aturan proyek yang disetujui; status hitungan memakai ambang default PMO (−5 pp perlu perhatian, −10 pp kritis), bukan persetujuan proyek."}
               {rule?.note ? ` — ${rule.note}` : ""}
             </p>
             {statuses.length === 0 ? (

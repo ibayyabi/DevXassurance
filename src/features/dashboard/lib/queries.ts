@@ -119,6 +119,7 @@ export type AutomaticSnapshotState = {
     riskSummary: {
       total: number;
       open: number;
+      inProgress: number;
       newCount: number;
       closedCount: number;
       ratingChangedCount: number;
@@ -298,6 +299,14 @@ function isRiskOpenStatus(status: string | null): boolean {
   const normalized = status.toLocaleLowerCase();
   if (isRiskClosedStatus(status)) return false;
   return /\b(?:open|active|ongoing|unmitigated|terbuka|aktif|berjalan)\b/iu.test(normalized);
+}
+
+function isRiskInProgressStatus(status: string | null): boolean {
+  if (!status) return false;
+  if (isRiskClosedStatus(status) || isRiskOpenStatus(status)) return false;
+  return /\b(?:in[\s_-]?progress|sedang[\s_-]?berjalan|sedang[\s_-]?ditangani|ditangani|mitigating)\b/iu.test(
+    status.toLocaleLowerCase(),
+  );
 }
 
 function sourceLocationLabel(location: NonNullable<RawValueSourceRef>["sourceLocation"]): string | null {
@@ -484,6 +493,13 @@ function mapRiskSummary(
   const openUnidentified = unidentifiedCurrent.filter((entry) =>
     isRiskOpenStatus(textOrNull(entry.snapshot?.status)),
   ).length;
+  const inProgressFindings = findings.filter((item) => {
+    const status = textOrNull(item.current?.status);
+    return item.current && isRiskInProgressStatus(status);
+  }).length;
+  const inProgressUnidentified = unidentifiedCurrent.filter((entry) =>
+    isRiskInProgressStatus(textOrNull(entry.snapshot?.status)),
+  ).length;
   const rows: SnapshotRiskRow[] = [
     ...findings
       .filter((item) => item.current !== null && item.current !== undefined)
@@ -514,6 +530,7 @@ function mapRiskSummary(
   return {
     total: findings.filter((item) => item.current !== null && item.current !== undefined).length + unidentifiedCurrent.length,
     open: openFindings + openUnidentified,
+    inProgress: inProgressFindings + inProgressUnidentified,
     newCount: findings.filter((item) => item.changeType === "new").length,
     closedCount: findings.filter((item) => item.changeType === "closed").length,
     ratingChangedCount: findings.filter((item) => item.changeType === "rating_changed").length,

@@ -38,6 +38,10 @@ import {
 } from "@/features/dashboard/components/overview-sections";
 import { PublishedEvidenceOverview } from "@/features/dashboard/components/published-evidence-overview";
 import {
+  findingHeadlineLabel,
+  summarizeEvidenceExplanation,
+} from "@/features/dashboard/lib/gap-reasons";
+import {
   buildComputedProgress,
   buildCoverageWarnings,
   buildDomainSummaries,
@@ -78,7 +82,7 @@ export function UsableOverview({
   if (!review) {
     return (
       <div className="mx-auto max-w-[1600px] space-y-6">
-        <section className="overflow-hidden rounded-2xl border border-l-4 border-ui-border bg-surface shadow-sm">
+        <section className="overflow-hidden rounded-2xl border border-ui-border bg-surface shadow-sm">
           <div className="grid lg:grid-cols-[1.35fr_0.65fr]">
             <div className="p-6 md:p-8">
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-ink-muted">
@@ -98,11 +102,6 @@ export function UsableOverview({
                 <Button asChild>
                   <Link href={`/app/projects/${projectId}/documents`}>
                     Tambah bukti proyek <ArrowRight className="h-4 w-4" />
-                  </Link>
-                </Button>
-                <Button asChild variant="outline">
-                  <Link href={`/app/projects/${projectId}/assurance`}>
-                    Tinjauan mendalam (opsional)
                   </Link>
                 </Button>
               </div>
@@ -181,7 +180,7 @@ export function UsableOverview({
 
   return (
     <div className="mx-auto max-w-[1600px] space-y-6">
-      <section className="overflow-hidden rounded-2xl border border-l-4 border-ui-border bg-surface shadow-sm">
+      <section className="overflow-hidden rounded-2xl border border-ui-border bg-surface shadow-sm">
         <div className="grid lg:grid-cols-[1.35fr_0.65fr]">
           <div className="p-6 md:p-8">
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-ink-muted">
@@ -259,21 +258,21 @@ export function UsableOverview({
             icon={CircleDollarSign}
             label="Deviasi anggaran"
             value={budgetVarianceLabel(budget)}
-            detail={budget?.headline ?? "Bukti anggaran belum lengkap"}
+            detail={findingHeadlineLabel(budget?.headline) ?? "Bukti anggaran belum lengkap"}
             condition={budget?.condition ?? "more_evidence_required"}
           />
           <KpiCard
             icon={CalendarDays}
             label="Pergerakan jadwal"
             value={scheduleDelayLabel(schedule)}
-            detail={schedule?.headline ?? "Bukti jadwal belum lengkap"}
+            detail={findingHeadlineLabel(schedule?.headline) ?? "Bukti jadwal belum lengkap"}
             condition={schedule?.condition ?? "more_evidence_required"}
           />
           <KpiCard
             icon={ShieldAlert}
             label="Risiko tinggi terbuka"
             value={riskCountLabel(riskCounts)}
-            detail={risk?.headline ?? "Bukti risiko belum lengkap"}
+            detail={findingHeadlineLabel(risk?.headline) ?? "Bukti risiko belum lengkap"}
             condition={risk?.condition ?? "more_evidence_required"}
           />
           <KpiCard
@@ -388,7 +387,7 @@ function KpiCard({
 }) {
   return (
     <article
-      className={`rounded-2xl border border-t-4 border-ui-border bg-surface p-5 shadow-sm ${conditionTopBorder(condition)}`}
+      className="rounded-2xl border border-ui-border bg-surface p-5 shadow-sm"
     >
       <div className="flex items-start justify-between gap-4">
         <span className={`rounded-xl p-2 ${conditionIcon(condition)}`}>
@@ -401,7 +400,7 @@ function KpiCard({
         )}
       </div>
       <p className="mt-5 text-sm font-medium text-ink-muted">{label}</p>
-      <p className={`mt-1 text-3xl font-semibold tracking-tight ${conditionText(condition)}`}>
+      <p className={`mt-1 tabular-nums text-3xl font-semibold tracking-tight ${conditionText(condition)}`}>
         {value}
       </p>
       <p className="mt-3 line-clamp-2 min-h-10 text-sm leading-5 text-ink-muted">
@@ -426,7 +425,7 @@ function FindingPanel({
 
   return (
     <article
-      className={`min-w-0 break-words rounded-2xl border border-t-4 border-ui-border bg-base p-5 ${conditionTopBorder(condition)}`}
+      className="min-w-0 break-words rounded-2xl border border-ui-border bg-base p-5"
     >
       <div className="flex items-start justify-between gap-4">
         <div className="flex min-w-0 items-start gap-3">
@@ -438,16 +437,31 @@ function FindingPanel({
               {label}
             </p>
             <h3 className="mt-1 break-words text-lg font-semibold leading-6 text-ink">
-              {finding?.headline ?? "Perlu bukti tambahan"}
+              {findingHeadlineLabel(finding?.headline) ?? "Perlu bukti tambahan"}
             </h3>
           </div>
         </div>
       </div>
       {finding ? (
         <>
-          <p className="mt-4 break-words text-sm leading-6 text-ink-muted">
-            {finding.explanation}
-          </p>
+          {(() => {
+            const summary = summarizeEvidenceExplanation(finding.explanation);
+            return (
+              <>
+                <p className="mt-4 break-words text-sm leading-6 text-ink-muted">
+                  {summary.summary ?? finding.explanation}
+                </p>
+                {summary.summary && summary.summary !== finding.explanation && (
+                  <details className="mt-2 text-xs text-ink-muted">
+                    <summary className="cursor-pointer font-medium text-ink">
+                      Rincian teknis
+                    </summary>
+                    <p className="mt-1 break-words leading-5">{finding.explanation}</p>
+                  </details>
+                )}
+              </>
+            );
+          })()}
           {children}
         </>
       ) : (
@@ -605,7 +619,7 @@ function ManagementActionsPanel({ actions }: { actions: AssuranceAction[] }) {
           <EmptyState
             icon={Sparkles}
             title="Belum ada tindakan manajemen"
-            description="Temuan terkini belum menghasilkan tindakan tindak lanjut."
+            description="Temuan terkini belum menghasilkan tindak lanjut."
           />
         </div>
       ) : (
@@ -773,17 +787,9 @@ function priorityLabel(priority: AssuranceAction["priority"]) {
 
 function actionStatusLabel(status: AssuranceAction["status"]) {
   if (status === "in_progress") return "Sedang Berjalan";
-  if (status === "open") return "Buka";
+  if (status === "open") return "Terbuka";
   if (status === "deferred") return "Ditunda";
   return "Selesai";
-}
-
-
-function conditionTopBorder(condition?: ReviewCondition) {
-  if (condition === "on_track") return "border-t-status-ok";
-  if (condition === "needs_attention") return "border-t-status-warn";
-  if (condition === "critical") return "border-t-status-critical";
-  return "border-t-status-neutral";
 }
 
 function conditionText(condition?: ReviewCondition) {

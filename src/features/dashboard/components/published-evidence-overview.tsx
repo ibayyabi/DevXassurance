@@ -47,22 +47,22 @@ export function PublishedEvidenceOverview({
       icon={FileSearch}
       iconTone="brand"
       title="Observasi terpublikasi dari bukti proyek"
-      subtitle="Klaim bersumber berikut ditampilkan tanpa membuat Tinjauan Assurance. Setiap nilai adalah kutipan sumber beserta versinya — bukan status kesehatan proyek yang terverifikasi. Domain ditampilkan terpisah, dan kesenjangan bukan nol atau kondisi aman."
+      subtitle="Klaim bersumber berikut ditampilkan tanpa membuat tinjauan asesmen manual. Setiap nilai adalah kutipan sumber beserta versinya — bukan status kesehatan proyek yang terverifikasi. Domain ditampilkan terpisah, dan kesenjangan bukan nol atau kondisi aman."
       aside={
         <Link
-          href={`/app/projects/${projectId}/assurance`}
+          href={`/app/projects/${projectId}/documents`}
           className="inline-flex min-h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-ui-border px-3 text-xs font-semibold text-ink hover:bg-plan-track focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-base"
         >
-          Tinjauan mendalam (opsional) <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          Buka dokumen bukti <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
         </Link>
       }
     >
-      <p className="rounded-xl bg-base p-3 text-xs leading-5 text-ink-muted">
+      <p className="rounded-xl bg-base p-3 text-xs leading-relaxed tabular-nums text-pretty text-ink-muted">
         {evidence.eligibleObservationCount} observasi terpublikasi
         {evidence.excludedObservationCount > 0
           ? ` · ${evidence.excludedObservationCount} dikeluarkan oleh keputusan peninjau`
           : ""}
-        {" "}dari {evidence.documents.length} dokumen berstatus dapat berkontribusi. Satu observasi
+        {" "}dari {evidence.documents.length} dokumen yang dapat berkontribusi. Satu observasi
         valid tidak berarti cakupan domain lengkap.
       </p>
 
@@ -70,19 +70,19 @@ export function PublishedEvidenceOverview({
         {evidence.domains.map((domain) => (
           <li key={domain.domain} className="rounded-xl border border-ui-border bg-base p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-semibold text-ink">{domain.domainLabel}</h3>
+              <h3 className="text-balance font-semibold text-ink">{domain.domainLabel}</h3>
               <StatusPill tone={domain.tone} dot>
                 {domain.stateLabel}
               </StatusPill>
             </div>
-            <p className="mt-2 text-xs leading-5 text-ink-muted">
+            <p className="mt-2 text-xs leading-relaxed tabular-nums text-pretty text-ink-muted">
               {domain.observationCount} observasi terpublikasi dari {domain.sourceCount} sumber.
               Status domain hanya menggambarkan cakupan bukti, bukan kondisi sehat.
             </p>
             {domain.gaps.length > 0 && (
               <details className="mt-2 text-xs text-ink-muted">
                 <summary className="min-h-9 cursor-pointer font-medium text-ink">
-                  Kesenjangan domain ini ({domain.gaps.length})
+                  Kesenjangan domain ini (<span className="tabular-nums">{domain.gaps.length}</span>)
                 </summary>
                 <ul className="mt-1 list-disc space-y-1 pl-4">
                   {domain.gaps.map((gap, index) => (
@@ -114,11 +114,11 @@ export function PublishedEvidenceOverview({
               <summary className="cursor-pointer p-4 text-sm">
                 <span className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="font-semibold text-ink">{document.title}</span>
-                  <span className="text-xs font-medium text-ink-muted">
+                  <span className="text-xs font-medium tabular-nums text-ink-muted">
                     Versi sumber {document.sourceVersion} · {document.processingNote}
                   </span>
                 </span>
-                <span className="mt-1 block text-xs text-ink-muted">
+                <span className="mt-1 block text-xs tabular-nums text-ink-muted">
                   Periode dokumen: {document.period ? document.periodLabel : "tidak terbukti"} ·{" "}
                   {document.observations.length} observasi ·{" "}
                   {document.gaps.length === 0
@@ -128,7 +128,7 @@ export function PublishedEvidenceOverview({
               </summary>
               <div className="px-4 pb-4">
                 {document.gaps.length > 0 && (
-                  <p className="rounded-xl bg-status-warn-bg p-3 text-xs leading-5 text-status-warn-text">
+                  <p className="rounded-xl bg-status-warn-bg p-3 text-xs leading-relaxed text-pretty text-status-warn-text">
                     <span className="font-semibold">Cakupan belum lengkap:</span>{" "}
                     {document.gaps
                       .map((gap) => `${gap.domainLabel} (${gap.stateLabel.toLowerCase()})`)
@@ -137,7 +137,7 @@ export function PublishedEvidenceOverview({
                   </p>
                 )}
                 {document.observations.length === 0 ? (
-                  <p className="mt-3 rounded-xl border border-dashed border-ui-border p-4 text-sm text-ink-muted">
+                  <p className="mt-3 rounded-xl border border-dashed border-ui-border p-4 text-sm leading-relaxed text-pretty text-ink-muted">
                     Belum ada observasi tervalidasi untuk versi dokumen ini; kesenjangan di atas
                     tetap tercatat per domain.
                   </p>
@@ -168,25 +168,25 @@ function PublishedObservationItem({
   return (
     <li className="rounded-xl border border-ui-border bg-surface p-4 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <p className="font-semibold text-ink">
+        <p className="text-balance font-semibold text-ink">
           {observation.domainLabel} · {observation.typeLabel}
         </p>
         <StatusPill tone={decisionTones[observation.decision]} dot>
           {decisionLabels[observation.decision]}
         </StatusPill>
       </div>
-      <p className="mt-2 text-ink">{observation.value}</p>
-      <p className="mt-1 text-xs text-ink-muted">
+      <p className="mt-2 text-ink tabular-nums">{observation.value}</p>
+      <p className="mt-1 text-xs tabular-nums text-pretty text-ink-muted">
         Periode: {observation.periodLabel} ({periodOriginLabels[observation.periodOrigin]})
-        {observation.scope ? ` · Scope: ${observation.scope}` : " · Scope tidak dinyatakan sumber"}
+        {observation.scope ? ` · Cakupan: ${observation.scope}` : " · Cakupan tidak dinyatakan sumber"}
       </p>
       {observation.scopeProvenance && (
-        <p className="mt-1 text-xs text-ink-muted">Sumber scope: {observation.scopeProvenance}</p>
+        <p className="mt-1 text-xs text-ink-muted">Sumber cakupan: {observation.scopeProvenance}</p>
       )}
-      <p className="mt-1 text-xs text-ink-muted">
+      <p className="mt-1 text-xs tabular-nums text-ink-muted">
         {observation.location ?? "Lokasi halaman/section tidak tersedia"}
       </p>
-      <blockquote className="mt-1 rounded-md bg-base p-2 text-xs leading-5 text-ink-muted">
+      <blockquote className="mt-1 rounded-md bg-base p-2 text-xs leading-relaxed text-pretty text-ink-muted">
         “{observation.excerpt}”
       </blockquote>
       {observation.decisionNote && (
