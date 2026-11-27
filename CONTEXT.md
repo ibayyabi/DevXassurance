@@ -98,7 +98,7 @@ Keep baseline and reported forecast dates for the same milestone or work package
 Preserve explicitly reported progress at project or WBS level with its source period/as-of date. Do not calculate a project percentage from WBS percentages; show change across periods only when the compared scope and WBS are comparable.
 
 **Progress status rule**:
-Evaluate comparable planned and actual progress using a project-approved, versioned rule; if none applies, show the values but leave the calculated status unassessed. Preserve source-reported RAG separately as a cited source claim; a fixture's thresholds are not a global default.
+Evaluate comparable planned and actual progress using a project-approved, versioned rule. When no project rule applies, use the documented system default: green at variance ≥ −5 pp, amber at −10 pp ≤ variance < −5 pp, red below −10 pp. The default is not an approval: never populate approval fields for it, and keep the applied `progress_rag_rule` empty so the default cannot be mistaken for a project decision. Missing or unprovable evidence leaves the status unassessed with its reason; it is never green or 0%. Preserve source-reported RAG separately as a cited source claim.
 
 **WBS mapping proposal**:
 A source-backed suggestion that differently coded or named work packages refer to the same scope. It is not used for comparison until a project reviewer accepts it.

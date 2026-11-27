@@ -12,10 +12,12 @@ Daftar ini mencatat shortcut sementara yang ditambahkan khusus untuk mempercepat
   - Pastikan `XASS_DEV_AUTO_CONFIRM_METADATA` **tidak disetel** (atau bernilai selain `1`) di environment produksi / Supabase.
   - Ganti ke konfirmasi eksplisit oleh reviewer (atau opsi set peran + cut-off sekali per batch upload di UI bulk/ZIP).
 
-## 2. Pratinjau Ambang Default RAG di Dashboard (Tanpa Approval Rule)
-- **Lokasi**: [`src/features/dashboard/components/automatic-progress-comparison.tsx`](../src/features/dashboard/components/automatic-progress-comparison.tsx) dan ekstraksi `source_rag_claim` deterministik di [`worker/src/services/document-extraction.ts`](../worker/src/services/document-extraction.ts).
-- **Perilaku**: Saat `progress_rag_rules` proyek belum disetujui (`ruleApproved === false`), Dashboard otomatis memakai pratinjau ambang default (`Perlu perhatian < −5 pp`, `Kritis < −10 pp`) dengan label `Default sementara` tanpa menampilkan banner peringatan persetujuan PM, sambil tetap menampilkan klaim RAG bawaan laporan sumber secara terpisah.
-- **Tindakan untuk tata kelola penuh PMO**: Panel persetujuan rule RAG di halaman **Jaminan Mutu** ([`progress-rag-rule-panel.tsx`](../src/features/assurance/components/progress-rag-rule-panel.tsx)) tetap aktif dan laporan resmi PDF/DOCX tetap mengikuti aturan eksplisit di Jaminan Mutu; begitu aturan disetujui, kolom status Dashboard beralih ke evaluasi aturan proyek.
+## 2. Ambang Default RAG Sistem (kontrak, bukan approval)
+- **Lokasi**: `src/features/assurance/lib/progress-rag-defaults.ts` (satu sumber ambang) dan [`src/features/dashboard/components/automatic-progress-comparison.tsx`](../src/features/dashboard/components/automatic-progress-comparison.tsx) (label pratinjau Ringkasan).
+- **Perilaku**: Backend, snapshot yang dibaca Laporan, dan pratinjau Ringkasan memakai kontrak PMO yang sama: varians ≥ −5 pp hijau, −10 pp ≤ varians < −5 pp kuning, varians < −10 pp merah.
+- **Bukan approval**: Default hanya berlaku saat tidak ada aturan aktif proyek. `progress_rag_rule` pada snapshot tetap `null` dan tidak ada field `approved_by`/`approved_at` yang diisi; UI memberi label `Ambang default PMO`. Aturan proyek yang disetujui selalu menang.
+- **Bukti hilang**: Pasangan planned/actual yang tidak terbukti, periode tidak cocok, atau nilai hilang tetap `Belum dinilai` dengan alasan celah — bukan hijau dan bukan 0%.
+- **Tindakan untuk tata kelola penuh PMO**: Panel persetujuan rule RAG di halaman **Jaminan Mutu** ([`progress-rag-rule-panel.tsx`](../src/features/assurance/components/progress-rag-rule-panel.tsx)) tetap aktif; begitu aturan disetujui, ambang proyek menggantikan default.
 
 ## 3. Pengolahan Antrean 100% Lokal Tanpa n8n
 - **Lokasi**: [`tools/run-local-pipeline.mjs`](../tools/run-local-pipeline.mjs)
