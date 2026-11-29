@@ -2,6 +2,7 @@ import { parseDocumentBuffer } from "../services/document-parser";
 import {
   extractDocumentGroups,
   isGuardedBlankFormulaCell,
+  normalizeWorkstreamLabel,
   type DocumentExtractionContext,
   type DocumentExtractionGroupStore,
   type DocumentSuggestions,
@@ -154,18 +155,28 @@ function suggestionsNeedReview(
   ) {
     return true;
   }
+  // The workstream comparison normalizes code prefixes ("SB01 - Alarm" vs
+  // "Alarm" is the same workstream), so a presentation variant never forces a
+  // classification review; date and type hints stay exact.
   return [
-    [job.documentTypeHint, suggestions.suggested_document_type],
-    [job.documentDateHint, suggestions.suggested_document_date],
-    [job.reportingPeriodHint, suggestions.detected_reporting_period],
-    [job.workstreamHint, suggestions.suggested_workstream],
-  ].some(([hint, suggestion]) =>
-    typeof hint === "string" &&
-    typeof suggestion === "string" &&
-    hint.trim() !== "" &&
-    suggestion.trim() !== "" &&
-    hint.trim().toLowerCase() !== suggestion.trim().toLowerCase(),
-  );
+    [job.documentTypeHint, suggestions.suggested_document_type, false],
+    [job.documentDateHint, suggestions.suggested_document_date, false],
+    [job.reportingPeriodHint, suggestions.detected_reporting_period, false],
+    [job.workstreamHint, suggestions.suggested_workstream, true],
+  ].some(([hint, suggestion, isWorkstream]) => {
+    if (
+      typeof hint !== "string" ||
+      typeof suggestion !== "string" ||
+      hint.trim() === "" ||
+      suggestion.trim() === "" ||
+      hint.trim().toLowerCase() === suggestion.trim().toLowerCase()
+    ) {
+      return false;
+    }
+    return !(isWorkstream &&
+      normalizeWorkstreamLabel(hint) !== "" &&
+      normalizeWorkstreamLabel(hint) === normalizeWorkstreamLabel(suggestion));
+  });
 }
 
 function failedJob(job: ProcessDocumentJob, errorCode: string, errorMessage: string) {

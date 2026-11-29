@@ -456,10 +456,13 @@ test("a rejected observation keeps its validated sibling and leaves domain cover
     const coverage = checkpoint.result.assurance_observation_coverage.find(
       (item) => item.domain === "progress",
     );
+    // T06: the accepted 5% row proves the domain with valid provenance, so one
+    // excluded minor row no longer downgrades it to unprocessed; the exclusion
+    // stays visible in the coverage reason and in quality_warnings.
     assert.equal(
       coverage.state,
-      "unprocessed",
-      "a rejected row leaves the domain unable to prove that no value exists",
+      "processed",
+      "an accepted provenance-valid row keeps the domain processed despite one excluded row",
     );
     assert.match(coverage.reason, /progress\[1\]/);
     assert.equal(result.assurance_observations.progress.length, 1);
@@ -3082,7 +3085,12 @@ test("guarded-blank cached_empty formulas do not trigger needs_review", async ()
     assert.equal(result.processing_error, null);
     assert.ok(
       result.chunks.some((chunk) =>
-        (chunk.parser_metadata.formulaCells ?? []).some((formula) => formula.formulaCacheStatus === "cached_empty"),
+        (chunk.parser_metadata.formulaCells ?? []).some((formula) =>
+          formula.formulaCacheStatus === "cached_empty" ||
+          // T06: the parser re-derives a same-sheet guarded blank into a
+          // proven blank, so it surfaces as computed_same_sheet with an empty
+          // result instead of an unavailable cached_empty one.
+          (formula.formulaCacheStatus === "computed_same_sheet" && formula.formulaCacheRaw === "")),
       ),
       "guarded-blank cached_empty cell was still parsed",
     );
