@@ -22,6 +22,7 @@ const actionModule = join(temporaryDirectory, "assistant-actions.mjs");
 const advisorModule = join(temporaryDirectory, "advisor.mjs");
 const ollamaRealModule = join(temporaryDirectory, "ollama-real.mjs");
 const queriesMock = join(temporaryDirectory, "project-queries.mjs");
+const poolMock = join(temporaryDirectory, "pool.mjs");
 const ollamaMock = join(temporaryDirectory, "ollama.mjs");
 const compile = (source) =>
   ts.transpileModule(readFileSync(source, "utf8"), {
@@ -37,8 +38,19 @@ let context;
 export function configureMembership(next) { context = next; }
 export async function requireProjectMembership(projectId) {
   if (!context?.projectIds?.includes(projectId)) throw new Error('not a project member');
-  return { supabase: context.supabase, user: context.user };
+  return { user: context.user };
 }
+`,
+);
+writeFileSync(
+  poolMock,
+  `
+function holder() { return globalThis.__advisorPoolMock ?? {}; }
+export async function query(sql, params) { return holder().query(sql, params); }
+export async function queryOne(sql, params) { return holder().queryOne(sql, params); }
+export async function callRpc(fnName, args, options) { return holder().callRpc(fnName, args, options); }
+export async function callRpcRows(fnName, args, options) { return holder().callRpcRows(fnName, args, options); }
+export async function withTransaction(fn, options) { return fn({ query: async () => ({ rows: [] }) }, options); }
 `,
 );
 writeFileSync(
@@ -66,7 +78,8 @@ writeFileSync(
       'from "@/features/assistant/lib/types"',
       "from 'data:text/javascript,export {}'",
     )
-    .replace('from "@/lib/ai/ollama"', `from "${pathToFileURL(ollamaMock).href}"`),
+    .replace('from "@/lib/ai/ollama"', `from "${pathToFileURL(ollamaMock).href}"`)
+    .replace('from "@/lib/db/pool"', `from "${pathToFileURL(poolMock).href}"`),
 );
 let askAssistant;
 let loadLatestAssistantConversation;
@@ -306,31 +319,120 @@ function makeSupabase({
     snapshots,
     rpcCalls: [],
   };
+  const tableOf = (sql) => /(?:from|insert into|update) public\.(\w+)/.exec(sql)?.[1] ?? sql;
+  const rankedChunks = (parameters) => {
+    const terms = parameters.p_query.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    return store.chunks
+      .filter((row) => row.project_id === parameters.p_project_id && row.chunk_text.trim())
+      .filter((row) => !parameters.p_review_id || row.review_ids?.includes(parameters.p_review_id))
+      .filter(
+        (row) =>
+          !parameters.p_evidence_role ||
+          row.confirmed_evidence_role === parameters.p_evidence_role,
+      )
+      .map((row) => {
+        const words = new Set(
+          row.chunk_text.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [],
+        );
+        const score = terms.filter((term) => words.has(term)).length;
+        return { ...row, rank: score / Math.max(terms.length, 1) };
+      })
+      .filter((row) => row.rank > 0)
+      .sort((left, right) => right.rank - left.rank);
+  };
+  const readTable = (sql, params = [], single = false) => {
+    const table = tableOf(sql);
+    let rows = [];
+    if (table === "assistant_interactions") {
+      if (/insert into/.test(sql)) {
+        store.interactions.push({
+          project_id: params[0],
+          assurance_review_id: params[1],
+          conversation_id: params[2],
+          user_id: params[3],
+          question: params[4],
+          answer: params[5],
+          insufficient_evidence: params[6],
+          evidence_links: params[7],
+          inferred_claims: params[8],
+          recommended_action_ids: params[9],
+          created_at: `2026-06-09T00:00:${String(store.interactions.length).padStart(2, "0")}Z`,
+        });
+        return single ? { id: "interaction-new" } : { id: "interaction-new" };
+      }
+      rows = store.interactions.filter((row) =>
+        row.project_id === params[0] && row.user_id === params[1]);
+      if (/conversation_id is not null/.test(sql)) {
+        rows = rows.filter((row) => row.conversation_id);
+        rows = [...rows].sort((left, right) => right.created_at.localeCompare(left.created_at));
+        const row = rows[0] ?? null;
+        return row ? { conversation_id: row.conversation_id } : null;
+      }
+      if (/conversation_id = / .test(sql)) rows = rows.filter((row) => row.conversation_id === params[2]);
+      rows = [...rows].sort((left, right) => right.created_at.localeCompare(left.created_at));
+      return single ? rows[0] ?? null : rows.slice(0, 20);
+    }
+    if (table === "assurance_reviews") {
+      rows = store.reviews.filter((row) => row.project_id === params[0]);
+      if (/id = \$2::uuid/.test(sql)) {
+        rows = rows.filter((row) => row.id === params[1]);
+        return single ? rows[0] ?? null : rows;
+      }
+      rows = [...rows].sort((left, right) => String(right.reporting_period).localeCompare(String(left.reporting_period)));
+      return single ? rows[0] ?? null : rows;
+    }
+    if (table === "assurance_assessment_snapshots") {
+      rows = store.snapshots
+        .filter((row) => row.project_id === params[0])
+        .filter((row) => (row.superseded_at ?? null) === null)
+        .filter((row) => row.status === "complete" || row.status === "partial");
+      rows = [...rows].sort((left, right) =>
+        String(right.cutoff).localeCompare(String(left.cutoff)) || right.generation - left.generation);
+      return single ? rows[0] ?? null : rows.slice(0, 12);
+    }
+    if (table === "assurance_findings") {
+      rows = store.findings
+        .filter((row) => row.project_id === params[0])
+        .filter((row) => (params[1] ?? []).includes(row.review_id));
+      return single ? rows[0] ?? null : rows.slice(0, 8);
+    }
+    if (table === "assurance_actions") {
+      if (/id = any\(/.test(sql)) {
+        rows = store.actions
+          .filter((row) => row.project_id === params[0])
+          .filter((row) => (params[1] ?? []).includes(row.id));
+      } else {
+        rows = store.actions
+          .filter((row) => row.project_id === params[0])
+          .filter((row) => (params[1] ?? []).includes(row.review_id))
+          .filter((row) => row.status !== "completed");
+      }
+      return single ? rows[0] ?? null : rows;
+    }
+    return single ? null : [];
+  };
   const supabase = {
-    async rpc(name, parameters) {
+    async callRpcRows(name, args) {
+      const parameters = {
+        p_project_id: args[0],
+        p_query: args[1],
+        p_evidence_role: args[2],
+        p_reporting_period: args[3],
+        p_review_id: args[4],
+        p_limit: args[5],
+      };
       store.rpcCalls.push({ name, parameters });
-      const terms = parameters.p_query.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-      const ranked = store.chunks
-        .filter((row) => row.project_id === parameters.p_project_id && row.chunk_text.trim())
-        .filter((row) => !parameters.p_review_id || row.review_ids?.includes(parameters.p_review_id))
-        .filter(
-          (row) =>
-            !parameters.p_evidence_role ||
-            row.confirmed_evidence_role === parameters.p_evidence_role,
-        )
-        .map((row) => {
-          const words = new Set(
-            row.chunk_text.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [],
-          );
-          const score = terms.filter((term) => words.has(term)).length;
-          return { ...row, rank: score / Math.max(terms.length, 1) };
-        })
-        .filter((row) => row.rank > 0)
-        .sort((left, right) => right.rank - left.rank);
-      return { data: ranked.slice(0, parameters.p_limit), error: null };
+      return rankedChunks(parameters).slice(0, parameters.p_limit);
     },
-    from(table) {
-      return new FakeQuery(table, store);
+    async callRpc(name, args) {
+      store.rpcCalls.push({ name, parameters: { positional: args } });
+      return true;
+    },
+    async query(sql, params) {
+      return readTable(sql, params ?? [], false);
+    },
+    async queryOne(sql, params) {
+      return readTable(sql, params ?? [], true);
     },
   };
   return { supabase, store };
@@ -429,6 +531,7 @@ class FakeQuery {
 }
 
 function configure({ supabase, projectIds = [PROJECT_A], userId = USER_A }) {
+  globalThis.__advisorPoolMock = supabase;
   configureMembership({ supabase, projectIds, user: { id: userId } });
 }
 

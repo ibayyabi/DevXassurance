@@ -17,11 +17,22 @@ function load(path, dependencies) {
 
 const projectId = "a1b2c3d4-0000-4000-8000-000000000001";
 
-function membershipSupabase(rpcCalls, response) {
+function membershipPool(rpcCalls, response) {
   return {
-    rpc: async (name, args) => {
+    callRpc: async (name, args) => {
       rpcCalls.push({ name, args });
-      return { data: response, error: null };
+      return response;
+    },
+  };
+}
+
+function queriesDeps(rpcCalls, response) {
+  return {
+    "@/features/projects/lib/queries": { requireProjectMembership: async () => ({}) },
+    "@/lib/db/pool": {
+      ...membershipPool(rpcCalls, response),
+      query: async () => [],
+      queryOne: async () => null,
     },
   };
 }
@@ -63,18 +74,14 @@ test("automatic snapshot read goes through the member-gated RPC with project sco
     job: { generation: 3, published_generation: 2 },
   };
   const queries = load("src/features/dashboard/lib/queries.ts", {
-    "@/features/projects/lib/queries": {
-      requireProjectMembership: async () => ({
-        supabase: membershipSupabase(calls, payload),
-      }),
-    },
+    ...queriesDeps(calls, payload),
     "@/features/dashboard/lib/constants": { healthDimensions: [] },
   });
   const state = await queries.getAutomaticAssessmentSnapshot(
     projectId,
   );
   assert.deepEqual(calls, [
-    { name: "get_latest_assessment_snapshot", args: { p_project_id: projectId } },
+    { name: "get_latest_assessment_snapshot", args: [projectId] },
   ]);
   const typed = state;
   assert.equal(typed.status, "partial");
@@ -93,14 +100,10 @@ test("automatic snapshot read goes through the member-gated RPC with project sco
 test("a project with no queue rows reads as none, never as an empty failure", async () => {
   const calls = [];
   const queries = load("src/features/dashboard/lib/queries.ts", {
-    "@/features/projects/lib/queries": {
-      requireProjectMembership: async () => ({
-        supabase: membershipSupabase(calls, {
+    ...queriesDeps(calls, {
           project_id: projectId, cutoff: null, status: "none",
           pending_generation: false, snapshot: null, job: null,
         }),
-      }),
-    },
     "@/features/dashboard/lib/constants": { healthDimensions: [] },
   });
   const state = await queries.getAutomaticAssessmentSnapshot(
@@ -114,39 +117,31 @@ test("a project with no queue rows reads as none, never as an empty failure", as
 test("a specific assessment cut-off is requested by cutoff, not guessed client-side", async () => {
   const calls = [];
   const queries = load("src/features/dashboard/lib/queries.ts", {
-    "@/features/projects/lib/queries": {
-      requireProjectMembership: async () => ({
-        supabase: membershipSupabase(calls, {
+    ...queriesDeps(calls, {
           project_id: projectId, cutoff: "2026-10-09", status: "none",
           pending_generation: false, snapshot: null, job: null,
         }),
-      }),
-    },
     "@/features/dashboard/lib/constants": { healthDimensions: [] },
   });
   await queries.getAutomaticAssessmentSnapshot(
     projectId, "2026-10-09",
   );
-  assert.deepEqual(calls[0].args, { p_project_id: projectId, p_cutoff: "2026-10-09" });
+  assert.deepEqual(calls[0].args, [projectId, "2026-10-09"]);
 });
 
 test("period navigation lists queued, stale, and failed states honestly", async () => {
   const calls = [];
   const queries = load("src/features/dashboard/lib/queries.ts", {
-    "@/features/projects/lib/queries": {
-      requireProjectMembership: async () => ({
-        supabase: membershipSupabase(calls, [
+    ...queriesDeps(calls, [
           { cutoff: "2026-10-16", status: "complete", pending: false },
           { cutoff: "2026-10-09", status: "queued", pending: true },
           { cutoff: "2026-10-02", status: "stale", pending: true },
           { cutoff: "2026-09-25", status: "failed", pending: false },
         ]),
-      }),
-    },
     "@/features/dashboard/lib/constants": { healthDimensions: [] },
   });
   const periods = await queries.getAutomaticAssessmentPeriods(projectId);
-  assert.deepEqual(calls, [{ name: "get_project_assessment_periods", args: { p_project_id: projectId } }]);
+  assert.deepEqual(calls, [{ name: "get_project_assessment_periods", args: [projectId] }]);
   assert.deepEqual(periods.map((period) => `${period.cutoff}:${period.status}:${period.pending}`), [
     "2026-10-16:complete:false",
     "2026-10-09:queued:true",
@@ -484,11 +479,7 @@ test("automatic snapshot lifts document title, delta progress, milestone summary
     },
   };
   const queries = load("src/features/dashboard/lib/queries.ts", {
-    "@/features/projects/lib/queries": {
-      requireProjectMembership: async () => ({
-        supabase: membershipSupabase(calls, payload),
-      }),
-    },
+    ...queriesDeps(calls, payload),
     "@/features/dashboard/lib/constants": { healthDimensions: [] },
   });
   const state = await queries.getAutomaticAssessmentSnapshot(projectId);
@@ -588,11 +579,7 @@ test("automatic snapshot lifts source RAG without approval rule and baseline IDR
     },
   };
   const queries = load("src/features/dashboard/lib/queries.ts", {
-    "@/features/projects/lib/queries": {
-      requireProjectMembership: async () => ({
-        supabase: membershipSupabase(calls, payload),
-      }),
-    },
+    ...queriesDeps(calls, payload),
     "@/features/dashboard/lib/constants": { healthDimensions: [] },
   });
   const state = await queries.getAutomaticAssessmentSnapshot(projectId);
@@ -690,11 +677,7 @@ test("schedule milestone summary separates Milestones from Task Register and pre
     },
   };
   const queries = load("src/features/dashboard/lib/queries.ts", {
-    "@/features/projects/lib/queries": {
-      requireProjectMembership: async () => ({
-        supabase: membershipSupabase(calls, payload),
-      }),
-    },
+    ...queriesDeps(calls, payload),
     "@/features/dashboard/lib/constants": { healthDimensions: [] },
   });
   const state = await queries.getAutomaticAssessmentSnapshot(projectId);
@@ -787,7 +770,7 @@ function loadQueries(results, cutoff = "2026-10-16") {
     },
   };
   return load("src/features/dashboard/lib/queries.ts", {
-    "@/features/projects/lib/queries": { requireProjectMembership: async () => ({ supabase: membershipSupabase([], payload) }) },
+    ...queriesDeps([], payload),
     "@/features/dashboard/lib/constants": { healthDimensions: [] },
   }).getAutomaticAssessmentSnapshot(projectId);
 }

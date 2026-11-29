@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { healthDimensions, type HealthDimension } from "@/features/dashboard/lib/constants";
 import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canManageProject } from "@/features/projects/lib/roles";
-import { createServiceRoleClient } from "@/lib/supabase/service-role";
+import { query } from "@/lib/db/pool";
 
 type FactRow = {
   fact_type: string;
@@ -46,58 +46,52 @@ export async function refreshDashboardFromEvidence(formData: FormData) {
   const { membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) return;
 
-  const supabase = createServiceRoleClient();
   const today = new Date().toISOString().slice(0, 10);
 
-  const [
-    { data: facts },
-    { data: anomalies },
-    { count: documentCount },
-    { count: chunkCount },
-    { data: documents },
-    { data: existingSnapshots },
-  ] = await Promise.all([
-    supabase
-      .from("extracted_facts")
-      .select("fact_type, extracted_text, confidence")
-      .eq("project_id", projectId)
-      .limit(40),
-    supabase
-      .from("anomalies")
-      .select("title, severity, category, explanation, recommended_action")
-      .eq("project_id", projectId)
-      .neq("status", "false_positive")
-      .limit(20),
-    supabase
-      .from("documents")
-      .select("id", { count: "exact", head: true })
-      .eq("project_id", projectId),
-    supabase
-      .from("document_chunks")
-      .select("id", { count: "exact", head: true })
-      .eq("project_id", projectId),
-    supabase
-      .from("documents")
-      .select("document_date, created_at")
-      .eq("project_id", projectId)
-      .order("document_date", { ascending: false })
-      .limit(20),
-    supabase
-      .from("dashboard_health_snapshots")
-      .select("dimension, score, status, evidence_coverage, status_text, snapshot_date, source_summary")
-      .eq("project_id", projectId)
-      .order("snapshot_date", { ascending: false })
-      .limit(80),
+  const [factRows, anomalyRows, countRows, documentRows, existingSnapshotRows] = await Promise.all([
+    query<FactRow>(
+      "select fact_type, extracted_text, confidence from public.extracted_facts where project_id = $1::uuid limit 40",
+      [projectId],
+    ),
+    query<AnomalyRow>(
+      `select title, severity, category, explanation, recommended_action
+         from public.anomalies
+        where project_id = $1::uuid and status <> 'false_positive'
+        limit 20`,
+      [projectId],
+    ),
+    query<{ document_count: string; chunk_count: string }>(
+      `select
+         (select count(*) from public.documents where project_id = $1::uuid) as document_count,
+         (select count(*) from public.document_chunks where project_id = $1::uuid) as chunk_count`,
+      [projectId],
+    ),
+    query<DocumentDateRow>(
+      `select document_date::text as document_date, created_at::text as created_at
+         from public.documents
+        where project_id = $1::uuid
+        order by document_date desc nulls last
+        limit 20`,
+      [projectId],
+    ),
+    query<HealthSnapshotRow>(
+      `select dimension, score, status, evidence_coverage, status_text,
+              snapshot_date::text as snapshot_date, source_summary
+         from public.dashboard_health_snapshots
+        where project_id = $1::uuid
+        order by snapshot_date desc
+        limit 80`,
+      [projectId],
+    ),
   ]);
 
-  const factRows = (facts ?? []) as FactRow[];
-  const anomalyRows = (anomalies ?? []) as AnomalyRow[];
-  const documentRows = (documents ?? []) as DocumentDateRow[];
-  const snapshotRows = ((existingSnapshots ?? []) as HealthSnapshotRow[]).filter(
+  const documentCount = Number(countRows[0]?.document_count ?? 0);
+  const chunkCount = Number(countRows[0]?.chunk_count ?? 0);
+  const snapshotRows = existingSnapshotRows.filter(
     (snapshot) => snapshot.source_summary !== refreshSourceSummary,
   );
   const snapshotDate = latestDocumentDate(documentRows) ?? today;
-  const evidenceCoverage = calculateEvidenceCoverage(documentCount ?? 0, chunkCount ?? 0);
+  const evidenceCoverage = calculateEvidenceCoverage(documentCount, chunkCount);
   const snapshots =
     snapshotRows.length > 0
       ? buildSnapshotsFromExistingHealth(projectId, snapshotDate, snapshotRows, evidenceCoverage)
@@ -105,9 +99,22 @@ export async function refreshDashboardFromEvidence(formData: FormData) {
           buildSnapshot(projectId, snapshotDate, dimension, factRows, anomalyRows, evidenceCoverage),
         );
 
-  await supabase
-    .from("dashboard_health_snapshots")
-    .upsert(snapshots, { onConflict: "project_id,dimension,snapshot_date" });
+  await query(
+    `insert into public.dashboard_health_snapshots
+       (project_id, dimension, score, status, evidence_coverage, status_text, snapshot_date, source_summary)
+     select x.project_id::uuid, x.dimension::public.health_dimension, x.score, x.status::public.health_status,
+            x.evidence_coverage, x.status_text, x.snapshot_date::date, x.source_summary
+       from jsonb_to_recordset($1::jsonb) as x(
+         project_id text, dimension text, score numeric, status text,
+         evidence_coverage numeric, status_text text, snapshot_date text, source_summary text)
+     on conflict (project_id, dimension, snapshot_date) do update
+       set score = excluded.score,
+           status = excluded.status,
+           evidence_coverage = excluded.evidence_coverage,
+           status_text = excluded.status_text,
+           source_summary = excluded.source_summary`,
+    [JSON.stringify(snapshots)],
+  );
 
   const criticalAnomalies = anomalyRows.filter(
     (anomaly) => anomaly.severity === "high" || anomaly.severity === "critical",
@@ -115,44 +122,56 @@ export async function refreshDashboardFromEvidence(formData: FormData) {
   const refreshSourcePath = `/app/projects/${projectId}/anomalies?generated=dashboard-refresh`;
 
   await Promise.all([
-    supabase
-      .from("dashboard_critical_alerts")
-      .delete()
-      .eq("project_id", projectId)
-      .eq("source_path", refreshSourcePath),
-    supabase
-      .from("recommended_actions")
-      .delete()
-      .eq("project_id", projectId)
-      .eq("source_path", refreshSourcePath),
+    query(
+      "delete from public.dashboard_critical_alerts where project_id = $1::uuid and source_path = $2",
+      [projectId, refreshSourcePath],
+    ),
+    query(
+      "delete from public.recommended_actions where project_id = $1::uuid and source_path = $2",
+      [projectId, refreshSourcePath],
+    ),
   ]);
 
   if (criticalAnomalies.length > 0) {
-    await supabase.from("dashboard_critical_alerts").insert(
-      criticalAnomalies.slice(0, 5).map((anomaly) => ({
-        project_id: projectId,
-        severity: anomaly.severity,
-        impacted_area: titleCase(anomaly.category),
-        explanation: anomaly.explanation || anomaly.title,
-        evidence_count: Math.max(1, factRows.length),
-        recommended_action: anomaly.recommended_action,
-        source_path: refreshSourcePath,
-      })),
+    const topAnomalies = criticalAnomalies.slice(0, 5);
+    await query(
+      `insert into public.dashboard_critical_alerts
+         (project_id, severity, impacted_area, explanation, evidence_count, recommended_action, source_path)
+       select $1::uuid, x.severity::public.alert_severity, x.impacted_area, x.explanation,
+              x.evidence_count, x.recommended_action, x.source_path
+         from jsonb_to_recordset($2::jsonb) as x(
+           severity text, impacted_area text, explanation text, evidence_count int,
+           recommended_action text, source_path text)`,
+      [
+        projectId,
+        JSON.stringify(topAnomalies.map((anomaly) => ({
+          severity: anomaly.severity,
+          impacted_area: titleCase(anomaly.category),
+          explanation: anomaly.explanation || anomaly.title,
+          evidence_count: Math.max(1, factRows.length),
+          recommended_action: anomaly.recommended_action,
+          source_path: refreshSourcePath,
+        }))),
+      ],
     );
 
-    await supabase.from("recommended_actions").insert(
-      criticalAnomalies.slice(0, 5).map((anomaly) => ({
-        project_id: projectId,
-        title: anomaly.recommended_action,
-        owner_name: null,
-        due_date: null,
-        priority:
-          anomaly.severity === "critical" || anomaly.severity === "high"
-            ? "high"
-            : "medium",
-        status: "open",
-        source_path: refreshSourcePath,
-      })),
+    await query(
+      `insert into public.recommended_actions
+         (project_id, title, owner_name, due_date, priority, status, source_path)
+       select $1::uuid, x.title, null, null, x.priority::public.action_priority,
+              'open'::public.action_status, x.source_path
+         from jsonb_to_recordset($2::jsonb) as x(title text, priority text, source_path text)`,
+      [
+        projectId,
+        JSON.stringify(topAnomalies.map((anomaly) => ({
+          title: anomaly.recommended_action,
+          priority:
+            anomaly.severity === "critical" || anomaly.severity === "high"
+              ? "high"
+              : "medium",
+          source_path: refreshSourcePath,
+        }))),
+      ],
     );
   }
 

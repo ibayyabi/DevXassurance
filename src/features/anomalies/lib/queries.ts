@@ -1,4 +1,5 @@
 import { requireProjectMembership } from "@/features/projects/lib/queries";
+import { query } from "@/lib/db/pool";
 import type {
   AnomalyCategory,
   AnomalySeverity,
@@ -46,22 +47,20 @@ type AnomalyRow = {
 };
 
 export async function getAnomalyWorkspace(projectId: string) {
-  const { supabase, membership } = await requireProjectMembership(projectId);
-  const { data, error } = await supabase
-    .from("anomalies")
-    .select(
-      "id, category, missing_field, severity, status, title, affected_item, explanation, impact, impact_rating, recommended_action, suggested_owners, evidence_count, absence_type, rationale, source_path, created_at",
-    )
-    .eq("project_id", projectId)
-    .order("created_at", { ascending: false });
-
-  if (error) {
-    throw new Error(error.message);
-  }
+  const { membership } = await requireProjectMembership(projectId);
+  const anomalies = await query<AnomalyRow>(
+    `select id, category, missing_field, severity, status, title, affected_item, explanation,
+            impact, impact_rating, recommended_action, suggested_owners, evidence_count,
+            absence_type, rationale, source_path, created_at::text as created_at
+       from public.anomalies
+      where project_id = $1::uuid
+      order by created_at desc`,
+    [projectId],
+  );
 
   return {
     membership,
-    anomalies: ((data ?? []) as unknown as AnomalyRow[]).map(mapAnomaly),
+    anomalies: anomalies.map(mapAnomaly),
   };
 }
 

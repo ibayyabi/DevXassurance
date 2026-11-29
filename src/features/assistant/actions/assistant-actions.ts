@@ -26,6 +26,7 @@ import type {
   AssistantSource,
 } from "@/features/assistant/lib/types";
 import { runOllamaChat } from "@/lib/ai/ollama";
+import { callRpc, callRpcRows, query, queryOne } from "@/lib/db/pool";
 
 export type AssistantActionState = {
   conversationId: string;
@@ -89,27 +90,32 @@ const UUID_PATTERN =
 export async function loadLatestAssistantConversation(
   projectId: string,
 ): Promise<AssistantActionState> {
-  const { supabase, user } = await requireProjectMembership(projectId);
-  const [latestConversation, latestReview, latestSnapshot] = await Promise.all([
-    supabase
-      .from("assistant_interactions")
-      .select("conversation_id")
-      .eq("project_id", projectId)
-      .eq("user_id", user.id)
-      .not("conversation_id", "is", null)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    supabase
-      .from("assurance_reviews")
-      .select("id")
-      .eq("project_id", projectId)
-      .order("reporting_period", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    loadLatestPublishedSnapshot(supabase, projectId, null),
+  const { user } = await requireProjectMembership(projectId);
+  const [latestConversation, latestReview, latestSnapshotResult] = await Promise.all([
+    queryOne<{ conversation_id: string }>(
+      `select conversation_id
+         from public.assistant_interactions
+        where project_id = $1::uuid and user_id = $2::uuid and conversation_id is not null
+        order by created_at desc
+        limit 1`,
+      [projectId, user.id],
+    ).then(
+      (row) => ({ data: row, error: null }),
+      (error) => ({ data: null, error }),
+    ),
+    queryOne<{ id: string }>(
+      `select id from public.assurance_reviews
+        where project_id = $1::uuid
+        order by reporting_period desc
+        limit 1`,
+      [projectId],
+    ).then(
+      (row) => ({ data: row, error: null }),
+      (error) => ({ data: null, error }),
+    ),
+    loadLatestPublishedSnapshot(projectId, null),
   ]);
-  if (latestConversation.error || latestReview.error || latestSnapshot.error) {
+  if (latestConversation.error || latestReview.error || latestSnapshotResult.error) {
     throw new Error(ADVISOR_MESSAGES.loadContextError);
   }
 
@@ -118,7 +124,6 @@ export async function loadLatestAssistantConversation(
     : randomUUID();
   const activeReviewId = isUuid(latestReview.data?.id) ? latestReview.data.id : null;
   const { messages } = await loadConversationMessages(
-    supabase,
     projectId,
     user.id,
     conversationId,
@@ -126,8 +131,8 @@ export async function loadLatestAssistantConversation(
   return {
     conversationId,
     activeReviewId,
-    latestSnapshotCutoff: latestSnapshot.snapshot?.cutoff ?? null,
-    latestSnapshotStatus: latestSnapshot.snapshot?.status ?? null,
+    latestSnapshotCutoff: latestSnapshotResult.snapshot?.cutoff ?? null,
+    latestSnapshotStatus: latestSnapshotResult.snapshot?.status ?? null,
     messages,
   };
 }
@@ -139,7 +144,7 @@ export async function askAssistant(
   const projectId = String(formData.get("projectId") ?? "");
   const question = String(formData.get("question") ?? "").trim();
   if (!projectId || !question) return previousState;
-  const { supabase, user } = await requireProjectMembership(projectId);
+  const { user } = await requireProjectMembership(projectId);
   if (question.length > MAX_QUESTION_CHARACTERS) {
     const conversationId = isUuid(previousState.conversationId)
       ? previousState.conversationId
@@ -168,9 +173,8 @@ export async function askAssistant(
   const requestedReviewId = String(
     formData.get("activeReviewId") ?? previousState.activeReviewId ?? "",
   );
-  const reviewScope = await resolveActiveReview(supabase, projectId, requestedReviewId);
+  const reviewScope = await resolveActiveReview(projectId, requestedReviewId);
   const historyResult = await loadConversationMessages(
-    supabase,
     projectId,
     user.id,
     conversationId,
@@ -190,13 +194,12 @@ export async function askAssistant(
         ]
       : await Promise.all([
           retrieveSources(
-            supabase,
             projectId,
             retrievalQuery,
             retrievalReviewId,
             filters,
           ),
-          loadLatestPublishedSnapshot(supabase, projectId, filters.reportingPeriod),
+          loadLatestPublishedSnapshot(projectId, filters.reportingPeriod),
         ]);
 
   const relevantSnapshotSources =
@@ -222,27 +225,38 @@ export async function askAssistant(
       question,
       history,
       combinedSources,
-      supabase,
       projectId,
       snapshotResult.snapshot,
     );
   }
 
   const reviewIds = [...new Set(answer.sources.flatMap((source) => source.reviewIds))];
-  const { error: persistError } = await supabase.from("assistant_interactions").insert({
-    project_id: projectId,
-    assurance_review_id: reviewIds.length === 1 ? reviewIds[0] : null,
-    conversation_id: conversationId,
-    user_id: user.id,
-    question,
-    answer: answer.answer,
-    insufficient_evidence: answer.insufficientEvidence,
-    evidence_links: answer.sources,
-    inferred_claims: answer.inferredClaims,
-    recommended_action_ids: answer.recommendations
-      .map((recommendation) => recommendation.id)
-      .filter(isUuid),
-  });
+  let persistError: unknown = null;
+  try {
+    await queryOne(
+      `insert into public.assistant_interactions
+         (project_id, assurance_review_id, conversation_id, user_id, question, answer,
+          insufficient_evidence, evidence_links, inferred_claims, recommended_action_ids)
+       values ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8::jsonb, $9::jsonb, $10::uuid[])
+       returning id`,
+      [
+        projectId,
+        reviewIds.length === 1 ? reviewIds[0] : null,
+        conversationId,
+        user.id,
+        question,
+        answer.answer,
+        answer.insufficientEvidence,
+        JSON.stringify(answer.sources),
+        JSON.stringify(answer.inferredClaims),
+        answer.recommendations
+          .map((recommendation) => recommendation.id)
+          .filter(isUuid),
+      ],
+    );
+  } catch (error) {
+    persistError = error;
+  }
 
   const latestSnapshotCutoff =
     snapshotResult.snapshot?.cutoff ?? previousState.latestSnapshotCutoff ?? null;
@@ -272,23 +286,28 @@ export async function askAssistant(
 }
 
 async function retrieveSources(
-  supabase: Awaited<ReturnType<typeof requireProjectMembership>>["supabase"],
   projectId: string,
   question: string,
   reviewId: string | null,
   filters: ReturnType<typeof advisorSearchFilters>,
 ) {
-  const { data, error } = await supabase.rpc("search_project_document_chunks", {
-    p_project_id: projectId,
-    p_query: question,
-    p_evidence_role: filters.evidenceRole,
-    p_reporting_period: filters.reportingPeriod,
-    p_review_id: reviewId,
-    p_limit: MAX_RETRIEVED_SOURCES,
-  });
-  if (error) return { error: true as const, sources: [] as AssistantSource[] };
+  let rows: RankedChunkRow[];
+  try {
+    rows = await callRpcRows<RankedChunkRow>(
+      "search_project_document_chunks",
+      [
+        projectId,
+        question,
+        filters.evidenceRole,
+        filters.reportingPeriod,
+        reviewId,
+        MAX_RETRIEVED_SOURCES,
+      ],
+    );
+  } catch {
+    return { error: true as const, sources: [] as AssistantSource[] };
+  }
 
-  const rows = (data ?? []) as unknown as RankedChunkRow[];
   const sources = new Map<string, AssistantSource>();
   for (const row of rows) {
     if (
@@ -336,25 +355,27 @@ async function retrieveSources(
 }
 
 async function loadLatestPublishedSnapshot(
-  supabase: Awaited<ReturnType<typeof requireProjectMembership>>["supabase"],
   projectId: string,
   reportingPeriod: string | null,
 ): Promise<{ error: boolean; snapshot: PublishedAssessmentSnapshotRow | null }> {
-  const { data, error } = await supabase
-    .from("assurance_assessment_snapshots")
-    .select(
-      "id, project_id, cutoff, generation, status, published_at, source_versions, evidence_gaps, coverage, findings, actions, metadata",
-    )
-    .eq("project_id", projectId)
-    .is("superseded_at", null)
-    .in("status", ["complete", "partial"])
-    .order("cutoff", { ascending: false })
-    .order("generation", { ascending: false })
-    .limit(MAX_SNAPSHOT_CANDIDATES);
+  let data: unknown[];
+  try {
+    data = await query(
+      `select id, project_id, cutoff::text as cutoff, generation, status, published_at::text as published_at,
+              source_versions, evidence_gaps, coverage, findings, actions, metadata
+         from public.assurance_assessment_snapshots
+        where project_id = $1::uuid
+          and superseded_at is null
+          and status = any($2::text[])
+        order by cutoff desc, generation desc
+        limit ${MAX_SNAPSHOT_CANDIDATES}`,
+      [projectId, ["complete", "partial"]],
+    );
+  } catch {
+    return { error: true, snapshot: null };
+  }
 
-  if (error) return { error: true, snapshot: null };
-
-  const candidates = ((data ?? []) as unknown[])
+  const candidates = data
     .filter(isPublishedSnapshotRow)
     .filter((row) => row.project_id === projectId)
     .sort(
@@ -373,32 +394,32 @@ async function loadLatestPublishedSnapshot(
 }
 
 async function resolveActiveReview(
-  supabase: Awaited<ReturnType<typeof requireProjectMembership>>["supabase"],
   projectId: string,
   reviewId: string,
 ): Promise<{ reviewId: string | null; error: boolean }> {
   if (!reviewId) return { reviewId: null, error: false };
   if (!isUuid(reviewId)) return { reviewId: null, error: true };
-  const { data, error } = await supabase
-    .from("assurance_reviews")
-    .select("id")
-    .eq("project_id", projectId)
-    .eq("id", reviewId)
-    .maybeSingle();
-  return error || !isUuid(data?.id)
-    ? { reviewId: null, error: true }
-    : { reviewId: data.id, error: false };
+  try {
+    const data = await queryOne<{ id: string }>(
+      "select id from public.assurance_reviews where project_id = $1::uuid and id = $2::uuid limit 1",
+      [projectId, reviewId],
+    );
+    return isUuid(data?.id)
+      ? { reviewId: data.id, error: false }
+      : { reviewId: null, error: true };
+  } catch {
+    return { reviewId: null, error: true };
+  }
 }
 
 async function answerFromEvidence(
   question: string,
   history: AssistantAnswer[],
   sources: AssistantSource[],
-  supabase: Awaited<ReturnType<typeof requireProjectMembership>>["supabase"],
   projectId: string,
   snapshot: PublishedAssessmentSnapshotRow | null,
 ): Promise<AssistantAnswer> {
-  const assessment = await loadRelatedAssessment(supabase, projectId, sources);
+  const assessment = await loadRelatedAssessment(projectId, sources);
   const priorTurns = boundedAdvisorTurns(
     history.map(({ question: priorQuestion, answer: priorAnswer }) => ({
       question: priorQuestion,
@@ -499,7 +520,6 @@ async function answerFromEvidence(
 }
 
 async function loadRelatedAssessment(
-  supabase: Awaited<ReturnType<typeof requireProjectMembership>>["supabase"],
   projectId: string,
   sources: AssistantSource[],
 ) {
@@ -508,27 +528,26 @@ async function loadRelatedAssessment(
     return { findings: [] as FindingRow[], actions: [] as ActionRow[] };
   }
 
-  const [findingResult, actionResult] = await Promise.all([
-    supabase
-      .from("assurance_findings")
-      .select(
-        "domain, condition, headline, explanation, baseline_document_ids, current_document_ids",
-      )
-      .eq("project_id", projectId)
-      .in("review_id", reviewIds)
-      .limit(MAX_RELATED_FINDINGS),
-    supabase
-      .from("assurance_actions")
-      .select("id, title, owner_name, priority")
-      .eq("project_id", projectId)
-      .in("review_id", reviewIds)
-      .neq("status", "completed")
-      .limit(MAX_RELATED_ACTIONS),
+  const [findingRows, actionRows] = await Promise.all([
+    query<FindingRow>(
+      `select domain, condition, headline, explanation, baseline_document_ids, current_document_ids
+         from public.assurance_findings
+        where project_id = $1::uuid and review_id = any($2::uuid[])
+        limit ${MAX_RELATED_FINDINGS}`,
+      [projectId, reviewIds],
+    ),
+    query<ActionRow>(
+      `select id, title, owner_name, priority
+         from public.assurance_actions
+        where project_id = $1::uuid and review_id = any($2::uuid[]) and status <> 'completed'
+        limit ${MAX_RELATED_ACTIONS}`,
+      [projectId, reviewIds],
+    ),
   ]);
   const relevantDocumentIds = new Set(
     sources.map((source) => source.documentId).filter(Boolean),
   );
-  const findings = ((findingResult.data ?? []) as unknown as FindingRow[]).filter(
+  const findings = findingRows.filter(
     (finding) =>
       [
         ...(finding.baseline_document_ids ?? []),
@@ -537,40 +556,42 @@ async function loadRelatedAssessment(
   );
   return {
     findings,
-    actions: (actionResult.data ?? []) as unknown as ActionRow[],
+    actions: actionRows,
   };
 }
 
 async function loadConversationMessages(
-  supabase: Awaited<ReturnType<typeof requireProjectMembership>>["supabase"],
   projectId: string,
   userId: string,
   conversationId: string,
 ) {
-  const { data, error } = await supabase
-    .from("assistant_interactions")
-    .select(
-      "question, answer, insufficient_evidence, evidence_links, inferred_claims, recommended_action_ids",
-    )
-    .eq("project_id", projectId)
-    .eq("user_id", userId)
-    .eq("conversation_id", conversationId)
-    .order("created_at", { ascending: false })
-    .limit(MAX_DISPLAY_TURNS);
-  if (error) return { error: true as const, messages: [] as AssistantAnswer[] };
+  let rows: InteractionRow[];
+  try {
+    const data = await query<InteractionRow>(
+      `select question, answer, insufficient_evidence, evidence_links, inferred_claims, recommended_action_ids
+         from public.assistant_interactions
+        where project_id = $1::uuid and user_id = $2::uuid and conversation_id = $3
+        order by created_at desc
+        limit ${MAX_DISPLAY_TURNS}`,
+      [projectId, userId, conversationId],
+    );
+    rows = [...data].reverse();
+  } catch {
+    return { error: true as const, messages: [] as AssistantAnswer[] };
+  }
 
-  const rows = ((data ?? []) as unknown as InteractionRow[]).reverse();
   const actionIds = [
     ...new Set(rows.flatMap((row) => row.recommended_action_ids ?? [])),
   ].filter(isUuid);
   const recommendations = new Map<string, AssistantRecommendation>();
   if (actionIds.length > 0) {
-    const { data: actions } = await supabase
-      .from("assurance_actions")
-      .select("id, title, owner_name, priority")
-      .eq("project_id", projectId)
-      .in("id", actionIds);
-    for (const action of (actions ?? []) as unknown as ActionRow[]) {
+    const actions = await query<ActionRow>(
+      `select id, title, owner_name, priority
+         from public.assurance_actions
+        where project_id = $1::uuid and id = any($2::uuid[])`,
+      [projectId, actionIds],
+    );
+    for (const action of actions) {
       recommendations.set(action.id, {
         id: action.id,
         title: action.title,

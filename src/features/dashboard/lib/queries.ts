@@ -6,6 +6,7 @@ import {
   type HealthDimension,
   type HealthStatus,
 } from "@/features/dashboard/lib/constants";
+import { callRpc, query } from "@/lib/db/pool";
 
 export type SnapshotValueSource = {
   documentId: string;
@@ -623,13 +624,11 @@ export async function getAutomaticAssessmentSnapshot(
   projectId: string,
   cutoff?: string | null,
 ): Promise<AutomaticSnapshotState> {
-  const { supabase } = await requireProjectMembership(projectId);
-  const { data, error } = await supabase.rpc("get_latest_assessment_snapshot", {
-    p_project_id: projectId,
-    ...(cutoff ? { p_cutoff: cutoff } : {}),
-  });
-  if (error) throw new Error(error.message);
-  const payload = (data ?? null) as LatestAssessmentPayload | null;
+  await requireProjectMembership(projectId);
+  const payload = (await callRpc<LatestAssessmentPayload | null>(
+    "get_latest_assessment_snapshot",
+    [projectId, ...(cutoff ? [cutoff] : [])],
+  )) ?? null;
   if (!payload) {
     return { cutoff: null, status: "none", pending: false, snapshot: null };
   }
@@ -645,18 +644,16 @@ export async function getAutomaticAssessmentSnapshot(
 export async function getAutomaticAssessmentPeriods(
   projectId: string,
 ): Promise<{ cutoff: string; status: string; pending: boolean }[]> {
-  const { supabase } = await requireProjectMembership(projectId);
-  const { data, error } = await supabase.rpc("get_project_assessment_periods", {
-    p_project_id: projectId,
-  });
-  if (error) throw new Error(error.message);
-  return ((data ?? []) as { cutoff: string; status: string | null; pending: boolean | null }[]).map(
-    (row) => ({
-      cutoff: row.cutoff,
-      status: row.status ?? "none",
-      pending: row.pending === true,
-    }),
-  );
+  await requireProjectMembership(projectId);
+  const data = (await callRpc<{ cutoff: string; status: string | null; pending: boolean | null }[] | null>(
+    "get_project_assessment_periods",
+    [projectId],
+  )) ?? [];
+  return data.map((row) => ({
+    cutoff: row.cutoff,
+    status: row.status ?? "none",
+    pending: row.pending === true,
+  }));
 }
 
 export type HealthCardMetric = {
@@ -737,64 +734,56 @@ type ActionRow = {
 };
 
 export async function getDashboardOverview(projectId: string) {
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
 
-  const [
-    { data: healthData, error: healthError },
-    { data: alertData, error: alertError },
-    { data: actionData, error: actionError },
-    { count: documentCount, error: documentCountError },
-    { count: chunkCount, error: chunkCountError },
-    { count: factCount, error: factCountError },
-    { count: summaryCount, error: summaryCountError },
-  ] =
+  const [healthData, alertData, actionData, countRows] =
     await Promise.all([
-      supabase
-        .from("dashboard_health_snapshots")
-        .select("dimension, score, status, evidence_coverage, status_text, source_summary, snapshot_date")
-        .eq("project_id", projectId)
-        .order("snapshot_date", { ascending: false }),
-      supabase
-        .from("dashboard_critical_alerts")
-        .select("id, severity, impacted_area, explanation, evidence_count, recommended_action, source_path, created_at")
-        .eq("project_id", projectId)
-        .in("severity", ["high", "critical"])
-        .order("created_at", { ascending: false })
-        .limit(5),
-      supabase
-        .from("recommended_actions")
-        .select("id, title, owner_name, due_date, priority, status, source_path")
-        .eq("project_id", projectId)
-        .order("priority", { ascending: false })
-        .order("due_date", { ascending: true })
-        .limit(5),
-      supabase
-        .from("documents")
-        .select("id", { count: "exact", head: true })
-        .eq("project_id", projectId),
-      supabase
-        .from("document_chunks")
-        .select("id", { count: "exact", head: true })
-        .eq("project_id", projectId),
-      supabase
-        .from("extracted_facts")
-        .select("id", { count: "exact", head: true })
-        .eq("project_id", projectId),
-      supabase
-        .from("document_summaries")
-        .select("id", { count: "exact", head: true })
-        .eq("project_id", projectId),
+      query<HealthSnapshotRow>(
+        `select dimension, score, status, evidence_coverage, status_text, source_summary,
+                snapshot_date::text as snapshot_date
+           from public.dashboard_health_snapshots
+          where project_id = $1::uuid
+          order by snapshot_date desc`,
+        [projectId],
+      ),
+      query<AlertRow>(
+        `select id, severity, impacted_area, explanation, evidence_count, recommended_action,
+                source_path, created_at::text as created_at
+           from public.dashboard_critical_alerts
+          where project_id = $1::uuid and severity = any($2::public.alert_severity[])
+          order by created_at desc
+          limit 5`,
+        [projectId, ["high", "critical"]],
+      ),
+      query<ActionRow>(
+        `select id, title, owner_name, due_date::text as due_date, priority, status, source_path
+           from public.recommended_actions
+          where project_id = $1::uuid
+          order by priority desc, due_date asc
+          limit 5`,
+        [projectId],
+      ),
+      query<{
+        document_count: string;
+        chunk_count: string;
+        fact_count: string;
+        summary_count: string;
+      }>(
+        `select
+           (select count(*) from public.documents where project_id = $1::uuid) as document_count,
+           (select count(*) from public.document_chunks where project_id = $1::uuid) as chunk_count,
+           (select count(*) from public.extracted_facts where project_id = $1::uuid) as fact_count,
+           (select count(*) from public.document_summaries where project_id = $1::uuid) as summary_count`,
+        [projectId],
+      ),
     ]);
 
-  if (healthError) throw new Error(healthError.message);
-  if (alertError) throw new Error(alertError.message);
-  if (actionError) throw new Error(actionError.message);
-  if (documentCountError) throw new Error(documentCountError.message);
-  if (chunkCountError) throw new Error(chunkCountError.message);
-  if (factCountError) throw new Error(factCountError.message);
-  if (summaryCountError) throw new Error(summaryCountError.message);
+  const documentCount = Number(countRows[0]?.document_count ?? 0);
+  const chunkCount = Number(countRows[0]?.chunk_count ?? 0);
+  const factCount = Number(countRows[0]?.fact_count ?? 0);
+  const summaryCount = Number(countRows[0]?.summary_count ?? 0);
 
-  const snapshots = (healthData ?? []) as unknown as HealthSnapshotRow[];
+  const snapshots = healthData as unknown as HealthSnapshotRow[];
   const latestByDimension = new Map<HealthDimension, HealthSnapshotRow>();
 
   for (const row of snapshots) {
@@ -840,10 +829,10 @@ export async function getDashboardOverview(projectId: string) {
       sourcePath: row.source_path ?? `/app/projects/${projectId}/anomalies`,
     })),
     evidenceStats: {
-      documents: documentCount ?? 0,
-      chunks: chunkCount ?? 0,
-      facts: factCount ?? 0,
-      summaries: summaryCount ?? 0,
+      documents: documentCount,
+      chunks: chunkCount,
+      facts: factCount,
+      summaries: summaryCount,
     } satisfies DashboardEvidenceStats,
   };
 }
