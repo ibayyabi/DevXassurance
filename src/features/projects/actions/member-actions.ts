@@ -9,7 +9,7 @@ import {
   type ProjectRole,
 } from "@/features/projects/lib/roles";
 import { findAuthUserByEmail } from "@/features/projects/lib/members";
-import { createServiceRoleClient } from "@/lib/supabase/service-role";
+import { queryOne, withTransaction } from "@/lib/db/pool";
 
 export type MemberActionState = {
   ok: boolean;
@@ -45,31 +45,24 @@ export async function addProjectMember(
     };
   }
 
-  const service = createServiceRoleClient();
+  try {
+    await withTransaction(async (client) => {
+      await client.query(
+        `insert into public.profiles (id, full_name) values ($1::uuid, $2)
+         on conflict (id) do update set full_name = excluded.full_name, updated_at = now()`,
+        [authUser.id, authUser.email ?? email],
+      );
 
-  const { error: profileError } = await service.from("profiles").upsert(
-    {
-      id: authUser.id,
-      full_name: authUser.email ?? email,
-    },
-    { onConflict: "id" },
-  );
-
-  if (profileError) {
-    return { ok: false, message: profileError.message };
-  }
-
-  const { error } = await service.from("project_members").upsert(
-    {
-      project_id: projectId,
-      user_id: authUser.id,
-      role,
-    },
-    { onConflict: "project_id,user_id" },
-  );
-
-  if (error) {
-    return { ok: false, message: error.message };
+      await client.query(
+        `insert into public.project_members (project_id, user_id, role)
+         values ($1::uuid, $2::uuid, $3::public.project_role)
+         on conflict (project_id, user_id)
+         do update set role = excluded.role, updated_at = now()`,
+        [projectId, authUser.id, role],
+      );
+    });
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
 
   revalidatePath(`/app/projects/${projectId}/members`);
@@ -95,12 +88,13 @@ export async function updateProjectMemberRole(formData: FormData) {
     return;
   }
 
-  const service = createServiceRoleClient();
-  await service
-    .from("project_members")
-    .update({ role })
-    .eq("id", memberId)
-    .eq("project_id", projectId);
+  await queryOne(
+    `update public.project_members
+        set role = $1::public.project_role, updated_at = now()
+      where id = $2::uuid and project_id = $3::uuid
+      returning id`,
+    [role, memberId, projectId],
+  );
 
   revalidatePath(`/app/projects/${projectId}/members`);
 }
@@ -119,13 +113,12 @@ export async function removeProjectMember(formData: FormData) {
     return;
   }
 
-  const service = createServiceRoleClient();
-  await service
-    .from("project_members")
-    .delete()
-    .eq("id", memberId)
-    .eq("project_id", projectId)
-    .eq("user_id", memberUserId);
+  await queryOne(
+    `delete from public.project_members
+      where id = $1::uuid and project_id = $2::uuid and user_id = $3::uuid
+      returning id`,
+    [memberId, projectId, memberUserId],
+  );
 
   revalidatePath(`/app/projects/${projectId}/members`);
 }

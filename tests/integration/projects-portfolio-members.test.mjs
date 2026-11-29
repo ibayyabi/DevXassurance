@@ -249,10 +249,11 @@ test("Track B files use Indonesian localization, automatic snapshot queries, and
   const membersWorkspace = read("src/features/projects/components/project-members-workspace.tsx");
   const memberActions = read("src/features/projects/actions/member-actions.ts");
 
-  assert.match(queries, /from\("assurance_assessment_snapshots"\)/);
-  assert.match(queries, /\.is\("superseded_at", null\)/);
+  assert.match(queries, /from public\.assurance_assessment_snapshots/);
+  assert.match(queries, /superseded_at is null/);
   assert.match(queries, /deriveProjectPortfolioCondition/);
   assert.doesNotMatch(queries, /Assigned organization/);
+  assert.doesNotMatch(queries, /supabase/i);
 
   assert.match(projectsPage, /XAssurance PMO/);
   assert.match(projectsPage, /Portofolio proyek/);

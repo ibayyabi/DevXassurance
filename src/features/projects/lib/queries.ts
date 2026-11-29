@@ -1,7 +1,8 @@
 import { notFound, redirect } from "next/navigation";
 import { connection } from "next/server";
 
-import { createClient } from "@/lib/supabase/server";
+import { getCurrentUser } from "@/lib/auth/session";
+import { query, queryOne } from "@/lib/db/pool";
 import {
   deriveProjectPortfolioCondition,
   type ProjectDomainSummary,
@@ -42,90 +43,85 @@ type ReviewSummaryRow = {
   updated_at: string | null;
 };
 
-type ProjectMemberRow = {
+type MembershipRow = {
   role: ProjectRole;
-  projects: {
-    id: string;
-    name: string;
-    health_status: string | null;
-    updated_at: string | null;
-    organizations: {
-      name: string;
-    } | null;
-  } | null;
+  project_id: string;
+  project_name: string;
+  health_status: string | null;
+  project_updated_at: string | null;
+  organization_name: string | null;
 };
 
 export async function requireUser() {
   await connection();
 
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.getClaims();
-
-  if (error || !data?.claims?.sub) {
+  const current = await getCurrentUser();
+  if (!current) {
     redirect("/login");
   }
 
   return {
-    supabase,
     user: {
-      id: data.claims.sub,
-      email: typeof data.claims.email === "string" ? data.claims.email : "",
+      id: current.id,
+      email: current.email,
     },
   };
 }
 
 export async function getAssignedProjects(): Promise<AssignedProject[]> {
-  const { supabase } = await requireUser();
-  const { data, error } = await supabase
-    .from("project_members")
-    .select(
-      "role, projects(id, name, health_status, updated_at, organizations(name))",
-    )
-    .order("created_at", { ascending: true });
+  const { user } = await requireUser();
 
-  if (error) {
-    throw new Error(error.message);
-  }
+  const assignedRows = await query<MembershipRow>(
+    `select pm.role,
+            p.id as project_id,
+            p.name as project_name,
+            p.health_status,
+            p.updated_at::text as project_updated_at,
+            o.name as organization_name
+       from public.project_members pm
+       join public.projects p on p.id = pm.project_id
+       left join public.organizations o on o.id = p.organization_id
+      where pm.user_id = $1::uuid
+      order by pm.created_at asc`,
+    [user.id],
+  );
 
-  const assigned = ((data ?? []) as unknown as ProjectMemberRow[])
-    .filter((row) => row.projects)
-    .map((row) => ({
-      projectId: row.projects!.id,
-      projectName: row.projects!.name,
-      organizationName: row.projects!.organizations?.name ?? "Organisasi proyek",
-      role: row.role,
-      healthStatus: row.projects!.health_status,
-      assuranceHeadline: null,
-      reportingPeriod: null,
-      updatedAt: row.projects!.updated_at,
-    }));
+  const assigned = assignedRows.map((row) => ({
+    projectId: row.project_id,
+    projectName: row.project_name,
+    organizationName: row.organization_name ?? "Organisasi proyek",
+    role: row.role,
+    healthStatus: row.health_status,
+    assuranceHeadline: null,
+    reportingPeriod: null,
+    updatedAt: row.project_updated_at,
+  }));
 
   if (assigned.length === 0) return assigned;
 
   const projectIds = assigned.map((project) => project.projectId);
-  const [
-    { data: snapshots, error: snapshotError },
-    { data: reviews, error: reviewError },
-  ] = await Promise.all([
-    supabase
-      .from("assurance_assessment_snapshots")
-      .select("id, project_id, cutoff, status, findings, published_at, generation")
-      .in("project_id", projectIds)
-      .is("superseded_at", null)
-      .order("cutoff", { ascending: false })
-      .order("generation", { ascending: false }),
-    supabase
-      .from("assurance_reviews")
-      .select("id, project_id, reporting_period, status, analysis_metadata, updated_at")
-      .in("project_id", projectIds)
-      .order("reporting_period", { ascending: false }),
+  const [snapshots, reviews] = await Promise.all([
+    query<SnapshotRow>(
+      `select id, project_id, cutoff::text as cutoff, status, findings,
+              published_at::text as published_at, generation
+         from public.assurance_assessment_snapshots
+        where project_id = any($1::uuid[])
+          and superseded_at is null
+        order by cutoff desc, generation desc`,
+      [projectIds],
+    ),
+    query<ReviewSummaryRow>(
+      `select id, project_id, reporting_period::text as reporting_period, status,
+              analysis_metadata, updated_at::text as updated_at
+         from public.assurance_reviews
+        where project_id = any($1::uuid[])
+        order by reporting_period desc`,
+      [projectIds],
+    ),
   ]);
 
-  if (snapshotError) throw new Error(snapshotError.message);
-  if (reviewError) throw new Error(reviewError.message);
-
   const latestSnapshotByProject = new Map<string, SnapshotSummaryInput>();
-  for (const snapshot of (snapshots ?? []) as SnapshotRow[]) {
+  for (const snapshot of snapshots) {
     if (!latestSnapshotByProject.has(snapshot.project_id)) {
       latestSnapshotByProject.set(snapshot.project_id, {
         cutoff: snapshot.cutoff,
@@ -137,20 +133,21 @@ export async function getAssignedProjects(): Promise<AssignedProject[]> {
   }
 
   const latestReviewByProject = new Map<string, ReviewSummaryRow>();
-  for (const review of (reviews ?? []) as ReviewSummaryRow[]) {
+  for (const review of reviews) {
     if (!latestReviewByProject.has(review.project_id)) {
       latestReviewByProject.set(review.project_id, review);
     }
   }
 
   const reviewIds = [...latestReviewByProject.values()].map((review) => review.id);
-  const { data: findings, error: findingError } = reviewIds.length
-    ? await supabase
-        .from("assurance_findings")
-        .select("review_id, domain, condition, headline")
-        .in("review_id", reviewIds)
-    : { data: [], error: null };
-  if (findingError) throw new Error(findingError.message);
+  const findings = reviewIds.length
+    ? await query<{ review_id: string; domain: string; condition: string; headline: string | null }>(
+        `select review_id, domain, condition, headline
+           from public.assurance_findings
+          where review_id = any($1::uuid[])`,
+        [reviewIds],
+      )
+    : [];
 
   return assigned.map((project) => {
     const latestSnapshot = latestSnapshotByProject.get(project.projectId) ?? null;
@@ -161,7 +158,7 @@ export async function getAssignedProjects(): Promise<AssignedProject[]> {
           status: latestReviewRow.status,
           updatedAt: latestReviewRow.updated_at,
           hasPublishedSuccess: Boolean(latestReviewRow.analysis_metadata?.last_success),
-          findings: (findings ?? [])
+          findings: findings
             .filter((finding) => finding.review_id === latestReviewRow.id)
             .map((finding) => ({
               domain: finding.domain,
@@ -191,38 +188,38 @@ export async function getAssignedProjects(): Promise<AssignedProject[]> {
 }
 
 export async function requireProjectMembership(projectId: string) {
-  const { supabase, user } = await requireUser();
-  const { data, error } = await supabase
-    .from("project_members")
-    .select(
-      "role, projects(id, name, health_status, updated_at, organizations(name))",
-    )
-    .eq("project_id", projectId)
-    .eq("user_id", user.id)
-    .maybeSingle();
+  const { user } = await requireUser();
+  const row = await queryOne<MembershipRow>(
+    `select pm.role,
+            p.id as project_id,
+            p.name as project_name,
+            p.health_status,
+            p.updated_at::text as project_updated_at,
+            o.name as organization_name
+       from public.project_members pm
+       join public.projects p on p.id = pm.project_id
+       left join public.organizations o on o.id = p.organization_id
+      where pm.project_id = $1::uuid
+        and pm.user_id = $2::uuid
+      limit 1`,
+    [projectId, user.id],
+  );
 
-  if (error) {
-    throw new Error(error.message);
-  }
-
-  const row = data as unknown as ProjectMemberRow | null;
-
-  if (!row?.projects) {
+  if (!row) {
     notFound();
   }
 
   return {
-    supabase,
     user,
     membership: {
-      projectId: row.projects.id,
-      projectName: row.projects.name,
-      organizationName: row.projects.organizations?.name ?? "Organisasi proyek",
+      projectId: row.project_id,
+      projectName: row.project_name,
+      organizationName: row.organization_name ?? "Organisasi proyek",
       role: row.role,
-      healthStatus: row.projects.health_status,
+      healthStatus: row.health_status,
       assuranceHeadline: null,
       reportingPeriod: null,
-      updatedAt: row.projects.updated_at,
+      updatedAt: row.project_updated_at,
     } satisfies AssignedProject,
   };
 }
