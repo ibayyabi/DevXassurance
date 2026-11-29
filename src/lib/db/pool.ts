@@ -100,6 +100,22 @@ function buildRpcCall(fnName: string, args: unknown[]): string {
   return `select * from public.${fnName}(${placeholders.join(', ')})`;
 }
 
+/**
+ * Wire values for a callRpc invocation. node-pg renders a JS array parameter
+ * as a PostgreSQL array literal (`{"elem",...}`), which is invalid ::jsonb
+ * input, so JSON payloads are serialized to their JSON text once and cast by
+ * the placeholder above.
+ */
+function rpcWireArgs(args: unknown[]): unknown[] {
+  return args.map((arg) => {
+    const isJsonbPayload = arg !== null && arg !== undefined
+      && typeof arg === 'object'
+      && !(arg instanceof Date)
+      && !Buffer.isBuffer(arg);
+    return isJsonbPayload ? JSON.stringify(arg) : arg;
+  });
+}
+
 export interface CallRpcOptions extends TransactionOptions {}
 
 /**
@@ -113,7 +129,7 @@ export async function callRpcRows<T = Record<string, unknown>>(
   options: CallRpcOptions = {},
 ): Promise<T[]> {
   return withTransaction(async (client) => {
-    const result = await client.query(buildRpcCall(fnName, args), args as unknown[]);
+    const result = await client.query(buildRpcCall(fnName, args), rpcWireArgs(args) as unknown[]);
     return result.rows as T[];
   }, options);
 }
@@ -131,7 +147,7 @@ export async function callRpc<T = unknown>(
   options: CallRpcOptions = {},
 ): Promise<T> {
   return withTransaction(async (client) => {
-    const result = await client.query(buildRpcCall(fnName, args), args as unknown[]);
+    const result = await client.query(buildRpcCall(fnName, args), rpcWireArgs(args) as unknown[]);
     if (result.rows.length === 0) {
       return undefined as T;
     }
