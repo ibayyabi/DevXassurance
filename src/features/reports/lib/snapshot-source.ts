@@ -57,6 +57,7 @@ type SnapshotPayload = {
  */
 export async function listPublishedSnapshots(
   projectId: string,
+  actorId: string,
 ): Promise<ReportSnapshotRef[]> {
   const [reviewRows, periods] = await Promise.all([
     query<ReviewRow>(
@@ -70,6 +71,7 @@ export async function listPublishedSnapshots(
     callRpc<{ cutoff: string; snapshot_id: string | null; status: string | null; published_at: string | null }[] | null>(
       "get_project_assessment_periods",
       [projectId],
+      { actorId },
     ),
   ]);
   const reviewRefs = reviewRows.flatMap(toSnapshotRef);
@@ -96,9 +98,10 @@ export async function listPublishedSnapshots(
 
 export async function resolveReportSnapshot(
   projectId: string,
-  snapshotId?: string | null,
+  snapshotId: string | null | undefined,
+  actorId: string,
 ): Promise<ReportSnapshot> {
-  const published = await listPublishedSnapshots(projectId);
+  const published = await listPublishedSnapshots(projectId, actorId);
   const ref = snapshotId
     ? published.find((snapshot) => snapshot.snapshotId === snapshotId)
     : published[0];
@@ -124,7 +127,7 @@ export async function resolveReportSnapshot(
       actions: ReportSnapshotAction[];
       sources: ReportSnapshotSource[];
       details?: ReportSnapshot["details"];
-    } | null>("get_assessment_report_snapshot", [projectId, ref.cutoff]));
+    } | null>("get_assessment_report_snapshot", [projectId, ref.cutoff], { actorId }));
     if (!payload) {
       throw new Error(
         "The selected assessment snapshot is not published for this project.",

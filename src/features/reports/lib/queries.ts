@@ -75,7 +75,7 @@ const previewColumns = `id, assurance_review_id, report_type, reporting_period, 
   created_at::text as created_at, snapshot_id, snapshot_cutoff, snapshot_version`;
 
 export async function getReportsWorkspace(projectId: string, selectedPreviewId?: string) {
-  const { membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
 
   const [previewRows, exportRows, snapshots] = await Promise.all([
     query<ReportPreviewRow>(
@@ -95,7 +95,7 @@ export async function getReportsWorkspace(projectId: string, selectedPreviewId?:
         limit 5`,
       [projectId],
     ),
-    listPublishedSnapshots(projectId),
+    listPublishedSnapshots(projectId, user.id),
   ]);
 
   const previews = previewRows.map(mapPreview);

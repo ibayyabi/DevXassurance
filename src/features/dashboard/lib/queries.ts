@@ -624,10 +624,11 @@ export async function getAutomaticAssessmentSnapshot(
   projectId: string,
   cutoff?: string | null,
 ): Promise<AutomaticSnapshotState> {
-  await requireProjectMembership(projectId);
+  const { user } = await requireProjectMembership(projectId);
   const payload = (await callRpc<LatestAssessmentPayload | null>(
     "get_latest_assessment_snapshot",
     [projectId, ...(cutoff ? [cutoff] : [])],
+    { actorId: user.id },
   )) ?? null;
   if (!payload) {
     return { cutoff: null, status: "none", pending: false, snapshot: null };
@@ -644,10 +645,11 @@ export async function getAutomaticAssessmentSnapshot(
 export async function getAutomaticAssessmentPeriods(
   projectId: string,
 ): Promise<{ cutoff: string; status: string; pending: boolean }[]> {
-  await requireProjectMembership(projectId);
+  const { user } = await requireProjectMembership(projectId);
   const data = (await callRpc<{ cutoff: string; status: string | null; pending: boolean | null }[] | null>(
     "get_project_assessment_periods",
     [projectId],
+    { actorId: user.id },
   )) ?? [];
   return data.map((row) => ({
     cutoff: row.cutoff,

@@ -26,13 +26,14 @@ export async function generateReportPreview(formData: FormData) {
   if (!audiences.includes(audience as (typeof audiences)[number])) return;
   if (!detailLevels.includes(detailLevel as (typeof detailLevels)[number])) return;
 
-  const { membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role))
     throw new Error("Your project role cannot manage reports.");
 
   const snapshot = await resolveReportSnapshot(
     projectId,
     requestedSnapshotId || null,
+    user.id,
   );
   const build = buildReportSections(snapshot, { audience, detailLevel });
 
@@ -53,7 +54,7 @@ export async function generateReportPreview(formData: FormData) {
         snapshot_cutoff: snapshot.cutoff,
         snapshot_version: snapshot.version,
       },
-    ]);
+    ], { actorId: user.id });
     revalidatePath(`/app/projects/${projectId}/reports`);
     revalidatePath(`/app/projects/${projectId}/assurance`);
     return;
@@ -77,7 +78,7 @@ export async function generateReportPreview(formData: FormData) {
       snapshot_cutoff: snapshot.cutoff,
       snapshot_version: snapshot.version,
     },
-  ]);
+  ], { actorId: user.id });
 
   revalidatePath(`/app/projects/${projectId}/reports`);
   revalidatePath(`/app/projects/${projectId}/assurance`);
@@ -143,7 +144,7 @@ export async function markReportReviewed(formData: FormData) {
 
   if (!projectId || !previewId) return;
 
-  const { membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role))
     throw new Error("Your project role cannot review reports.");
 
@@ -164,7 +165,7 @@ export async function markReportReviewed(formData: FormData) {
     preview.assurance_review_id,
     "approve",
     previewId,
-  ]);
+  ], { actorId: user.id });
 
   revalidatePath(`/app/projects/${projectId}/reports`);
   revalidatePath(`/app/projects/${projectId}/assurance`);
@@ -176,7 +177,7 @@ export async function exportReport(formData: FormData) {
   const format = String(formData.get("format") ?? "");
 
   if (!projectId || !previewId || !["pdf", "docx"].includes(format)) return;
-  const { membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role))
     throw new Error("Your project role cannot manage reports.");
 
@@ -207,7 +208,7 @@ export async function exportReport(formData: FormData) {
     reviewId,
     "export_check",
     previewId,
-  ]);
+  ], { actorId: user.id });
   if (!checked) throw new Error("The report preview is no longer available for export.");
   const {
     preview,
@@ -264,7 +265,7 @@ export async function exportReport(formData: FormData) {
         file_name: `project-assurance-${preview.report_type}-${generatedStamp}.${extension}`,
         file_size: reportBytes.byteLength,
       },
-    ]);
+    ], { actorId: user.id });
   } catch (finishError) {
     const message = finishError instanceof Error ? finishError.message : String(finishError);
     try {

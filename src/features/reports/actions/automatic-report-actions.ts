@@ -15,9 +15,9 @@ export async function approveAutomaticReport(formData: FormData) {
   const previewId = String(formData.get("previewId") ?? "");
   if (!projectId || !previewId) return;
 
-  const { membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) throw new Error("Your project role cannot manage reports.");
-  await callRpc("automatic_report_operation", [projectId, previewId, "approve"]);
+  await callRpc("automatic_report_operation", [projectId, previewId, "approve"], { actorId: user.id });
   revalidatePath(`/app/projects/${projectId}/reports`);
 }
 
@@ -27,7 +27,7 @@ export async function exportAutomaticReport(formData: FormData) {
   const format = formData.get("format");
   if (!projectId || !previewId || (format !== "pdf" && format !== "docx")) return;
 
-  const { membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) throw new Error("Your project role cannot manage reports.");
   const data = await callRpc<{
     report_fingerprint: string;
@@ -39,7 +39,7 @@ export async function exportAutomaticReport(formData: FormData) {
       edited_sections: Record<string, string> | null;
       included_evidence_counts: Record<string, number>;
     };
-  } | null>("automatic_report_operation", [projectId, previewId, "export_check"]);
+  } | null>("automatic_report_operation", [projectId, previewId, "export_check"], { actorId: user.id });
   if (!data) throw new Error("The report preview is no longer available for export.");
   const { preview, report_fingerprint: fingerprint } = data;
   const render = format === "pdf" ? renderReportPdf : renderReportDocx;
@@ -71,7 +71,7 @@ export async function exportAutomaticReport(formData: FormData) {
         file_name: fileName,
         file_size: bytes.length,
       },
-    ]);
+    ], { actorId: user.id });
   } catch (finishError) {
     const message = finishError instanceof Error ? finishError.message : String(finishError);
     try {
