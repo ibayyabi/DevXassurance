@@ -16,6 +16,10 @@ export function fixtureModelResponse(requestBody, requestPath) {
   let result;
   if (isGroupExtractionPrompt(prompt)) {
     result = extractionFixture(prompt);
+  } else if (prompt.startsWith("Classify the entire document once")) {
+    result = classificationFixture(prompt);
+  } else if (prompt.includes("EXECUTIVE_SUMMARY_INPUT_JSON=")) {
+    result = executiveSummaryFixture(prompt);
   } else if (prompt.startsWith("Extract comparable Schedule, Progress, and Risk values")) {
     result = reviewFixture(prompt);
   } else if (prompt.includes("current_verified_sources")) {
@@ -103,12 +107,50 @@ function extractionFixture(prompt) {
 function documentType(text) {
   const value = text.toLowerCase();
   if (/approved project baseline|approved baseline|baseline document/u.test(value)) return "approved_baseline";
-  if (/monthly progress report|progress report|project status report/u.test(value)) return "progress_report";
+  if (/monthly progress report|progress report|project status report|weekly report/u.test(value)) return "progress_report";
   if (/cost report/u.test(value)) return "cost_report";
   if (/risk register/u.test(value)) return "risk_register";
   if (/decision record/u.test(value)) return "decision_record";
   if (/issue log/u.test(value)) return "issue_log";
   return "other";
+}
+
+// Deterministic whole-document classification: reuse the same label cues as
+// the group fixture so suggestions stay traceable to the supplied references.
+function classificationFixture(prompt) {
+  const chunks = parsePromptSourceReferences(prompt);
+  const source = chunks.find((chunk) => typeof chunk.text === "string" && chunk.text.trim());
+  if (!source) throw new Error("Fixture classifier received no source reference.");
+  const fullText = chunks.map((chunk) => chunk.text).join("\n");
+  const type = documentType(fullText);
+  const role = type === "approved_baseline" ? "baseline" : type === "progress_report" ? "current" : "supporting";
+  return {
+    document_suggestions: {
+      suggested_document_type: type,
+      suggested_evidence_role: role,
+      classification_confidence: 0.9,
+      classification_reason: "Fixture classification follows labels present in the supplied source references.",
+      source_id: source.source_id,
+    },
+    quality_warning: null,
+  };
+}
+
+// Deterministic whole-document summary: one bullet derived from the first
+// group summary, citing that group's own validated sources.
+function executiveSummaryFixture(prompt) {
+  const input = JSON.parse(prompt.slice(prompt.indexOf("EXECUTIVE_SUMMARY_INPUT_JSON=") + "EXECUTIVE_SUMMARY_INPUT_JSON=".length));
+  const groups = Array.isArray(input.group_summaries) ? input.group_summaries : [];
+  const first = groups.find((group) => typeof group.summary === "string" && group.summary.trim());
+  const sourceIndexes = Array.isArray(first?.source_indexes) && first.source_indexes.length
+    ? first.source_indexes.filter((index) => Number.isInteger(index) && index >= 0).slice(0, 6)
+    : [0];
+  const words = (first ? first.summary : "The document was processed with validated source-backed summaries.").split(/\s+/u).slice(0, 40).join(" ");
+  return {
+    summary_text: `- ${words}`,
+    confidence: 0.9,
+    source_indexes: sourceIndexes,
+  };
 }
 
 function reviewFixture(prompt) {

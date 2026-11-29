@@ -210,7 +210,7 @@ test("cost observation query returns persisted scope source provenance", () => {
     source_location: null,
     documents: { title: "Weekly Report" },
   });
-  assert.match(costObservationColumns, /scope_source_id, scope_provenance/);
+  assert.match(costObservationColumns, /c\.scope_source_id, c\.scope_provenance/);
   assert.equal(row.scopeSourceId, "subject-value");
   assert.deepEqual(
     row.scopeProvenance.map(({ kind, sourceId, sheetName, cellReference, excerpt }) =>

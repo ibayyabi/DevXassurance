@@ -19,16 +19,20 @@ const projectId = "a1b2c3d4-0000-4000-8000-000000000001";
 
 function membershipPool(rpcCalls, response) {
   return {
-    callRpc: async (name, args) => {
-      rpcCalls.push({ name, args });
+    callRpc: async (name, args, options) => {
+      rpcCalls.push({ name, args, actorId: options?.actorId });
       return response;
     },
   };
 }
 
+// requireProjectMembership really resolves the session user and the membership;
+// the RPC read paths forward that user as the actor.
 function queriesDeps(rpcCalls, response) {
   return {
-    "@/features/projects/lib/queries": { requireProjectMembership: async () => ({}) },
+    "@/features/projects/lib/queries": {
+      requireProjectMembership: async () => ({ user: { id: "user-e2e" }, membership: { role: "admin" } }),
+    },
     "@/lib/db/pool": {
       ...membershipPool(rpcCalls, response),
       query: async () => [],
@@ -81,7 +85,7 @@ test("automatic snapshot read goes through the member-gated RPC with project sco
     projectId,
   );
   assert.deepEqual(calls, [
-    { name: "get_latest_assessment_snapshot", args: [projectId] },
+    { name: "get_latest_assessment_snapshot", args: [projectId], actorId: "user-e2e" },
   ]);
   const typed = state;
   assert.equal(typed.status, "partial");
@@ -141,7 +145,7 @@ test("period navigation lists queued, stale, and failed states honestly", async 
     "@/features/dashboard/lib/constants": { healthDimensions: [] },
   });
   const periods = await queries.getAutomaticAssessmentPeriods(projectId);
-  assert.deepEqual(calls, [{ name: "get_project_assessment_periods", args: [projectId] }]);
+  assert.deepEqual(calls, [{ name: "get_project_assessment_periods", args: [projectId], actorId: "user-e2e" }]);
   assert.deepEqual(periods.map((period) => `${period.cutoff}:${period.status}:${period.pending}`), [
     "2026-10-16:complete:false",
     "2026-10-09:queued:true",
