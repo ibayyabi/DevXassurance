@@ -88,18 +88,25 @@ export type FormulaCell = {
   formulaCacheStatus: FormulaCacheStatus;
   formulaCacheType: WorkbookCell["formulaCacheType"];
   formulaCacheRaw: string | null;
-  cacheProvenance: "stored_cached_result" | null;
+  cacheProvenance: "stored_cached_result" | "computed_from_source_cells" | null;
   rowStart: number;
   rowEnd: number;
 };
 
+// `computed_same_sheet` marks a cell whose cached-empty formula the parser
+// re-derived deterministically from same-sheet source cells (arithmetic,
+// comparisons, and a fixed whitelist of PMO functions only). The value is
+// recomputed, never stored in the file: anything the evaluator cannot resolve
+// (unknown functions, cross-sheet/external references, cycles, unresolved
+// inputs) keeps its original cache status fail-closed.
 export type FormulaCacheStatus =
   | "not_formula"
   | "cached_value"
   | "cached_empty"
   | "missing_cache"
   | "cached_error"
-  | "unknown";
+  | "unknown"
+  | "computed_same_sheet";
 
 export type WorkbookCell = {
   reference: string;

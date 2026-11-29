@@ -407,6 +407,66 @@ const validatorPhrases: [RegExp, LocalizedReason][] = [
       "Check the cost section of the report.",
     ),
   ],
+  // The five exclusion shapes that recur most often in real documents. Each
+  // names exactly what failed and the one step that closes it; a scope_label
+  // exclusion (`scope_label is not present in`) never matches the label row
+  // because a word boundary cannot follow the underscore.
+  [
+    /was excluded because .*\bexcerpt is not present in/i,
+    phrase(
+      "Kutipan bukti tidak cocok persis dengan teks sumber",
+      "Periksa teks pada dokumen asli, lalu proses ulang dokumen ini.",
+      "The quoted excerpt does not exactly match the source text",
+      "Check the text in the original document, then reprocess it.",
+    ),
+  ],
+  [
+    /was excluded because .*\bmeasure does not match its cited source/i,
+    phrase(
+      "Jenis angka biaya tidak cocok dengan kolom sumbernya",
+      "Periksa judul kolom tempat angka itu berada pada sumber.",
+      "The cost measure does not match its source column",
+      "Check the column heading where the figure sits in the source.",
+    ),
+  ],
+  [
+    /was excluded because .*\boriginal_value does not numerically match/i,
+    phrase(
+      "Angka yang dibaca tidak cocok secara numerik dengan sumbernya",
+      "Periksa angka pada sel atau kolom sumber, lalu proses ulang dokumen ini.",
+      "The extracted figure does not numerically match its source",
+      "Check the figure in the source cell or column, then reprocess it.",
+    ),
+  ],
+  [
+    /was excluded because .*\blabel is not present in/i,
+    phrase(
+      "Nama milestone atau item tidak ditemukan di sumber yang dikutip",
+      "Periksa nama item pada sumber, lalu proses ulang dokumen ini.",
+      "The milestone or item label is not present in the cited source",
+      "Check the item name in the source, then reprocess it.",
+    ),
+  ],
+  [
+    /llm_provider_transient_failure|HTTP 524|timed out/i,
+    phrase(
+      "Layanan AI terputus atau kehabisan waktu saat memproses dokumen",
+      "Proses ulang dokumen ini setelah beberapa saat.",
+      "The AI provider connection dropped or timed out while processing",
+      "Reprocess this document after a short wait.",
+    ),
+  ],
+  // The per-document cell-count message from the processing job; the group
+  // coverage sentence above stays mapped by its own more specific phrase.
+  [
+    /formula results are unavailable/i,
+    phrase(
+      "Hasil rumus tidak tersedia",
+      "Hitung ulang dan simpan berkas di aplikasi spreadsheet, lalu proses ulang dokumen ini.",
+      "The formula results are unavailable",
+      "Recalculate and save the file in a spreadsheet application, then reprocess it.",
+    ),
+  ],
 ];
 
 const evidenceFragments: [RegExp, string][] = [

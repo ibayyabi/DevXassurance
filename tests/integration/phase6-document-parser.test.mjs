@@ -1306,9 +1306,12 @@ test("XLSX propagates shared formulas to follower cells while preserving absolut
   );
   assert.equal(formulas.get("E5")?.formula, 'IF(D5="","",D5-C5)');
   assert.equal(formulas.get("E6")?.formula, 'IF(D6="","",D6-C6)');
-  assert.equal(formulas.get("E6")?.formulaCacheStatus, "cached_empty");
+  // T06: D6 is empty, so the propagated guarded blank is re-derived as a
+  // proven blank instead of staying an unavailable cached_empty result.
+  assert.equal(formulas.get("E6")?.formulaCacheStatus, "computed_same_sheet");
+  assert.equal(formulas.get("E6")?.formulaCacheRaw, "");
   assert.equal(formulas.get("F6")?.formula, 'IF(D6="","",IF(E6<-0.1,"Red","Green"))');
-  assert.equal(formulas.get("F6")?.formulaCacheStatus, "cached_empty");
+  assert.equal(formulas.get("F6")?.formulaCacheStatus, "computed_same_sheet");
   assert.equal(formulas.get("E7")?.formula, 'IF(D7="","",D7-C7)');
   assert.equal(formulas.get("E7")?.formulaCacheStatus, "cached_value");
   assert.equal(formulas.get("G6")?.formula, `IF('PM Summary'!$B$5="","M1",'PM Summary'!$B$5)`);

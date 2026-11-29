@@ -785,6 +785,24 @@ async function withProviderConcurrencySlot<T>(operation: () => Promise<T>): Prom
   }
 }
 
+// A single transient provider failure (HTTP 524/502/503, a dropped connection,
+// a timeout, or a 429) must not fail a whole group at once: the group is
+// retried with bounded exponential backoff and jitter before it defers or is
+// checkpointed failed. The budget is deliberately small so a retry chain never
+// exhausts the job lease; ownership loss and a deferral that spent no provider
+// request are never retried here.
+function groupTransientRetryLimit(): number {
+  const configured = Number(process.env.XASS_EXTRACTION_TRANSIENT_RETRIES ?? "2");
+  if (!Number.isFinite(configured)) return 2;
+  return Math.max(0, Math.min(3, Math.trunc(configured)));
+}
+
+function groupTransientRetryDelayMs(retry: number): number {
+  const baseMs = Number(process.env.XASS_LLM_RETRY_BASE_MS ?? "2000");
+  const boundedBase = Number.isFinite(baseMs) && baseMs > 0 ? baseMs : 2000;
+  return Math.min(30_000, boundedBase * 2 ** retry + Math.floor(Math.random() * 1_000));
+}
+
 export async function extractDocumentGroups(
   job: DocumentExtractionContext & { jobId?: string; fileBuffer: ArrayBuffer },
   chunks: ParsedChunk[],
@@ -954,13 +972,52 @@ export async function extractDocumentGroups(
         const previous = cacheByKey.get(work.group.groupKey);
         const priorAttempts = previous?.attemptCount ?? 0;
         let extraction: GroupAttemptResult;
+        // Provider request attempts spent by earlier transient rounds, added to
+        // the checkpoint's attempt count so retries stay accounted for.
+        let transientRetriesSpent = 0;
         try {
-          extraction = await extractGroupWithCorrection(
-            job,
-            work.group,
-            provider,
-            () => !deferRemainingGroups,
-          );
+          for (let transientRetry = 0; ; transientRetry += 1) {
+            let attemptError: GroupAttemptError;
+            try {
+              extraction = await extractGroupWithCorrection(
+                job,
+                work.group,
+                provider,
+                () => !deferRemainingGroups,
+              );
+              break;
+            } catch (error) {
+              attemptError = error as GroupAttemptError;
+            }
+            if (
+              attemptError.errorCode === "llm_provider_ownership_lost" ||
+              providerRequestBlocked(job) ||
+              attemptError.errorCode !== "llm_provider_transient_failure" ||
+              // Quota (HTTP 429) keeps its defer-at-once contract: a bounded
+              // retry against an exhausted quota spends requests without a
+              // chance of recovery and delays the defer that unblocks the
+              // remaining groups. 524/5xx/408, dropped connections, and
+              // timeouts are the retryable shapes here.
+              /HTTP 429\b/u.test(attemptError.message ?? "") ||
+              !(attemptError.attempts > 0) ||
+              transientRetry >= groupTransientRetryLimit()
+            ) {
+              throw attemptError;
+            }
+            transientRetriesSpent += attemptError.attempts;
+            const delayMs = groupTransientRetryDelayMs(transientRetry);
+            console.warn("Document extraction group retry after a transient provider failure", {
+              jobId: job.jobId ?? null,
+              projectId: job.projectId,
+              documentId: job.documentId,
+              groupIndex: work.group.groupIndex,
+              transientRetry: transientRetry + 1,
+              retryLimit: groupTransientRetryLimit(),
+              delayMs,
+              providerAttempts: attemptError.attempts,
+            });
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+          }
         } catch (error) {
           const attemptError = error as GroupAttemptError;
           // Ownership was lost mid-run: do not checkpoint a "failed" group over
@@ -988,7 +1045,7 @@ export async function extractDocumentGroups(
             await store.saveGroup(groupRecord(job, contentHash, parserVersion, work.group, {
               status: "failed",
               result: null,
-              attemptCount: priorAttempts + (attemptError.attempts ?? maxGroupAttempts()),
+              attemptCount: priorAttempts + transientRetriesSpent + (attemptError.attempts ?? maxGroupAttempts()),
               provider: provider.provider,
               model: provider.model,
               lastError: errorMessage,
@@ -1043,7 +1100,7 @@ export async function extractDocumentGroups(
           await store.saveGroup(groupRecord(job, contentHash, parserVersion, work.group, {
             status: "completed",
             result: extraction.value,
-            attemptCount: priorAttempts + extraction.attempts,
+            attemptCount: priorAttempts + transientRetriesSpent + extraction.attempts,
             provider: usedProvider.provider,
             model: usedProvider.model,
             lastError: null,
@@ -2057,7 +2114,7 @@ function mergeSplitGroupMetadataSuggestions(
 ): GroupMetadataSuggestions {
   const suggestions = values.map((value) => value.group_metadata_suggestions);
   const pick = (
-    field: "suggested_document_date" | "detected_reporting_period" | "suggested_workstream",
+    field: "suggested_document_date" | "detected_reporting_period",
   ) => {
     const candidates = uniqueText(suggestions.map((suggestion) => suggestion[field] ?? ""));
     if (candidates.length > 1) {
@@ -2066,10 +2123,13 @@ function mergeSplitGroupMetadataSuggestions(
     }
     return candidates[0] ?? null;
   };
+  // Workstream spellings normalize before they count as a disagreement.
+  const workstreamConsensus = consensusWorkstream(suggestions.map((suggestion) => suggestion.suggested_workstream));
+  if (workstreamConsensus.note) notes.push(workstreamConsensus.note);
   const merged: GroupMetadataSuggestions = {
     suggested_document_date: pick("suggested_document_date"),
     detected_reporting_period: pick("detected_reporting_period"),
-    suggested_workstream: pick("suggested_workstream"),
+    suggested_workstream: workstreamConsensus.value,
     evidence_chunk_index: null,
     excerpt: null,
   };
@@ -2156,6 +2216,30 @@ function sourceReferencesForChunk(chunk: ParsedChunk) {
         modelText: chunk.chunkText,
         sourceLocation: chunk.sourceLocation,
       }];
+}
+
+// Micro-format normalization for excerpt/label matching: the model quotes what
+// it saw, and a curly quote, a line wrap inside a cell, or a double space is
+// not an evidence difference. Only presentation is normalized — never value
+// content — so a normalized match still publishes the canonical source text.
+function normalizeQuotedText(text: string): string {
+  return text
+    .replace(/\r\n?/gu, "\n")
+    .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035]/gu, "'")
+    .replace(/[\u201C\u201D\u201E\u201F\u2033\u2036]/gu, '"')
+    .replace(/[\u00A0\u2000-\u200B\u202F\u3000]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .replace(/\s+([,.;:!?%)])/gu, "$1")
+    .replace(/\(\s+/gu, "(")
+    .trim();
+}
+
+/** Exact substring match first, then the normalized comparison, both
+ * case-insensitive: a label that cited verbatim before T06 keeps citing. */
+function excerptContainsText(excerpt: string | null | undefined, needle: string | null | undefined): boolean {
+  if (!excerpt || !needle) return false;
+  if (excerpt.includes(needle)) return true;
+  return normalizeQuotedText(excerpt).toLocaleLowerCase().includes(normalizeQuotedText(needle).toLocaleLowerCase());
 }
 
 function allowedSourceCitations(group: ChunkGroup) {
@@ -2432,6 +2516,11 @@ export function isGuardedBlankFormulaCell(
           candidate.cellReference.toUpperCase() === targetRef,
       );
       if (targetCell) {
+        // A deterministically proven blank target makes its followers proven
+        // blanks too: their cached-empty result is correct, not unavailable.
+        if (targetCell.formulaCacheStatus === "computed_same_sheet" && !(targetCell.formulaCacheRaw ?? "").trim()) {
+          return true;
+        }
         return isGuardedBlankFormulaCell(targetChunk, targetCell, allChunks, nextVisited);
       }
     }
@@ -3130,7 +3219,7 @@ function sourceRagClaimFromCandidate(
     errors,
     5000,
   );
-  if (excerpt && citation && !citation.excerpt.includes(excerpt)) {
+  if (excerpt && citation && !excerptContainsText(citation.excerpt, excerpt)) {
     errors.push(`${path}.source_rag_claim.excerpt is not present in the cited source`);
   }
   const rag = citedReference(group, citation);
@@ -5873,7 +5962,10 @@ function validateGroupExtraction(
     let excerpt = boundedString(item.excerpt, `${path}.excerpt`, rowErrors, 5000);
     if (citation && excerpt && !citation.excerpt.includes(excerpt)) {
       // The model quotes the compact text it saw; publish the canonical text.
+      // A normalized match (curly quotes, line wraps, double spaces) proves the
+      // same quote and publishes the canonical text too — never the variant.
       if (citation.model_excerpt?.includes(excerpt)) excerpt = citation.excerpt;
+      else if (excerptContainsText(citation.excerpt, excerpt)) excerpt = citation.excerpt;
       else rowErrors.push(`${path}.excerpt is not present in the cited source`);
     }
     if (citation && excerpt && !siblingFormulaTolerated && citationHasUnavailableFormula(group, citation)) {
@@ -5882,7 +5974,7 @@ function validateGroupExtraction(
     return excerpt;
   };
   const textIsCited = (candidate: string | null, excerpt: string | null) =>
-    !candidate || Boolean(excerpt?.toLocaleLowerCase().includes(candidate.toLocaleLowerCase()));
+    !candidate || excerptContainsText(excerpt, candidate);
   const checkedDate = (
     value: unknown,
     excerpt: string | null,
@@ -5929,7 +6021,7 @@ function validateGroupExtraction(
     if (!["project", "wbs", "unknown"].includes(scopeLevel)) rowErrors.push(`${path}.scope_level is invalid`);
     if (scopeLevel === "wbs" && !scopeLabel) rowErrors.push(`${path}.scope_label is required for WBS scope`);
     if (scopeLevel !== "wbs" && scopeLabel) rowErrors.push(`${path}.scope_label is only valid for WBS scope`);
-    if (rawDate && !excerpt?.includes(rawDate)) rowErrors.push(`${path}.raw_date is not present in the cited excerpt`);
+    if (rawDate && !excerptContainsText(excerpt, rawDate)) rowErrors.push(`${path}.raw_date is not present in the cited excerpt`);
     // "Tahap 2 Januari 2026" is a stage counter, not a milestone date: the
     // wording states no day, so it stays a gap (date: null) rather than being
     // normalized into a fabricated day.
@@ -6009,7 +6101,7 @@ function validateGroupExtraction(
     if (scopeLevel === "wbs" && !scopeLabel) rowErrors.push(`${path}.scope_label is required for WBS scope`);
     if (scopeLevel !== "wbs" && scopeLabel) rowErrors.push(`${path}.scope_label is only valid for WBS scope`);
     if (percentValue === null || percentValue === undefined) rowErrors.push(`${path}.percent must be a source-backed percentage`);
-    if (rawValue && !excerpt?.includes(rawValue)) rowErrors.push(`${path}.raw_value is not present in the cited excerpt`);
+    if (rawValue && !excerptContainsText(excerpt, rawValue)) rowErrors.push(`${path}.raw_value is not present in the cited excerpt`);
     // The measurement kind comes only from the citation itself: the cited
     // cell's own header label, or the narrative excerpt. The row's other
     // columns, the evidence role, and the value's magnitude never decide it.
@@ -6266,7 +6358,7 @@ function validateGroupExtraction(
     } else if (!riskRegisterStatementMatches(state as ExtractedRiskRegisterStatement["state"], excerpt ?? "")) {
       rowErrors.push(`${path}.state is not supported by its cited wording`);
     }
-    if (rawValue && !excerpt?.includes(rawValue)) rowErrors.push(`${path}.raw_value is not present in the cited excerpt`);
+    if (rawValue && !excerptContainsText(excerpt, rawValue)) rowErrors.push(`${path}.raw_value is not present in the cited excerpt`);
     checkPeriodLabel(citation, periodLabel, `${path}.period_label`, rowErrors, rawValue);
     if (rowErrors.length) {
       warnObservationInvalidRow("risk", path, rowErrors);
@@ -6312,13 +6404,23 @@ function validateGroupExtraction(
       const warnings = observationWarnings[domain];
       const conflicts = groupConflicts[domain];
       const domainCandidateAmbiguity = candidateAmbiguityDomains.has(domain);
-      const state: AssuranceCoverageState = warnings.length || unavailableFormula
-        ? "unprocessed"
-        : conflicts.length || domainCandidateAmbiguity
-          ? "ambiguous_conflicting"
-          : observationCounts[domain] > 0
-            ? "processed"
-            : "absent";
+      // One excluded minor row must not downgrade a whole domain that other
+      // rows of the same group already prove with valid provenance: accepted
+      // observations keep the domain processed while the exclusion stays in
+      // the warning and in the coverage reason below. A domain with no
+      // accepted observation can still never prove that it has no value, and
+      // an unavailable formula result keeps the conservative unprocessed
+      // state. A genuine conflict is the more precise diagnosis and outranks
+      // row-exclusion warnings; both states stay blocking.
+      const state: AssuranceCoverageState = conflicts.length || domainCandidateAmbiguity
+        ? "ambiguous_conflicting"
+        : warnings.length && observationCounts[domain] > 0 && !unavailableFormula
+          ? "processed"
+          : warnings.length || unavailableFormula
+            ? "unprocessed"
+            : observationCounts[domain] > 0
+              ? "processed"
+              : "absent";
       const reason = warnings.length
         ? warnings.join(" ").slice(0, 1000)
         : unavailableFormula
@@ -7238,6 +7340,51 @@ function aggregateHealthSnapshots(
   });
 }
 
+// Workstream labels repeat across groups with cosmetic variants ("SB01 - Alarm
+// Kebencanaan" vs "Alarm Kebencanaan"). Trim, case, and a numeric code prefix
+// are presentation, not disagreement; the majority variant is published with a
+// transparent warning. Genuinely different workstreams still fail closed to a
+// blank when no variant carries a majority.
+export function normalizeWorkstreamLabel(value: string): string {
+  return value.trim().replace(/^(?:SB|WS|WBS|SW|PKG)\s*\d{1,3}\s*[\s\-:.]*\s*/i, "").trim().toLocaleLowerCase();
+}
+
+function consensusWorkstream(values: Array<string | null | undefined>): {
+  value: string | null;
+  note: string | null;
+} {
+  const labeled = values.filter((value): value is string =>
+    typeof value === "string" && Boolean(value.trim()),
+  );
+  if (!labeled.length) return { value: null, note: null };
+  const buckets = new Map<string, { count: number; variants: Map<string, number> }>();
+  for (const value of labeled) {
+    const key = normalizeWorkstreamLabel(value);
+    // A label that names only its own code prefix carries no workstream value
+    // to compare, so it can never back a consensus.
+    if (!key) return { value: null, note: null };
+    const bucket = buckets.get(key) ?? { count: 0, variants: new Map<string, number>() };
+    bucket.count += 1;
+    bucket.variants.set(value.trim(), (bucket.variants.get(value.trim()) ?? 0) + 1);
+    buckets.set(key, bucket);
+  }
+  const ranked = [...buckets.values()].sort((left, right) => right.count - left.count);
+  if (ranked.length > 1 && ranked[0].count === ranked[1].count) {
+    return {
+      value: null,
+      note: "Conflicting evidence groups disagreed on suggested_workstream; those metadata fields were left blank.",
+    };
+  }
+  const winner = ranked[0];
+  const variantRanking = [...winner.variants.entries()].sort((left, right) => right[1] - left[1]);
+  return {
+    value: variantRanking[0][0],
+    note: buckets.size > 1 || winner.variants.size > 1
+      ? "group_metadata_suggestions.suggested_workstream variants were merged after normalization; the most frequent variant was kept."
+      : null,
+  };
+}
+
 function aggregateSuggestions(
   groups: GroupMetadataSuggestions[],
   classification: DocumentClassificationResult,
@@ -7246,6 +7393,8 @@ function aggregateSuggestions(
   qualityWarnings: string[];
 } {
   const conflicts: string[] = [];
+  // Dates must agree exactly: a reported-period variation is a real
+  // disagreement, never a presentation variant.
   const choose = <T extends string>(key: keyof GroupMetadataSuggestions): T | null => {
     const values = [...new Set(groups.map((group) => group[key]).filter((value): value is T => typeof value === "string" && Boolean(value)))];
     if (values.length > 1) {
@@ -7256,10 +7405,12 @@ function aggregateSuggestions(
   };
   const suggestedDocumentDate = choose<string>("suggested_document_date");
   const detectedReportingPeriod = choose<string>("detected_reporting_period");
-  const suggestedWorkstream = choose<string>("suggested_workstream");
+  const workstreamConsensus = consensusWorkstream(groups.map((group) => group.suggested_workstream));
+  const suggestedWorkstream = workstreamConsensus.value;
   const qualityWarnings = conflicts.length
     ? [`Conflicting evidence groups disagreed on ${conflicts.join(", ")}; those metadata fields were left blank.`]
     : [];
+  if (workstreamConsensus.note) qualityWarnings.push(workstreamConsensus.note);
   qualityWarnings.push(...classification.qualityWarnings);
   const sourceCitations = uniqueCitations([
     ...groups.flatMap((group) =>

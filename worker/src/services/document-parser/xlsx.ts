@@ -102,6 +102,10 @@ export async function parseXlsxDocument(
           .filter((cell) => cell.value || cell.formula || cell.formulaCacheStatus !== "not_formula"),
       })).filter((row) => row.cells.length);
       if (!rows.length) continue;
+      // A workbook saved without recalculation stores empty caches for its
+      // formulas; provable same-sheet arithmetic is re-derived here so simple
+      // PMO formulas stop failing closed as unavailable evidence.
+      evaluateCachedEmptyFormulas(rows);
       const sheetCurrencyHint = detectSheetCurrencyHint(rows.flatMap((row) => row.cells));
 
       const tables: typeof rows[] = [];
@@ -311,7 +315,11 @@ export async function parseXlsxDocument(
               formulaCacheStatus: cell.formulaCacheStatus,
               formulaCacheType: cell.formulaCacheType,
               formulaCacheRaw: cell.formulaCacheRaw,
-              cacheProvenance: cell.formulaCacheStatus === "cached_value" ? "stored_cached_result" : null,
+              cacheProvenance: cell.formulaCacheStatus === "cached_value"
+                ? "stored_cached_result"
+                : cell.formulaCacheStatus === "computed_same_sheet"
+                  ? "computed_from_source_cells"
+                  : null,
               rowStart: row.number,
               rowEnd: row.number,
             }],
@@ -471,22 +479,27 @@ export async function parseXlsxDocument(
               ? " (no cached value)"
               : formulaStatus === "cached_empty"
                 ? " (cached value: empty)"
-                : formulaStatus === "cached_error"
-                  ? ` (cached error: ${cell.formulaCacheRaw ?? cell.value ?? "unknown error"})`
-                  : formulaStatus === "unknown"
-                    ? " (formula cache status unknown)"
-                    : formulaStatus === "cached_value"
-                      ? ` (stored cached result: ${cell.value}; freshness not established)`
-                      : "";
+                : formulaStatus === "computed_same_sheet"
+                  ? ` (computed from source cells: ${cell.formulaCacheRaw === "" ? "blank" : cell.formulaCacheRaw}; not stored in the workbook)`
+                  : formulaStatus === "cached_error"
+                    ? ` (cached error: ${cell.formulaCacheRaw ?? cell.value ?? "unknown error"})`
+                    : formulaStatus === "unknown"
+                      ? " (formula cache status unknown)"
+                      : formulaStatus === "cached_value"
+                        ? ` (stored cached result: ${cell.value}; freshness not established)`
+                        : "";
             const displayValue = percentFormattedDisplayValue(cell, isoDate) ?? cell.value;
             // Currency is stamped only on a non-empty numeric cell whose format
             // or monetary header settles it; date serials, text, and unresolved
-            // formula caches are never given a currency they cannot prove.
+            // formula caches are never given a currency they cannot prove. A
+            // deterministically computed formula result is proven evidence and
+            // carries the same currency its numeric literal would.
+            const computedValueText = formulaStatus === "computed_same_sheet" ? cell.formulaCacheRaw ?? "" : cell.value;
             const currencyCode = !dateSerialCell &&
-              cell.value.trim() &&
+              computedValueText.trim() &&
               !cell.textual &&
               !(cell.numberFormat && isPercentNumberFormat(cell.numberFormat)) &&
-              Number.isFinite(Number(cell.value)) &&
+              Number.isFinite(Number(computedValueText)) &&
               !["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus)
               ? detectCurrencyFromNumberFormat(cell.numberFormat) ??
                 detectCurrencyFromCostHeader(label ?? "", tableCurrencyHint)
@@ -1361,7 +1374,9 @@ function diagnoseTableAmbiguity(
       )
       : [];
     const extraAllFormulaCached = extraCells.every((cells) =>
-      cells.every((cell) => cell.formulaCacheStatus === "cached_value" || cell.formulaCacheStatus === "cached_empty"),
+      cells.every((cell) =>
+        ["cached_value", "cached_empty", "computed_same_sheet"].includes(cell.formulaCacheStatus),
+      ),
     );
     const extraPopulated = extraCells.flat().filter((cell) => Boolean(cell.value.trim()));
     const extraIsSparse =
@@ -1386,6 +1401,10 @@ function diagnoseTableAmbiguity(
     if (bannerRowNumbers.has(row.number) || totalRowNumbers.has(row.number) || sectionRowNumbers.has(row.number)) continue;
     for (const cell of row.cells) {
       if (["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus)) continue;
+      // A proven-blank computed result carries no type evidence, exactly like
+      // the unresolved cache it was derived from; a computed value types like
+      // a stored cached result.
+      if (cell.formulaCacheStatus === "computed_same_sheet" && !(cell.formulaCacheRaw ?? "").trim()) continue;
       const column = columnNumber(cell.reference);
       if (!column || column === skipValueColumnTypeCheck) continue;
       // Calendar columns in a recognized Gantt grid and cost columns in a
@@ -1394,7 +1413,7 @@ function diagnoseTableAmbiguity(
       if (calendarHeaderColumns.has(column) || moneyCueColumns.has(column)) continue;
       const type = isDateLikeCell(cell)
         ? "date"
-        : cell.formulaCacheStatus === "cached_value"
+        : cell.formulaCacheStatus === "cached_value" || cell.formulaCacheStatus === "computed_same_sheet"
           ? cell.formulaCacheType ?? "unknown"
           : cell.textual ? "text" : "number";
       const types = dataTypesByColumn.get(column) ?? new Set<string>();
@@ -1591,3 +1610,647 @@ function detectLayoutDriftRows(
       `Sheet "${sheetName}" table rows ${rowRanges.join(", ")} (${cellRangeStart}-${cellRangeEnd}) has layout drift indicators (layout_drift): ${driftRows.size} ${driftRows.size === 1 ? "row no longer matches" : "rows no longer match"} the declared header columns; their values are kept as raw unattributed evidence without column-role labels and may need a review.`,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Deterministic same-sheet evaluation for cached_empty formula cells.
+//
+// A workbook saved without a recalculation stores no cached value for its
+// formulas (`cached_empty`), which fail-closed reporting surfaces as "Formula
+// results are unavailable" even for arithmetic as simple as G5-F5+1. When such
+// a formula only references same-sheet cells and uses only safe, deterministic
+// operations (basic arithmetic, comparisons, and a fixed whitelist of common
+// PMO functions), the parser re-derives the value from the workbook's own
+// cells and marks it `computed_same_sheet` with an explicit provenance. The
+// value is recomputed, never invented: an unknown function, a cross-sheet or
+// external reference, a circular reference, or an unresolved referenced cell
+// keeps the original cache status and the existing fail-closed review.
+// ---------------------------------------------------------------------------
+
+type FormulaValue =
+  | { kind: "number"; value: number }
+  | { kind: "string"; value: string }
+  | { kind: "boolean"; value: boolean }
+  | { kind: "blank" }
+  | { kind: "range"; references: string[] };
+
+// Soft evaluation failure: deterministic given fully resolved inputs (#DIV/0!,
+// #VALUE!, type errors). IFERROR may catch it. Hard failures (an unresolved
+// input cache, a cycle, an out-of-scope reference) are never catchable: the
+// real workbook's result is unknowable from this file alone, so the cell stays
+// fail-closed instead of being resolved to the fallback.
+class FormulaEvaluationError extends Error {
+  constructor(readonly catchable: boolean, message: string) {
+    super(message);
+  }
+}
+
+const FORMULA_EVALUATION_FUNCTIONS = new Set([
+  "IF", "SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "IFERROR", "ROUND",
+]);
+
+const FORMULA_EVALUATION_LIMITS = {
+  formulaLength: 500,
+  depth: 24,
+  rangeCells: 5000,
+  resolvedCellsPerSheet: 2000,
+};
+
+type FormulaNode =
+  | { type: "value"; value: FormulaValue }
+  | { type: "ref"; reference: string }
+  | { type: "range"; references: string[] }
+  | { type: "unary"; operator: "-"; operand: FormulaNode }
+  | { type: "binary"; operator: string; left: FormulaNode; right: FormulaNode }
+  | { type: "call"; name: string; args: FormulaNode[] };
+
+type FormulaToken =
+  | { type: "number"; text: string }
+  | { type: "string"; value: string }
+  | { type: "ref"; text: string }
+  | { type: "name"; name: string }
+  | { type: "operator"; text: string }
+  | { type: "lparen" }
+  | { type: "rparen" }
+  | { type: "comma" }
+  | { type: "colon" };
+
+function normalizedFormulaReference(reference: string): string {
+  return reference.replace(/\$/gu, "").toUpperCase();
+}
+
+// Excel stores plain raw numbers; percent-style or thousand-separated literals
+// are never coerced, so a value the workbook did not store numerically stays a
+// string and fails closed in arithmetic.
+function parseFormulaNumber(text: string): number | null {
+  return /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:E[+-]?\d+)?$/i.test(text) ? Number(text) : null;
+}
+
+function formatComputedFormulaValue(value: FormulaValue): string {
+  if (value.kind === "blank") return "";
+  if (value.kind === "boolean") return value.value ? "TRUE" : "FALSE";
+  if (value.kind === "string") return value.value;
+  if (value.kind !== "number") {
+    throw new FormulaEvaluationError(false, "A range has no single value to format.");
+  }
+  return String(Number(value.value.toPrecision(12)));
+}
+
+function tokenizeDeterministicFormula(formula: string): FormulaToken[] {
+  const body = formula.replace(/^\s*=/u, "").trim();
+  if (!body) throw new FormulaEvaluationError(false, "The formula is empty.");
+  if (body.length > FORMULA_EVALUATION_LIMITS.formulaLength) {
+    throw new FormulaEvaluationError(false, "The formula exceeds the deterministic evaluation length bound.");
+  }
+  // Cross-sheet ("!"), external ("["), and array ("{") references never stay
+  // inside the same-sheet proof this evaluator can make.
+  if (/[!\[{]/u.test(body)) {
+    throw new FormulaEvaluationError(false, "The formula references another sheet or an external workbook.");
+  }
+  const tokens: FormulaToken[] = [];
+  let position = 0;
+  while (position < body.length) {
+    const char = body[position];
+    if (/\s/u.test(char)) {
+      position += 1;
+      continue;
+    }
+    if (char === '"') {
+      let value = "";
+      let cursor = position + 1;
+      let closed = false;
+      while (cursor < body.length) {
+        if (body[cursor] === '"') {
+          if (body[cursor + 1] === '"') {
+            value += '"';
+            cursor += 2;
+            continue;
+          }
+          closed = true;
+          cursor += 1;
+          break;
+        }
+        value += body[cursor];
+        cursor += 1;
+      }
+      if (!closed) throw new FormulaEvaluationError(false, "The formula contains an unterminated string.");
+      tokens.push({ type: "string", value });
+      position = cursor;
+      continue;
+    }
+    const numberMatch = /^(?:\d+(?:\.\d+)?|\.\d+)/u.exec(body.slice(position));
+    if (numberMatch) {
+      tokens.push({ type: "number", text: numberMatch[0] });
+      position += numberMatch[0].length;
+      continue;
+    }
+    // A cell reference must not swallow a function name (LOG10( … )): the
+    // lookahead rejects a ref followed by a name character or a call paren.
+    const refMatch = /^\$?[A-Za-z]{1,3}\$?\d+(?![A-Za-z0-9_.(])/u.exec(body.slice(position));
+    if (refMatch) {
+      tokens.push({ type: "ref", text: refMatch[0] });
+      position += refMatch[0].length;
+      continue;
+    }
+    const nameMatch = /^[A-Za-z_][A-Za-z0-9_.]*/u.exec(body.slice(position));
+    if (nameMatch) {
+      const name = nameMatch[0];
+      if (/^(?:TRUE|FALSE)$/iu.test(name)) {
+        tokens.push({ type: "operator", text: name.toUpperCase() });
+      } else {
+        tokens.push({ type: "name", name });
+      }
+      position += name.length;
+      continue;
+    }
+    const operatorMatch = /^(?:<>|<=|>=|[=<>+\-*/%,:()])/u.exec(body.slice(position));
+    if (operatorMatch) {
+      const text = operatorMatch[0];
+      if (text === "(") tokens.push({ type: "lparen" });
+      else if (text === ")") tokens.push({ type: "rparen" });
+      else if (text === ",") tokens.push({ type: "comma" });
+      else if (text === ":") tokens.push({ type: "colon" });
+      else tokens.push({ type: "operator", text });
+      position += text.length;
+      continue;
+    }
+    throw new FormulaEvaluationError(false, `The formula contains a construct the deterministic evaluator does not support: ${JSON.stringify(char)}.`);
+  }
+  return tokens;
+}
+
+function parseDeterministicFormula(tokens: FormulaToken[]): FormulaNode {
+  let cursor = 0;
+  const peek = () => tokens[cursor];
+  const consumeExpected = (token: FormulaToken | undefined, expected: FormulaToken["type"]) => {
+    if (!token || token.type !== expected) {
+      throw new FormulaEvaluationError(false, "The formula is not a well-formed expression.");
+    }
+    cursor += 1;
+    return token;
+  };
+  const parseRangeNode = (start: FormulaToken): FormulaNode => {
+    const startRef = start.type === "ref" ? start : undefined;
+    if (!startRef) throw new FormulaEvaluationError(false, "A range must start at a cell reference.");
+    consumeExpected(tokens[cursor], "colon");
+    const end = tokens[cursor];
+    if (!end || end.type !== "ref") throw new FormulaEvaluationError(false, "A range must end at a cell reference.");
+    cursor += 1;
+    const startCoords = parseCellCoords(startRef.text);
+    const endCoords = parseCellCoords(end.text);
+    if (!startCoords || !endCoords) throw new FormulaEvaluationError(false, "A range reference is malformed.");
+    if ((endCoords.col - startCoords.col + 1) * (endCoords.row - startCoords.row + 1) > FORMULA_EVALUATION_LIMITS.rangeCells) {
+      throw new FormulaEvaluationError(false, "A range exceeds the deterministic evaluation size bound.");
+    }
+    const references: string[] = [];
+    for (let column = Math.min(startCoords.col, endCoords.col); column <= Math.max(startCoords.col, endCoords.col); column += 1) {
+      for (let row = Math.min(startCoords.row, endCoords.row); row <= Math.max(startCoords.row, endCoords.row); row += 1) {
+        references.push(`${columnLetters(column)}${row}`);
+      }
+    }
+    return { type: "range", references };
+  };
+  const parsePrimary = (): FormulaNode => {
+    const token = peek();
+    if (!token) throw new FormulaEvaluationError(false, "The formula ends unexpectedly.");
+    if (token.type === "number") {
+      cursor += 1;
+      let value = Number(token.text);
+      if (peek()?.type === "operator" && (peek() as { text: string }).text === "%") {
+        cursor += 1;
+        value /= 100;
+      }
+      return { type: "value", value: { kind: "number", value } };
+    }
+    if (token.type === "string") {
+      cursor += 1;
+      return { type: "value", value: { kind: "string", value: token.value } };
+    }
+    if (token.type === "ref") {
+      cursor += 1;
+      if (peek()?.type === "colon") return parseRangeNode(token);
+      return { type: "ref", reference: normalizedFormulaReference(token.text) };
+    }
+    if (token.type === "operator" && (token.text === "TRUE" || token.text === "FALSE")) {
+      cursor += 1;
+      return { type: "value", value: { kind: "boolean", value: token.text === "TRUE" } };
+    }
+    if (token.type === "name") {
+      cursor += 1;
+      if (!FORMULA_EVALUATION_FUNCTIONS.has(token.name.toUpperCase())) {
+        throw new FormulaEvaluationError(false, `The function ${token.name} is outside the deterministic evaluation whitelist.`);
+      }
+      consumeExpected(peek(), "lparen");
+      const args: FormulaNode[] = [];
+      if (peek()?.type !== "rparen") {
+        while (true) {
+          args.push(parseExpressionNode());
+          if (peek()?.type === "comma") {
+            cursor += 1;
+            continue;
+          }
+          break;
+        }
+      }
+      consumeExpected(peek(), "rparen");
+      return { type: "call", name: token.name.toUpperCase(), args };
+    }
+    if (token.type === "lparen") {
+      cursor += 1;
+      const inner = parseExpressionNode();
+      consumeExpected(peek(), "rparen");
+      return inner;
+    }
+    throw new FormulaEvaluationError(false, "The formula is not a well-formed expression.");
+  };
+  const parseUnary = (): FormulaNode => {
+    const token = peek();
+    if (token?.type === "operator" && token.text === "-") {
+      cursor += 1;
+      return { type: "unary", operator: "-", operand: parseUnary() };
+    }
+    if (token?.type === "operator" && token.text === "+") {
+      cursor += 1;
+      return parseUnary();
+    }
+    return parsePrimary();
+  };
+  const parseMultiplicative = (): FormulaNode => {
+    let left = parseUnary();
+    while (peek()?.type === "operator" && ["*", "/"].includes((peek() as { text: string }).text)) {
+      const operator = (peek() as { text: string }).text;
+      cursor += 1;
+      left = { type: "binary", operator, left, right: parseUnary() };
+    }
+    return left;
+  };
+  const parseAdditive = (): FormulaNode => {
+    let left = parseMultiplicative();
+    while (peek()?.type === "operator" && ["+", "-"].includes((peek() as { text: string }).text)) {
+      const operator = (peek() as { text: string }).text;
+      cursor += 1;
+      left = { type: "binary", operator, left, right: parseMultiplicative() };
+    }
+    return left;
+  };
+  const parseExpressionNode = (): FormulaNode => {
+    let left = parseAdditive();
+    while (peek()?.type === "operator" && ["=", "<>", "<", "<=", ">", ">="].includes((peek() as { text: string }).text)) {
+      const operator = (peek() as { text: string }).text;
+      cursor += 1;
+      left = { type: "binary", operator, left, right: parseAdditive() };
+    }
+    return left;
+  };
+  const parsed = parseExpressionNode();
+  if (cursor !== tokens.length) {
+    throw new FormulaEvaluationError(false, "The formula is not a well-formed expression.");
+  }
+  return parsed;
+}
+
+// One referenced cell's provable value. A formula reference resolves through
+// its stored cache; only a cached-empty reference is re-derived recursively.
+function deterministicCellValue(
+  reference: string,
+  cells: Map<string, WorkbookCell>,
+  evaluating: Set<string>,
+  depth: number,
+): FormulaValue {
+  const cell = cells.get(reference);
+  if (!cell) return { kind: "blank" };
+  if (!cell.formula) {
+    const text = cell.value.trim();
+    if (!text) return { kind: "blank" };
+    const numeric = parseFormulaNumber(text);
+    if (numeric !== null) return { kind: "number", value: numeric };
+    if (/^(?:TRUE|FALSE)$/iu.test(text)) return { kind: "boolean", value: /^TRUE$/iu.test(text) };
+    return { kind: "string", value: cell.value };
+  }
+  if (cell.formulaCacheStatus === "cached_value") {
+    if (cell.formulaCacheType === "boolean") return { kind: "boolean", value: /^TRUE$/iu.test(cell.value) };
+    if (cell.formulaCacheType === "number") {
+      const numeric = parseFormulaNumber(cell.value);
+      if (numeric === null) throw new FormulaEvaluationError(false, `The cached numeric value of ${reference} is unreadable.`);
+      return { kind: "number", value: numeric };
+    }
+    return { kind: "string", value: cell.value };
+  }
+  if (cell.formulaCacheStatus === "computed_same_sheet") {
+    const raw = cell.formulaCacheRaw ?? "";
+    if (!raw) return { kind: "blank" };
+    if (cell.formulaCacheType === "number") {
+      const numeric = parseFormulaNumber(raw);
+      if (numeric === null) throw new FormulaEvaluationError(false, `The computed value of ${reference} is unreadable.`);
+      return { kind: "number", value: numeric };
+    }
+    if (cell.formulaCacheType === "boolean") return { kind: "boolean", value: /^TRUE$/iu.test(raw) };
+    return { kind: "string", value: raw };
+  }
+  if (cell.formulaCacheStatus === "cached_empty") {
+    if (evaluating.has(reference)) {
+      throw new FormulaEvaluationError(false, "The formula chain contains a circular reference.");
+    }
+    const next = new Set(evaluating);
+    next.add(reference);
+    return evaluateDeterministicFormula(cell.formula, cells, next, depth + 1);
+  }
+  // missing_cache / cached_error / unknown: the referenced result is not
+  // provable from this file, so a dependent value is never invented.
+  throw new FormulaEvaluationError(false, `The referenced cell ${reference} has no provable value in the workbook.`);
+}
+
+function evaluateDeterministicFormula(
+  formula: string,
+  cells: Map<string, WorkbookCell>,
+  evaluating: Set<string>,
+  depth: number,
+): FormulaValue {
+  if (depth > FORMULA_EVALUATION_LIMITS.depth) {
+    throw new FormulaEvaluationError(false, "The formula chain nests too deeply to evaluate deterministically.");
+  }
+  const value = evalFormulaNode(
+    parseDeterministicFormula(tokenizeDeterministicFormula(formula)),
+    cells,
+    evaluating,
+    depth,
+  );
+  if (value.kind === "range") {
+    throw new FormulaEvaluationError(false, "The formula resolves to a range instead of a value.");
+  }
+  if (value.kind === "number" && !Number.isFinite(value.value)) {
+    throw new FormulaEvaluationError(true, "The arithmetic result is not a finite number.");
+  }
+  return value;
+}
+
+function requireFormulaNumber(value: FormulaValue): number {
+  if (value.kind === "number") return value.value;
+  if (value.kind === "blank") return 0;
+  if (value.kind === "boolean") return value.value ? 1 : 0;
+  if (value.kind === "range") {
+    throw new FormulaEvaluationError(false, "A range is only valid inside an aggregate function argument.");
+  }
+  const numeric = parseFormulaNumber(value.value.trim());
+  if (numeric === null) throw new FormulaEvaluationError(true, "A text value was used in arithmetic.");
+  return numeric;
+}
+
+function evalFormulaArithmetic(operator: string, left: number, right: number): FormulaValue {
+  if (operator === "/" && right === 0) {
+    throw new FormulaEvaluationError(true, "The formula divides by zero.");
+  }
+  return {
+    kind: "number",
+    value: operator === "+" ? left + right : operator === "-" ? left - right : operator === "*" ? left * right : left / right,
+  };
+}
+
+// Excel comparison semantics, kept narrow: blank compares as 0 against numbers
+// and as "" against text; a cross-type ordered comparison fails closed.
+function compareFormulaValues(left: FormulaValue, right: FormulaValue, operator: string): boolean {
+  const normalize = (side: FormulaValue, other: FormulaValue): FormulaValue => {
+    if (side.kind !== "blank") return side;
+    if (other.kind === "number") return { kind: "number", value: 0 };
+    if (other.kind === "boolean") return { kind: "boolean", value: false };
+    return { kind: "string", value: "" };
+  };
+  const leftValue = normalize(left, right);
+  const rightValue = normalize(right, left);
+  if (leftValue.kind !== rightValue.kind) {
+    if (operator === "=") return false;
+    if (operator === "<>") return true;
+    throw new FormulaEvaluationError(true, "An ordered comparison crosses value types.");
+  }
+  let ordering: number;
+  if (leftValue.kind === "number" && rightValue.kind === "number") {
+    ordering = Math.sign(leftValue.value - rightValue.value);
+  } else if (leftValue.kind === "boolean" && rightValue.kind === "boolean") {
+    ordering = Math.sign(Number(leftValue.value) - Number(rightValue.value));
+  } else if (leftValue.kind === "string" && rightValue.kind === "string") {
+    const leftText = leftValue.value.toLocaleLowerCase();
+    const rightText = rightValue.value.toLocaleLowerCase();
+    ordering = leftText === rightText ? 0 : leftText < rightText ? -1 : 1;
+  } else {
+    throw new FormulaEvaluationError(true, "An ordered comparison crosses value types.");
+  }
+  switch (operator) {
+    case "=": return ordering === 0;
+    case "<>": return ordering !== 0;
+    case "<": return ordering < 0;
+    case "<=": return ordering <= 0;
+    case ">": return ordering > 0;
+    case ">=": return ordering >= 0;
+    default: throw new FormulaEvaluationError(false, "Unsupported comparison operator.");
+  }
+}
+
+function formulaConditionValue(value: FormulaValue): boolean {
+  if (value.kind === "boolean") return value.value;
+  if (value.kind === "number") return value.value !== 0;
+  if (value.kind === "blank") return false;
+  if (value.kind === "range") {
+    throw new FormulaEvaluationError(false, "A range is only valid inside a condition that resolves to one value.");
+  }
+  if (/^(?:TRUE|FALSE)$/iu.test(value.value.trim())) return /^TRUE$/iu.test(value.value.trim());
+  throw new FormulaEvaluationError(true, "A text value was used as a condition.");
+}
+
+function evalFormulaNode(
+  node: FormulaNode,
+  cells: Map<string, WorkbookCell>,
+  evaluating: Set<string>,
+  depth: number,
+): FormulaValue {
+  switch (node.type) {
+    case "value":
+      return node.value;
+    case "ref":
+      return deterministicCellValue(node.reference, cells, evaluating, depth);
+    case "range":
+      throw new FormulaEvaluationError(false, "A range is only valid inside an aggregate function argument.");
+    case "unary":
+      return {
+        kind: "number",
+        value: -requireFormulaNumber(evalFormulaNode(node.operand, cells, evaluating, depth)),
+      };
+    case "binary":
+      return node.operator === "=" || node.operator === "<>" ||
+        node.operator === "<" || node.operator === "<=" ||
+        node.operator === ">" || node.operator === ">="
+        ? {
+            kind: "boolean",
+            value: compareFormulaValues(
+              evalFormulaNode(node.left, cells, evaluating, depth),
+              evalFormulaNode(node.right, cells, evaluating, depth),
+              node.operator,
+            ),
+          }
+        : evalFormulaArithmetic(
+            node.operator,
+            requireFormulaNumber(evalFormulaNode(node.left, cells, evaluating, depth)),
+            requireFormulaNumber(evalFormulaNode(node.right, cells, evaluating, depth)),
+          );
+    case "call":
+      return evalFormulaCall(node, cells, evaluating, depth);
+  }
+}
+
+function evalFormulaCall(
+  node: Extract<FormulaNode, { type: "call" }>,
+  cells: Map<string, WorkbookCell>,
+  evaluating: Set<string>,
+  depth: number,
+): FormulaValue {
+  const evaluated = (argument: FormulaNode): FormulaValue => evalFormulaNode(argument, cells, evaluating, depth);
+  switch (node.name) {
+    // IF and IFERROR evaluate only the branch Excel would take, so an error in
+    // the untaken branch can never substitute a value the workbook lacks.
+    case "IF": {
+      if (node.args.length < 2 || node.args.length > 3) {
+        throw new FormulaEvaluationError(false, "IF takes two or three arguments.");
+      }
+      return formulaConditionValue(evaluated(node.args[0]))
+        ? evaluated(node.args[1])
+        : node.args[2]
+          ? evaluated(node.args[2])
+          : { kind: "boolean", value: false };
+    }
+    case "IFERROR": {
+      if (node.args.length !== 2) {
+        throw new FormulaEvaluationError(false, "IFERROR takes exactly two arguments.");
+      }
+      try {
+        return evaluated(node.args[0]);
+      } catch (error) {
+        if (error instanceof FormulaEvaluationError && error.catchable) return evaluated(node.args[1]);
+        throw error;
+      }
+    }
+    case "ROUND": {
+      if (node.args.length !== 2) {
+        throw new FormulaEvaluationError(false, "ROUND takes exactly two arguments.");
+      }
+      const value = requireFormulaNumber(evaluated(node.args[0]));
+      const digits = Math.trunc(requireFormulaNumber(evaluated(node.args[1])));
+      if (digits < -20 || digits > 20) {
+        throw new FormulaEvaluationError(true, "The ROUND digit count is outside the deterministic bound.");
+      }
+      const factor = 10 ** digits;
+      // Half away from zero, Excel's rounding mode; the epsilon guard keeps
+      // the binary-float representation from rounding 2.675 down at 2 digits.
+      const scaled = Math.abs(value) * factor;
+      const rounded = Math.round(scaled + Number.EPSILON * Math.max(1, scaled));
+      return { kind: "number", value: (Math.sign(value) * rounded) / factor };
+    }
+    case "SUM":
+    case "AVERAGE":
+    case "MIN":
+    case "MAX":
+    case "COUNT":
+    case "COUNTA":
+      return evalFormulaAggregate(node, cells, evaluating, depth);
+    default:
+      throw new FormulaEvaluationError(false, `The function ${node.name} is outside the deterministic evaluation whitelist.`);
+  }
+}
+
+// SUM/AVERAGE/MIN/MAX/COUNT/COUNTA over ranges and scalars. Excel ignores text
+// and logical cells inside ranges but includes numbers; an unresolvable
+// reference inside the range fails the whole cell instead of shrinking a sum.
+function evalFormulaAggregate(
+  node: Extract<FormulaNode, { type: "call" }>,
+  cells: Map<string, WorkbookCell>,
+  evaluating: Set<string>,
+  depth: number,
+): FormulaValue {
+  if (!node.args.length) {
+    throw new FormulaEvaluationError(true, "The aggregate function has no arguments.");
+  }
+  const numbers: number[] = [];
+  let nonBlank = 0;
+  for (const argument of node.args) {
+    // Range arguments are consumed here, not through the generic evaluator,
+    // which refuses ranges outside aggregate arguments.
+    const value = argument.type === "range"
+      ? { kind: "range" as const, references: argument.references }
+      : evalFormulaNode(argument, cells, evaluating, depth);
+    if (value.kind === "range") {
+      for (const reference of value.references) {
+        const cellValue = deterministicCellValue(reference, cells, evaluating, depth);
+        if (cellValue.kind === "number") {
+          numbers.push(cellValue.value);
+          nonBlank += 1;
+        } else if (cellValue.kind === "string" && cellValue.value.trim()) {
+          nonBlank += 1;
+        } else if (cellValue.kind === "boolean") {
+          nonBlank += 1;
+        }
+      }
+    } else if (value.kind === "number") {
+      numbers.push(value.value);
+      nonBlank += 1;
+    } else if (value.kind === "boolean") {
+      numbers.push(value.value ? 1 : 0);
+      nonBlank += 1;
+    } else if (value.kind === "string") {
+      const numeric = parseFormulaNumber(value.value.trim());
+      if (numeric === null) {
+        throw new FormulaEvaluationError(true, "A text argument was used in an arithmetic aggregate.");
+      }
+      numbers.push(numeric);
+      nonBlank += 1;
+    }
+  }
+  switch (node.name) {
+    case "SUM":
+      return { kind: "number", value: numbers.reduce((total, value) => total + value, 0) };
+    case "AVERAGE":
+      if (!numbers.length) {
+        throw new FormulaEvaluationError(true, "AVERAGE has no numeric values to average.");
+      }
+      return { kind: "number", value: numbers.reduce((total, value) => total + value, 0) / numbers.length };
+    case "MIN":
+      return { kind: "number", value: numbers.length ? Math.min(...numbers) : 0 };
+    case "MAX":
+      return { kind: "number", value: numbers.length ? Math.max(...numbers) : 0 };
+    case "COUNT":
+      return { kind: "number", value: numbers.length };
+    case "COUNTA":
+      return { kind: "number", value: nonBlank };
+    default:
+      throw new FormulaEvaluationError(false, `The function ${node.name} is outside the deterministic evaluation whitelist.`);
+  }
+}
+
+// Re-derives every cached_empty formula cell on one sheet that the evaluator
+// can prove from same-sheet cells; unresolvable cells keep their cache status.
+function evaluateCachedEmptyFormulas(rows: { cells: WorkbookCell[] }[]): void {
+  const cells = new Map<string, WorkbookCell>();
+  for (const row of rows) {
+    for (const cell of row.cells) {
+      const reference = normalizedFormulaReference(cell.reference);
+      if (reference) cells.set(reference, cell);
+    }
+  }
+  const candidates = rows
+    .flatMap((row) => row.cells)
+    .filter((cell) => cell.formulaCacheStatus === "cached_empty" && Boolean(cell.formula.trim()));
+  if (!candidates.length) return;
+  let resolved = 0;
+  for (const cell of candidates) {
+    if (resolved >= FORMULA_EVALUATION_LIMITS.resolvedCellsPerSheet) break;
+    const self = normalizedFormulaReference(cell.reference);
+    if (!self) continue;
+    try {
+      const value = evaluateDeterministicFormula(cell.formula, cells, new Set([self]), 0);
+      cell.formulaCacheStatus = "computed_same_sheet";
+      cell.formulaCacheType = value.kind === "number" ? "number" : value.kind === "boolean" ? "boolean" : "string";
+      cell.formulaCacheRaw = formatComputedFormulaValue(value);
+      resolved += 1;
+    } catch {
+      // Fail closed: an unresolvable cached-empty cell keeps its cache status
+      // and the existing "Formula results are unavailable" review path.
+    }
+  }
+}
+
