@@ -103,9 +103,27 @@ function buildRpcCall(fnName: string, args: unknown[]): string {
 export interface CallRpcOptions extends TransactionOptions {}
 
 /**
+ * Call a SECURITY DEFINER RPC (public.<fn>) that returns multiple rows (e.g.
+ * RETURNS SETOF / RETURNS TABLE consumed row-wise). Same transaction and
+ * actorId semantics as callRpc; returns every result row.
+ */
+export async function callRpcRows<T = Record<string, unknown>>(
+  fnName: string,
+  args: unknown[] = [],
+  options: CallRpcOptions = {},
+): Promise<T[]> {
+  return withTransaction(async (client) => {
+    const result = await client.query(buildRpcCall(fnName, args), args as unknown[]);
+    return result.rows as T[];
+  }, options);
+}
+
+/**
  * Call a SECURITY DEFINER RPC (public.<fn>) in one transaction, optionally
- * acting as actorId. Returns the single value the function returns
- * (`select * from fn(...)` yields one column named after the function).
+ * acting as actorId. For scalar functions (single result column) the value of
+ * that column is returned; for table-returning functions the full result row
+ * (e.g. `{ document_id, attempt_id, created, previous_storage_path }`) is
+ * returned so TABLE(...) results keep all their columns.
  */
 export async function callRpc<T = unknown>(
   fnName: string,
@@ -118,8 +136,11 @@ export async function callRpc<T = unknown>(
       return undefined as T;
     }
     const row = result.rows[0] as Record<string, unknown>;
-    const value = row[fnName.toLowerCase()] ?? Object.values(row)[0];
-    return value as T;
+    const columns = Object.keys(row);
+    if (columns.length === 1) {
+      return row[columns[0]] as T;
+    }
+    return row as T;
   }, options);
 }
 

@@ -22,6 +22,8 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { query, queryOne } from '@/lib/db/pool';
 
 export const DEFAULT_BUCKET = process.env.MINIO_BUCKET ?? 'project-evidence';
+/** Bucket for generated report exports (docx/pdf/xlsx), separate from evidence. */
+export const REPORTS_BUCKET = process.env.MINIO_REPORTS_BUCKET ?? 'project-reports';
 
 interface MinioClients {
   internal: S3Client;
@@ -155,6 +157,26 @@ export async function createPresignedPutUrl(
   }), { expiresIn: Math.max(1, Math.min(Math.floor(expiresInSec), 60 * 60 * 24)) });
 }
 
+/**
+ * Browser-facing presigned GET URL for a private object (e.g. report export
+ * download). When downloadName is given the browser saves under that file name.
+ */
+export async function createPresignedGetUrl(
+  key: string,
+  expiresInSec: number = 600,
+  bucket: string = DEFAULT_BUCKET,
+  downloadName?: string,
+): Promise<string> {
+  const { public: publicClient } = getMinioClients();
+  return getSignedUrl(publicClient, new GetObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    ...(downloadName
+      ? { ResponseContentDisposition: `attachment; filename="${downloadName.replace(/"/g, "")}"` }
+      : {}),
+  }), { expiresIn: Math.max(1, Math.min(Math.floor(expiresInSec), 60 * 60 * 24)) });
+}
+
 async function upsertStorageObjectRegistry(
   bucket: string,
   key: string,
@@ -171,6 +193,20 @@ async function upsertStorageObjectRegistry(
            updated_at = now()`,
     [bucket, key, JSON.stringify(metadata)],
   );
+}
+
+/**
+ * Registry upsert for objects the server never pushed itself — the browser
+ * uploads through a presigned PUT, so finalize registers the verified object
+ * here (the pure-PostgreSQL replacement of Supabase's storage.objects rows).
+ */
+export async function registerStorageObject(
+  bucket: string,
+  key: string,
+  size: number,
+  contentType?: string,
+): Promise<void> {
+  await upsertStorageObjectRegistry(bucket, key, size, contentType);
 }
 
 /**
