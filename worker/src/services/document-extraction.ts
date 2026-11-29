@@ -4599,6 +4599,44 @@ function groupPotentiallyRelevantToDomain(
   return false;
 }
 
+// Document-type fallback for candidate-ambiguity scoping: when a genuinely
+// ambiguous group carries no readable domain signal at all, the intake hint
+// still tells the worker which domain the document claims to be about. A pure
+// budget/cost workbook must never poison risk coverage from other documents.
+const DOCUMENT_TYPE_DOMAIN_CUES: Record<AssuranceObservationDomain, RegExp> = {
+  budget: /\b(?:budget|cost|rab|boq|anggaran|invoice|tagihan|pengajuan|pembelian|procurement|pengadaan|estimasi)\b/i,
+  schedule: /\b(?:schedule|gantt|workplan|timeline|jadwal|milestone)\b/i,
+  progress: /\b(?:weekly|progress|progres|laporan|report|reporting)\b/i,
+  risk: /\b(?:risk|risiko|issue|kendala)\b/i,
+};
+
+// Candidate-ambiguity coverage stays scoped to the domains the ambiguous group
+// actually speaks for. A cost/RAB sheet with unresolvable structure marks
+// budget; it never blanket-marks schedule, progress, and risk, whose coverage
+// would otherwise be downgraded by evidence the sheet does not contain. The
+// domains are proven from the group's own sheet names, section labels, and
+// header labels, or from domain observations the group already produced. A
+// completely opaque group falls back to the intake document type; when even
+// that proves nothing, the conservative blanket marking stays (fail closed).
+function candidateAmbiguityRelevantDomains(
+  group: ChunkGroup,
+  observationCounts: Record<AssuranceObservationDomain, number>,
+): AssuranceObservationDomain[] {
+  const assuranceDomains = ["budget", "schedule", "progress", "risk"] as const;
+  const domains: AssuranceObservationDomain[] = assuranceDomains
+    .filter((domain) =>
+      observationCounts[domain] > 0 || groupPotentiallyRelevantToDomain(group, domain),
+    );
+  if (domains.length) return domains;
+  const documentTypeHint = group.taskJob.documentTypeHint ?? "";
+  const hinted: AssuranceObservationDomain[] = assuranceDomains
+    .filter((domain) =>
+      Boolean(documentTypeHint.trim()) && DOCUMENT_TYPE_DOMAIN_CUES[domain].test(documentTypeHint),
+    );
+  if (hinted.length) return hinted;
+  return [...assuranceDomains];
+}
+
 function currencyFromSourceCell(cell: ParsedSourceCell): string | null {
   return currencyFromNumberFormat(cell.numberFormat) ??
     detectCurrencyFromCostHeader(cell.label ?? "", cell.currencyHint ?? null);
@@ -6258,13 +6296,25 @@ function validateGroupExtraction(
     progress: assuranceObservations.progress.length,
     risk: assuranceObservations.risk_snapshots.length + assuranceObservations.risk_register_statements.length,
   };
+  // Candidate ambiguity is scoped to the domains the ambiguous group actually
+  // speaks for (its headers/sheet names/observations, or the intake document
+  // type when the group is opaque). An ambiguous cost sheet must not downgrade
+  // risk or schedule coverage of the same workbook, and never of other
+  // documents. Genuine conflicts stay per-domain; an unavailable formula keeps
+  // every domain unprocessed.
+  const candidateAmbiguityDomains = new Set(
+    hasCandidateAmbiguity
+      ? candidateAmbiguityRelevantDomains(group, observationCounts)
+      : [],
+  );
   const assuranceObservationCoverage: GroupAssuranceObservationCoverage[] =
     (["budget", "schedule", "progress", "risk"] as const).map((domain) => {
       const warnings = observationWarnings[domain];
       const conflicts = groupConflicts[domain];
+      const domainCandidateAmbiguity = candidateAmbiguityDomains.has(domain);
       const state: AssuranceCoverageState = warnings.length || unavailableFormula
         ? "unprocessed"
-        : conflicts.length || hasCandidateAmbiguity
+        : conflicts.length || domainCandidateAmbiguity
           ? "ambiguous_conflicting"
           : observationCounts[domain] > 0
             ? "processed"
@@ -6275,7 +6325,7 @@ function validateGroupExtraction(
           ? "A formula result in this source group is unavailable; this group cannot prove that the domain has no value."
           : conflicts.length
             ? conflicts.join(" ").slice(0, 1000)
-            : hasCandidateAmbiguity
+            : domainCandidateAmbiguity
               ? CANDIDATE_AMBIGUITY_COVERAGE_REASON
               : null;
       return { domain, state, reason };
