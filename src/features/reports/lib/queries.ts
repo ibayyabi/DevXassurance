@@ -7,6 +7,8 @@ import type {
   ReportSnapshotSource,
 } from "@/features/reports/lib/snapshot";
 import { listPublishedSnapshots } from "@/features/reports/lib/snapshot-source";
+import { query, queryOne } from "@/lib/db/pool";
+import { createPresignedGetUrl } from "@/lib/storage/minio";
 
 export type ReportPreview = {
   id: string;
@@ -68,35 +70,35 @@ type ReportExportRow = {
   created_at: string;
 };
 
-const previewColumns =
-  "id, assurance_review_id, report_type, reporting_period, audience, detail_level, original_sections, edited_sections, included_evidence_counts, provenance, review_state, created_at, snapshot_id, snapshot_cutoff, snapshot_version";
+const previewColumns = `id, assurance_review_id, report_type, reporting_period, audience, detail_level,
+  original_sections, edited_sections, included_evidence_counts, provenance, review_state,
+  created_at::text as created_at, snapshot_id, snapshot_cutoff, snapshot_version`;
 
 export async function getReportsWorkspace(projectId: string, selectedPreviewId?: string) {
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
 
-  const [{ data, error }, { data: exportsData, error: exportsError }, snapshots] =
-    await Promise.all([
-      supabase
-        .from("report_previews")
-        .select(previewColumns)
-        .eq("project_id", projectId)
-        .order("created_at", { ascending: false })
-        .limit(12),
-      supabase
-        .from("report_exports")
-        .select(
-          "id, export_format, storage_bucket, storage_path, file_name, file_size, status, created_at",
-        )
-        .eq("project_id", projectId)
-        .order("created_at", { ascending: false })
-        .limit(5),
-      listPublishedSnapshots(supabase, projectId),
-    ]);
+  const [previewRows, exportRows, snapshots] = await Promise.all([
+    query<ReportPreviewRow>(
+      `select ${previewColumns}
+         from public.report_previews
+        where project_id = $1::uuid
+        order by created_at desc
+        limit 12`,
+      [projectId],
+    ),
+    query<ReportExportRow>(
+      `select id, export_format, storage_bucket, storage_path, file_name, file_size, status,
+              created_at::text as created_at
+         from public.report_exports
+        where project_id = $1::uuid
+        order by created_at desc
+        limit 5`,
+      [projectId],
+    ),
+    listPublishedSnapshots(projectId),
+  ]);
 
-  if (error) throw new Error(error.message);
-  if (exportsError) throw new Error(exportsError.message);
-
-  const previews = ((data ?? []) as unknown as ReportPreviewRow[]).map(mapPreview);
+  const previews = previewRows.map(mapPreview);
   const preview =
     (selectedPreviewId
       ? previews.find((item) => item.id === selectedPreviewId)
@@ -106,25 +108,28 @@ export async function getReportsWorkspace(projectId: string, selectedPreviewId?:
   // The history list does not need the embedded assessment detail.
   const loadManifest = async () => {
     if (!preview) return;
-    const { data: row, error } = await supabase.from("report_previews")
-      .select("snapshot_manifest")
-      .eq("project_id", projectId)
-      .eq("id", preview.id)
-      .single();
-    if (error) throw new Error(error.message);
-    preview.snapshotManifest = (row.snapshot_manifest ?? {}) as Partial<ReportManifest>;
+    const row = await queryOne<{ snapshot_manifest: unknown }>(
+      "select snapshot_manifest from public.report_previews where project_id = $1::uuid and id = $2::uuid limit 1",
+      [projectId, preview.id],
+    );
+    preview.snapshotManifest = (row?.snapshot_manifest ?? {}) as Partial<ReportManifest>;
   };
 
   // Storage is signed per row; only the visible history is signed.
   const [exports] = await Promise.all([Promise.all(
-    ((exportsData ?? []) as unknown as ReportExportRow[]).map(async (row) => {
-      const { data: signed } = await supabase.storage
-        .from(row.storage_bucket)
-        .createSignedUrl(row.storage_path, 60 * 10, {
-          download: row.file_name,
-        });
-
-      return mapExport(row, signed?.signedUrl ?? null);
+    exportRows.map(async (row) => {
+      let downloadUrl: string | null = null;
+      try {
+        downloadUrl = await createPresignedGetUrl(
+          row.storage_path,
+          60 * 10,
+          row.storage_bucket,
+          row.file_name,
+        );
+      } catch {
+        downloadUrl = null;
+      }
+      return mapExport(row, downloadUrl);
     }),
   ), loadManifest()]);
 

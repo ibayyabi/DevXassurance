@@ -8,6 +8,8 @@ import { renderReportDocx, renderReportPdf } from "@/features/reports/lib/render
 import { audiences, detailLevels, type ReportType } from "@/features/reports/lib/constants";
 import { buildReportSections } from "@/features/reports/lib/snapshot";
 import { resolveReportSnapshot } from "@/features/reports/lib/snapshot-source";
+import { callRpc, query, queryOne } from "@/lib/db/pool";
+import { deleteObject, putObject, REPORTS_BUCKET } from "@/lib/storage/minio";
 
 /**
  * Pin a new draft to a published assessment snapshot. The snapshot is chosen by
@@ -24,12 +26,11 @@ export async function generateReportPreview(formData: FormData) {
   if (!audiences.includes(audience as (typeof audiences)[number])) return;
   if (!detailLevels.includes(detailLevel as (typeof detailLevels)[number])) return;
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role))
     throw new Error("Your project role cannot manage reports.");
 
   const snapshot = await resolveReportSnapshot(
-    supabase,
     projectId,
     requestedSnapshotId || null,
   );
@@ -38,11 +39,13 @@ export async function generateReportPreview(formData: FormData) {
   // Automatic snapshots pin through their own operation: no review exists, and
   // the database derives the identity, manifest, counts, and sources itself.
   if (snapshot.snapshotId.startsWith("assessment:")) {
-    const { error: automaticError } = await supabase.rpc("assurance_report_operation", {
-      p_project_id: projectId,
-      p_review_id: null,
-      p_operation: "create_automatic",
-      p_payload: {
+    await callRpc("assurance_report_operation", [
+      projectId,
+      null,
+      "create_automatic",
+      null,
+      null,
+      {
         audience,
         detail_level: detailLevel,
         sections: build.sections,
@@ -50,22 +53,22 @@ export async function generateReportPreview(formData: FormData) {
         snapshot_cutoff: snapshot.cutoff,
         snapshot_version: snapshot.version,
       },
-    });
-    if (automaticError) throw new Error(automaticError.message);
+    ]);
     revalidatePath(`/app/projects/${projectId}/reports`);
     revalidatePath(`/app/projects/${projectId}/assurance`);
     return;
   }
 
-  const { error: previewError } = await supabase.rpc("assurance_report_operation", {
-    p_project_id: projectId,
-    p_review_id: snapshot.reviewId,
-    p_operation: "create",
-    p_attempt_id: snapshot.version,
+  await callRpc("assurance_report_operation", [
+    projectId,
+    snapshot.reviewId,
+    "create",
+    null,
+    snapshot.version,
     // Presentation and the rendered text only. The database derives and stores
     // the snapshot identity, cut-off, manifest and provenance itself, and
     // rejects counts that do not match the published snapshot.
-    p_payload: {
+    {
       audience,
       detail_level: detailLevel,
       sections: build.sections,
@@ -74,8 +77,7 @@ export async function generateReportPreview(formData: FormData) {
       snapshot_cutoff: snapshot.cutoff,
       snapshot_version: snapshot.version,
     },
-  });
-  if (previewError) throw new Error(previewError.message);
+  ]);
 
   revalidatePath(`/app/projects/${projectId}/reports`);
   revalidatePath(`/app/projects/${projectId}/assurance`);
@@ -96,35 +98,37 @@ export async function saveReportEdits(formData: FormData) {
   };
 
   if (!projectId || !previewId) return;
-  const { supabase, user, membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role))
     throw new Error("Your project role cannot manage reports.");
 
-  const { data: before } = await supabase
-    .from("report_previews")
-    .select("review_state, edited_sections")
-    .eq("id", previewId)
-    .eq("project_id", projectId)
-    .maybeSingle();
+  const before = await queryOne<{ review_state: string; edited_sections: Record<string, string> | null }>(
+    "select review_state, edited_sections from public.report_previews where id = $1::uuid and project_id = $2::uuid limit 1",
+    [previewId, projectId],
+  );
 
   // The edit is the change; audit and revalidation only describe it. A failed
   // write must surface instead of reporting a save that did not happen.
-  const { error: saveError } = await supabase
-    .from("report_previews")
-    .update({ edited_sections: sections, review_state: "user_edited" })
-    .eq("id", previewId)
-    .eq("project_id", projectId);
-  if (saveError) throw new Error(saveError.message);
+  await query(
+    `update public.report_previews
+        set edited_sections = $1::jsonb, review_state = 'user_edited'
+      where id = $2::uuid and project_id = $3::uuid`,
+    [JSON.stringify(sections), previewId, projectId],
+  );
 
-  await supabase.from("audit_events").insert({
-    project_id: projectId,
-    actor_id: user.id,
-    event_type: "report_edited",
-    entity_type: "report_preview",
-    entity_id: previewId,
-    before_state: before,
-    after_state: { review_state: "user_edited" },
-  });
+  await queryOne(
+    `insert into public.audit_events
+       (project_id, actor_id, event_type, entity_type, entity_id, before_state, after_state)
+     values ($1::uuid, $2::uuid, 'report_edited', 'report_preview', $3::uuid, $4::jsonb, $5::jsonb)
+     returning id`,
+    [
+      projectId,
+      user.id,
+      previewId,
+      JSON.stringify(before ?? null),
+      JSON.stringify({ review_state: "user_edited" }),
+    ],
+  );
 
   revalidatePath(`/app/projects/${projectId}/reports`);
 }
@@ -139,17 +143,14 @@ export async function markReportReviewed(formData: FormData) {
 
   if (!projectId || !previewId) return;
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role))
     throw new Error("Your project role cannot review reports.");
 
-  const { data: preview, error: previewError } = await supabase
-    .from("report_previews")
-    .select("assurance_review_id")
-    .eq("id", previewId)
-    .eq("project_id", projectId)
-    .maybeSingle();
-  if (previewError) throw new Error(previewError.message);
+  const preview = await queryOne<{ assurance_review_id: string | null }>(
+    "select assurance_review_id from public.report_previews where id = $1::uuid and project_id = $2::uuid limit 1",
+    [previewId, projectId],
+  );
   if (!preview)
     throw new Error("Generate a report from a published assessment snapshot first.");
   // Automatic drafts have no review: they live in automatic_report_operation,
@@ -158,13 +159,12 @@ export async function markReportReviewed(formData: FormData) {
   if (!preview.assurance_review_id)
     throw new Error("Automatic reports are approved from their assessment snapshot.");
 
-  const { error } = await supabase.rpc("assurance_report_operation", {
-    p_project_id: projectId,
-    p_review_id: preview.assurance_review_id,
-    p_preview_id: previewId,
-    p_operation: "approve",
-  });
-  if (error) throw new Error(error.message);
+  await callRpc("assurance_report_operation", [
+    projectId,
+    preview.assurance_review_id,
+    "approve",
+    previewId,
+  ]);
 
   revalidatePath(`/app/projects/${projectId}/reports`);
   revalidatePath(`/app/projects/${projectId}/assurance`);
@@ -176,17 +176,14 @@ export async function exportReport(formData: FormData) {
   const format = String(formData.get("format") ?? "");
 
   if (!projectId || !previewId || !["pdf", "docx"].includes(format)) return;
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role))
     throw new Error("Your project role cannot manage reports.");
 
-  const { data: association, error: associationError } = await supabase
-    .from("report_previews")
-    .select("assurance_review_id")
-    .eq("id", previewId)
-    .eq("project_id", projectId)
-    .maybeSingle();
-  if (associationError) throw new Error(associationError.message);
+  const association = await queryOne<{ assurance_review_id: string | null }>(
+    "select assurance_review_id from public.report_previews where id = $1::uuid and project_id = $2::uuid limit 1",
+    [previewId, projectId],
+  );
   if (!association)
     throw new Error("Generate a report from a published assessment snapshot first.");
   // Automatic drafts have no review and no analysis attempt to echo back;
@@ -195,18 +192,7 @@ export async function exportReport(formData: FormData) {
   if (!reviewId)
     throw new Error("Automatic reports are exported from their assessment snapshot.");
 
-  const { data: checked, error: checkError } = await supabase.rpc("assurance_report_operation", {
-    p_project_id: projectId,
-    p_review_id: reviewId,
-    p_preview_id: previewId,
-    p_operation: "export_check",
-  });
-  if (checkError) throw new Error(checkError.message);
-  const {
-    preview,
-    attempt_id: attemptId,
-    report_fingerprint: reportFingerprint,
-  } = checked as {
+  const checked = await callRpc<{
     attempt_id: string;
     report_fingerprint: string;
     preview: {
@@ -216,7 +202,18 @@ export async function exportReport(formData: FormData) {
       edited_sections: Record<string, string> | null;
       included_evidence_counts: Record<string, number>;
     };
-  };
+  } | null>("assurance_report_operation", [
+    projectId,
+    reviewId,
+    "export_check",
+    previewId,
+  ]);
+  if (!checked) throw new Error("The report preview is no longer available for export.");
+  const {
+    preview,
+    attempt_id: attemptId,
+    report_fingerprint: reportFingerprint,
+  } = checked;
 
   const extension = format as "pdf" | "docx";
   const generatedAt = new Date();
@@ -243,47 +240,41 @@ export async function exportReport(formData: FormData) {
         });
 
   const storagePath = `${projectId}/${previewId}-${generatedStamp}.${extension}`;
-  const uploadBytes = new ArrayBuffer(reportBytes.byteLength);
-  new Uint8Array(uploadBytes).set(reportBytes);
-  const file = new Blob([uploadBytes], {
-    type:
-      extension === "pdf"
-        ? "application/pdf"
-        : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  });
+  const contentType =
+    extension === "pdf"
+      ? "application/pdf"
+      : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  // putObject keeps the storage_objects registry in sync for the export RPC.
+  await putObject(storagePath, reportBytes, contentType, REPORTS_BUCKET);
 
-  const { error } = await supabase.storage
-    .from("project-reports")
-    .upload(storagePath, file, { upsert: false });
-
-  if (error) throw new Error(error.message);
   // Storage is outside PostgreSQL's transaction. Revalidate after upload; never
   // advertise a file from an obsolete analysis or changed report revision.
-  const { error: finishError } = await supabase.rpc("assurance_report_operation", {
-    p_project_id: projectId,
-    p_review_id: reviewId,
-    p_preview_id: previewId,
-    // A review-bound export echoes the analysis attempt it rendered from.
-    p_attempt_id: attemptId,
-    p_operation: "export_finish",
-    p_payload: {
-      report_fingerprint: reportFingerprint,
-      format: extension,
-      storage_path: storagePath,
-      file_name: `project-assurance-${preview.report_type}-${generatedStamp}.${extension}`,
-      file_size: reportBytes.byteLength,
-    },
-  });
-  if (finishError) {
-    const { data: removed, error: cleanupError } = await supabase.storage
-      .from("project-reports")
-      .remove([storagePath]);
-    if (cleanupError || !removed?.some((item) => item.name === storagePath)) {
+  try {
+    await callRpc("assurance_report_operation", [
+      projectId,
+      reviewId,
+      "export_finish",
+      previewId,
+      // A review-bound export echoes the analysis attempt it rendered from.
+      attemptId,
+      {
+        report_fingerprint: reportFingerprint,
+        format: extension,
+        storage_path: storagePath,
+        file_name: `project-assurance-${preview.report_type}-${generatedStamp}.${extension}`,
+        file_size: reportBytes.byteLength,
+      },
+    ]);
+  } catch (finishError) {
+    const message = finishError instanceof Error ? finishError.message : String(finishError);
+    try {
+      await deleteObject(storagePath, REPORTS_BUCKET);
+    } catch {
       throw new Error(
-        `${finishError.message} Unregistered private export may require cleanup: ${cleanupError?.message ?? "storage deletion was not permitted"}`,
+        `${message} Unregistered private export may require cleanup: storage deletion was not permitted`,
       );
     }
-    throw new Error(finishError.message);
+    throw new Error(message);
   }
 
   revalidatePath(`/app/projects/${projectId}/reports`);

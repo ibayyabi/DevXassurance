@@ -7,21 +7,17 @@ import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canManageProject } from "@/features/projects/lib/roles";
 import type { ReportType } from "@/features/reports/lib/constants";
 import { renderReportDocx, renderReportPdf } from "@/features/reports/lib/render-report";
-import { createServiceRoleClient } from "@/lib/supabase/service-role";
+import { callRpc } from "@/lib/db/pool";
+import { deleteObject, putObject, REPORTS_BUCKET } from "@/lib/storage/minio";
 
 export async function approveAutomaticReport(formData: FormData) {
   const projectId = String(formData.get("projectId") ?? "");
   const previewId = String(formData.get("previewId") ?? "");
   if (!projectId || !previewId) return;
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) throw new Error("Your project role cannot manage reports.");
-  const { error } = await supabase.rpc("automatic_report_operation", {
-    p_project_id: projectId,
-    p_preview_id: previewId,
-    p_operation: "approve",
-  });
-  if (error) throw new Error(error.message);
+  await callRpc("automatic_report_operation", [projectId, previewId, "approve"]);
   revalidatePath(`/app/projects/${projectId}/reports`);
 }
 
@@ -31,15 +27,9 @@ export async function exportAutomaticReport(formData: FormData) {
   const format = formData.get("format");
   if (!projectId || !previewId || (format !== "pdf" && format !== "docx")) return;
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) throw new Error("Your project role cannot manage reports.");
-  const operation = { p_project_id: projectId, p_preview_id: previewId };
-  const { data, error } = await supabase.rpc("automatic_report_operation", {
-    ...operation,
-    p_operation: "export_check",
-  });
-  if (error) throw new Error(error.message);
-  const { preview, report_fingerprint: fingerprint } = data as {
+  const data = await callRpc<{
     report_fingerprint: string;
     preview: {
       id: string;
@@ -49,7 +39,9 @@ export async function exportAutomaticReport(formData: FormData) {
       edited_sections: Record<string, string> | null;
       included_evidence_counts: Record<string, number>;
     };
-  };
+  } | null>("automatic_report_operation", [projectId, previewId, "export_check"]);
+  if (!data) throw new Error("The report preview is no longer available for export.");
+  const { preview, report_fingerprint: fingerprint } = data;
   const render = format === "pdf" ? renderReportPdf : renderReportDocx;
   const bytes = await render({
     projectName: membership.projectName,
@@ -61,35 +53,33 @@ export async function exportAutomaticReport(formData: FormData) {
   });
   const fileName = `${preview.id}-${randomUUID()}.${format}`;
   const path = `${projectId}/${fileName}`;
-  const { error: uploadError } = await supabase.storage.from("project-reports").upload(path, bytes, {
-    upsert: false,
-    contentType: format === "pdf"
-      ? "application/pdf"
-      : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  });
-  if (uploadError) throw new Error(uploadError.message);
+  const contentType = format === "pdf"
+    ? "application/pdf"
+    : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  // putObject keeps the storage_objects registry in sync for the export RPC.
+  await putObject(path, bytes, contentType, REPORTS_BUCKET);
 
-  const { error: finishError } = await supabase.rpc("automatic_report_operation", {
-    ...operation,
-    p_operation: "export_finish",
-    p_payload: {
-      report_fingerprint: fingerprint,
-      format,
-      storage_path: path,
-      file_name: fileName,
-      file_size: bytes.length,
-    },
-  });
-  if (finishError) {
-    // A PostgREST database error means the insert rolled back. A transport
-    // error can happen after commit, so don't delete a possibly registered file.
-    if (!finishError.code) throw new Error(`${finishError.message} Private export may require cleanup: ${path}`);
-    const { data: removed, error: cleanupError } = await createServiceRoleClient().storage
-      .from("project-reports").remove([path]);
-    if (cleanupError || !removed?.some((file) => file.name === path)) {
-      throw new Error(`${finishError.message} Private export may require cleanup: ${path}`);
+  try {
+    await callRpc("automatic_report_operation", [
+      projectId,
+      previewId,
+      "export_finish",
+      {
+        report_fingerprint: fingerprint,
+        format,
+        storage_path: path,
+        file_name: fileName,
+        file_size: bytes.length,
+      },
+    ]);
+  } catch (finishError) {
+    const message = finishError instanceof Error ? finishError.message : String(finishError);
+    try {
+      await deleteObject(path, REPORTS_BUCKET);
+    } catch {
+      throw new Error(`${message} Private export may require cleanup: ${path}`);
     }
-    throw new Error(finishError.message);
+    throw new Error(message);
   }
   revalidatePath(`/app/projects/${projectId}/reports`);
 }

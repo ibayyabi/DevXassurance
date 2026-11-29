@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { callRpc, query } from "@/lib/db/pool";
 
 import { reportingPeriodEnd } from "@/features/assurance/lib/review-period";
 
@@ -49,8 +49,6 @@ type SnapshotPayload = {
   sources: ReportSnapshotSource[];
 };
 
-const reviewColumns = "id, reporting_period, cutoff_precision, analysis_metadata";
-
 /**
  * Published snapshots for a project, newest cut-off first. Includes both the
  * review-bound analyses and the automatic assessment queue's published
@@ -58,22 +56,24 @@ const reviewColumns = "id, reporting_period, cutoff_precision, analysis_metadata
  * successful analysis has published nothing and is not offered.
  */
 export async function listPublishedSnapshots(
-  supabase: SupabaseClient,
   projectId: string,
 ): Promise<ReportSnapshotRef[]> {
-  const [{ data, error }, { data: periods, error: periodsError }] = await Promise.all([
-    supabase
-      .from("assurance_reviews")
-      .select(reviewColumns)
-      .eq("project_id", projectId)
-      .order("reporting_period", { ascending: false })
-      .limit(50),
-    supabase.rpc("get_project_assessment_periods", { p_project_id: projectId }),
+  const [reviewRows, periods] = await Promise.all([
+    query<ReviewRow>(
+      `select id, reporting_period::text as reporting_period, cutoff_precision, analysis_metadata
+         from public.assurance_reviews
+        where project_id = $1::uuid
+        order by reporting_period desc
+        limit 50`,
+      [projectId],
+    ),
+    callRpc<{ cutoff: string; snapshot_id: string | null; status: string | null; published_at: string | null }[] | null>(
+      "get_project_assessment_periods",
+      [projectId],
+    ),
   ]);
-  if (error) throw new Error(error.message);
-  if (periodsError) throw new Error(periodsError.message);
-  const reviewRefs = ((data ?? []) as unknown as ReviewRow[]).flatMap(toSnapshotRef);
-  const automaticRefs = ((periods ?? []) as unknown as {
+  const reviewRefs = reviewRows.flatMap(toSnapshotRef);
+  const automaticRefs = ((periods ?? []) as {
     cutoff: string;
     snapshot_id: string | null;
     status: string | null;
@@ -95,11 +95,10 @@ export async function listPublishedSnapshots(
 }
 
 export async function resolveReportSnapshot(
-  supabase: SupabaseClient,
   projectId: string,
   snapshotId?: string | null,
 ): Promise<ReportSnapshot> {
-  const published = await listPublishedSnapshots(supabase, projectId);
+  const published = await listPublishedSnapshots(projectId);
   const ref = snapshotId
     ? published.find((snapshot) => snapshot.snapshotId === snapshotId)
     : published[0];
@@ -114,12 +113,7 @@ export async function resolveReportSnapshot(
   // An automatic snapshot derives through its own member-gated RPC; the
   // review-bound path is unchanged.
   if (ref.snapshotId.startsWith("assessment:")) {
-    const { data: automatic, error: automaticError } = await supabase.rpc(
-      "get_assessment_report_snapshot",
-      { p_project_id: projectId, p_cutoff: ref.cutoff },
-    );
-    if (automaticError) throw new Error(automaticError.message);
-    const payload = automatic as unknown as {
+    const payload = (await callRpc<{
       snapshotVersion: string;
       snapshotCutoff: string;
       cutoffLabel: string;
@@ -130,7 +124,7 @@ export async function resolveReportSnapshot(
       actions: ReportSnapshotAction[];
       sources: ReportSnapshotSource[];
       details?: ReportSnapshot["details"];
-    } | null;
+    } | null>("get_assessment_report_snapshot", [projectId, ref.cutoff]));
     if (!payload) {
       throw new Error(
         "The selected assessment snapshot is not published for this project.",
@@ -158,16 +152,10 @@ export async function resolveReportSnapshot(
     };
   }
 
-  const { data, error } = await supabase.rpc("assurance_report_operation", {
-    p_project_id: projectId,
-    p_review_id: ref.reviewId,
-    p_operation: "context",
-  });
-  if (error) throw new Error(error.message);
-  const context = data as unknown as {
+  const context = await callRpc<{
     attempt_id: string;
     snapshot: SnapshotPayload | null;
-  } | null;
+  } | null>("assurance_report_operation", [projectId, ref.reviewId, "context"]);
   const payload = context?.snapshot ?? null;
   if (!context || context.attempt_id !== ref.snapshotId || payload?.snapshotVersion !== ref.snapshotId) {
     throw new Error(
