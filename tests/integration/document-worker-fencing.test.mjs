@@ -21,19 +21,9 @@ function load(relativePath, dependencies) {
 }
 
 test("worker rejects a superseded claim before starting document processing", async (t) => {
-  const tables = [];
+  const queries = [];
+  const rpcCalls = [];
   let processingStarted = false;
-  const query = {
-    select() { return this; },
-    eq() { return this; },
-    async maybeSingle() { return { data: null, error: null }; },
-  };
-  const supabase = {
-    from(table) {
-      tables.push(table);
-      return query;
-    },
-  };
   const route = load("src/app/api/workers/parse-document/route.ts", {
     "next/server": {
       NextResponse: {
@@ -42,9 +32,28 @@ test("worker rejects a superseded claim before starting document processing", as
         },
       },
     },
-    "@/lib/supabase/service-role": { createServiceRoleClient: () => supabase },
+    "@/lib/db/pool": {
+      async queryOne(sql) {
+        queries.push(sql);
+        // No ai_jobs row matches this claim token: the claim was superseded.
+        return null;
+      },
+      async query(sql) {
+        queries.push(sql);
+        return [];
+      },
+      async callRpc(name, args) {
+        rpcCalls.push({ name, args });
+        return null;
+      },
+    },
+    "@/lib/storage/minio": {
+      async getObject() {
+        throw new Error("storage must not be touched for a superseded claim");
+      },
+    },
     "@/features/documents/lib/lease-heartbeat": {
-      createLeaseHeartbeat: () => ({ lost: () => false, stop: () => {} }),
+      createLeaseHeartbeat: () => ({ lost: () => false, stop: () => {}, owns: () => false, ownershipSignal: new AbortController().signal }),
     },
     "@/features/documents/lib/document-write-retry": {
       isTransientDocumentWriteFailure: () => false,
@@ -83,7 +92,13 @@ test("worker rejects a superseded claim before starting document processing", as
   }));
 
   assert.equal(response.status, 409);
-  assert.equal((await response.json()).status, "not_owned");
-  assert.deepEqual(tables, ["ai_jobs"]);
+  const body = await response.json();
+  assert.equal(body.status, "not_owned");
+  assert.equal(body.errorCode, "stale_claim_token");
+  // The claim check is the only database read: no document lookup happens.
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /from public\.ai_jobs/);
+  // A superseded claim never reaches the lease extension or any persistence RPC.
+  assert.deepEqual(rpcCalls, []);
   assert.equal(processingStarted, false);
 });

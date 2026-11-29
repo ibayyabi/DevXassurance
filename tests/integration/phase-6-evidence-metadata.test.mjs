@@ -3,16 +3,21 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
 
+// metadata.ts now imports queryOne from "@/lib/db/pool"; the data-URL ESM
+// loader cannot resolve that specifier, so compile to CommonJS and intercept
+// the pool require. The parse helpers under test never touch the pool.
 const source = readFileSync("src/features/documents/lib/metadata.ts", "utf8");
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: {
-    module: ts.ModuleKind.ESNext,
+    module: ts.ModuleKind.CommonJS,
     target: ts.ScriptTarget.ES2020,
   },
 });
-const metadata = await import(
-  `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
-);
+const metadata = {};
+new Function("require", "exports", outputText)((id) => {
+  if (id === "@/lib/db/pool") return { queryOne: async () => null };
+  throw new Error(`Unexpected dependency: ${id}`);
+}, metadata);
 const {
   parseDocumentTypeHint,
   parseOptionalDate,

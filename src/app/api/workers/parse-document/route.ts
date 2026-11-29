@@ -1,9 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createLeaseHeartbeat } from "@/features/documents/lib/lease-heartbeat";
-import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import { isTransientDocumentWriteFailure, retryDocumentWrite } from "@/features/documents/lib/document-write-retry";
+import { callRpc, query, queryOne } from "@/lib/db/pool";
+import { getObject } from "@/lib/storage/minio";
 import { processDocumentJob } from "../../../../../worker/src/jobs/process-document";
 import { documentSuggestionUpdateFields } from "../../../../../worker/src/services/document-extraction";
 import type {
@@ -46,6 +46,8 @@ const TRANSIENT_JOB_ERRORS: Record<string, true> = {
   suggestion_persistence_failed: true,
 };
 
+const TRANSIENT_OS_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "EPIPE", "EAI_AGAIN"]);
+
 export async function POST(request: NextRequest) {
   const expectedSecret = process.env.XASS_WORKER_SECRET;
 
@@ -76,60 +78,64 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const supabase = createServiceRoleClient();
-  const { data: claimedJob, error: claimError } = await supabase
-    .from("ai_jobs")
-    .select("id, project_id, document_id")
-    .eq("id", jobId)
-    .eq("claim_token", claimToken)
-    .eq("job_type", "parse_document")
-    .eq("status", "processing")
-    .maybeSingle();
-  if (claimError || !claimedJob) return notOwnedResponse();
+  const claimedJob = await queryOne<{ id: string; project_id: string; document_id: string }>(
+    `select id, project_id, document_id
+       from public.ai_jobs
+      where id = $1::uuid and claim_token = $2::uuid
+        and job_type = 'parse_document' and status = 'processing'
+      limit 1`,
+    [jobId, claimToken],
+  );
+  if (!claimedJob) return notOwnedResponse();
   if (claimedJob.project_id !== projectId || claimedJob.document_id !== documentId) {
     return notOwnedResponse("document_project_mismatch");
   }
   const initialLeaseStartedAt = performance.now();
-  const { error: initialLeaseError } = await supabase.rpc("extend_document_job_lease", {
-    p_job_id: jobId,
-    p_claim_token: claimToken,
-    p_minutes: 30,
-  });
-  if (initialLeaseError) return notOwnedResponse();
+  try {
+    await callRpc("extend_document_job_lease", [jobId, claimToken, 30]);
+  } catch {
+    return notOwnedResponse();
+  }
   // Each worker invocation gets its own ownership check and abort signal.
   // Database fencing remains authoritative for every durable write.
-  const heartbeat = createLeaseHeartbeat(supabase, jobId, claimToken, {
-    initialLeaseStartedAt,
-  });
+  const heartbeat = createLeaseHeartbeat(
+    {
+      async rpc() {
+        try {
+          await callRpc("extend_document_job_lease", [jobId, claimToken, 30]);
+          return { error: null };
+        } catch (error) {
+          return { error: { message: error instanceof Error ? error.message : String(error) } };
+        }
+      },
+    },
+    jobId,
+    claimToken,
+    {
+      initialLeaseStartedAt,
+    },
+  );
   const workerStarted = performance.now();
   let workerOutcome = "failed";
   try {
     // Compare monotonic elapsed time to the last known lease deadline; timers
     // can be delayed beyond that deadline.
     if (!heartbeat.owns()) return notOwnedResponse();
-    const { data, error } = await supabase
-      .from("documents")
-      .select(
-        "id, project_id, title, file_name, storage_bucket, storage_path, document_type_hint, document_date_hint, reporting_period_hint, workstream_hint",
-      )
-      .eq("id", documentId)
-      .eq("project_id", projectId)
-      .maybeSingle();
+    const document = await queryOne<StoredDocument>(
+      `select id, project_id, title, file_name, storage_bucket, storage_path,
+              document_type_hint::text as document_type_hint,
+              document_date_hint::text as document_date_hint,
+              reporting_period_hint::text as reporting_period_hint,
+              workstream_hint
+         from public.documents
+        where id = $1::uuid and project_id = $2::uuid
+        limit 1`,
+      [documentId, projectId],
+    );
     if (!heartbeat.owns()) return notOwnedResponse();
 
-    if (error) {
-      return retryableResponse(supabase, {
-        jobId,
-        claimToken,
-        projectId,
-        documentId,
-        errorCode: "document_lookup_failed",
-        errorMessage: "The stored document could not be verified for this project.",
-      });
-    }
-
-    if (!data) {
-      return terminalFailureResponse(supabase, {
+    if (!document) {
+      return terminalFailureResponse({
         jobId,
         claimToken,
         projectId,
@@ -139,11 +145,16 @@ export async function POST(request: NextRequest) {
       }, 404);
     }
 
-    const document = data as StoredDocument;
     const downloadStarted = performance.now();
-    const { data: file, error: storageError } = await supabase.storage
-      .from(document.storage_bucket)
-      .download(document.storage_path);
+    let fileBuffer: Buffer | null = null;
+    let downloadErrorCode: string | null = null;
+    try {
+      fileBuffer = (await getObject(document.storage_path, document.storage_bucket)).body;
+    } catch (error) {
+      downloadErrorCode = TRANSIENT_OS_CODES.has((error as NodeJS.ErrnoException)?.code ?? "")
+        ? "storage_download_transient_failure"
+        : "storage_download_failed";
+    }
     if (!heartbeat.owns()) return notOwnedResponse();
     console.info("Document worker stage completed", {
       stage: "download",
@@ -151,24 +162,24 @@ export async function POST(request: NextRequest) {
       projectId,
       documentId,
       durationMs: Math.round(performance.now() - downloadStarted),
-      outcome: storageError || !file ? "failed" : "success",
+      outcome: downloadErrorCode || !fileBuffer ? "failed" : "success",
     });
 
-    if (storageError || !file) {
+    if (downloadErrorCode || !fileBuffer) {
       const message = "The stored document could not be downloaded.";
-      const status = Number(
-        (storageError as { statusCode?: unknown; status?: unknown } | null)?.statusCode ??
-        (storageError as { statusCode?: unknown; status?: unknown } | null)?.status,
-      );
-      const transient = status === 408 || status === 429 || status >= 500;
-      const errorCode = transient ? "storage_download_transient_failure" : "storage_download_failed";
-      const failure = { jobId, claimToken, projectId, documentId, errorCode, errorMessage: message };
-      return transient
-        ? retryableResponse(supabase, failure)
-        : terminalFailureResponse(supabase, failure, 502);
+      const failure = {
+        jobId,
+        claimToken,
+        projectId,
+        documentId,
+        errorCode: downloadErrorCode ?? "storage_download_failed",
+        errorMessage: message,
+      };
+      return downloadErrorCode === "storage_download_transient_failure"
+        ? retryableResponse(failure)
+        : terminalFailureResponse(failure, 502);
     }
 
-    const fileBuffer = await file.arrayBuffer();
     if (!heartbeat.owns()) return notOwnedResponse();
     const processingStarted = performance.now();
     const result = await processDocumentJob(
@@ -182,11 +193,14 @@ export async function POST(request: NextRequest) {
         documentDateHint: document.document_date_hint,
         reportingPeriodHint: document.reporting_period_hint,
         workstreamHint: document.workstream_hint,
-        fileBuffer,
+        fileBuffer: fileBuffer.buffer.slice(
+          fileBuffer.byteOffset,
+          fileBuffer.byteOffset + fileBuffer.byteLength,
+        ) as ArrayBuffer,
         ownsJob: () => heartbeat.owns(),
         ownershipSignal: heartbeat.ownershipSignal,
       },
-      createExtractionGroupStore(supabase, jobId, claimToken),
+      createExtractionGroupStore(jobId, claimToken),
     );
     if (!heartbeat.owns()) return notOwnedResponse();
     console.info("Document worker stage completed", {
@@ -212,12 +226,12 @@ export async function POST(request: NextRequest) {
         errorMessage: result.errorMessage,
       };
       return TRANSIENT_JOB_ERRORS[result.errorCode]
-        ? retryableResponse(supabase, failure)
-        : terminalFailureResponse(supabase, failure, 422);
+        ? retryableResponse(failure)
+        : terminalFailureResponse(failure, 422);
     }
 
     const chunkWriteStarted = performance.now();
-    const chunkWrite = await saveDocumentChunks(supabase, {
+    const chunkWrite = await saveDocumentChunks({
       jobId,
       claimToken,
       chunks: result.chunks,
@@ -238,11 +252,10 @@ export async function POST(request: NextRequest) {
         errorMessage: "Document chunks could not be persisted.",
       };
       return chunkWrite.transient
-        ? retryableResponse(supabase, failure)
-        : terminalFailureResponse(supabase, failure, 502);
+        ? retryableResponse(failure)
+        : terminalFailureResponse(failure, 502);
     }
     const costWrite = await persistCostObservations(
-      supabase,
       jobId,
       claimToken,
       result.cost_observations,
@@ -262,12 +275,11 @@ export async function POST(request: NextRequest) {
         errorMessage: "Validated cost evidence could not be persisted.",
       };
       return costWrite.transient
-        ? retryableResponse(supabase, failure)
-        : terminalFailureResponse(supabase, failure, 502);
+        ? retryableResponse(failure)
+        : terminalFailureResponse(failure, 502);
     }
 
     const observationWrite = await persistAssuranceObservations(
-      supabase,
       jobId,
       claimToken,
       result.source_content_hash,
@@ -288,17 +300,24 @@ export async function POST(request: NextRequest) {
         errorMessage: "Validated assurance observations and coverage could not be persisted.",
       };
       return observationWrite.transient
-        ? retryableResponse(supabase, failure)
-        : terminalFailureResponse(supabase, failure, 502);
+        ? retryableResponse(failure)
+        : terminalFailureResponse(failure, 502);
     }
 
-    const suggestionWrite = await retryDocumentWrite(async () =>
-      await supabase.rpc("persist_document_suggestions", {
-        p_job_id: jobId,
-        p_claim_token: claimToken,
-        p_suggestions: documentSuggestionUpdateFields(result.document_suggestions),
-      }),
-    );
+    const suggestionWrite = await retryDocumentWrite(async () => {
+      try {
+        await callRpc("persist_document_suggestions", [
+          jobId,
+          claimToken,
+          documentSuggestionUpdateFields(result.document_suggestions),
+        ]);
+        return { error: null };
+      } catch (error) {
+        return {
+          error: { message: error instanceof Error ? error.message : String(error), code: (error as { code?: string }).code },
+        };
+      }
+    });
 
     if (suggestionWrite.error) {
       if (isOwnershipRejection(suggestionWrite.error)) return notOwnedResponse();
@@ -311,14 +330,14 @@ export async function POST(request: NextRequest) {
         errorMessage: "Validated document suggestions could not be persisted.",
       };
       return suggestionWrite.transient
-        ? retryableResponse(supabase, failure)
-        : terminalFailureResponse(supabase, failure, 502);
+        ? retryableResponse(failure)
+        : terminalFailureResponse(failure, 502);
     }
 
     // TODO(temporary-dev): Opsi B temporary auto-confirm for local testing only;
-    // keep XASS_DEV_AUTO_CONFIRM_METADATA unset in production on Supabase.
+    // keep XASS_DEV_AUTO_CONFIRM_METADATA unset in production.
     if (process.env.XASS_DEV_AUTO_CONFIRM_METADATA === "1") {
-      await devAutoConfirmDocumentMetadata(supabase, projectId, document, result);
+      await devAutoConfirmDocumentMetadata(projectId, document, result);
     }
 
     workerOutcome = "success";
@@ -358,8 +377,8 @@ export async function POST(request: NextRequest) {
         : "The document worker could not complete processing.",
     };
     return transient
-      ? retryableResponse(supabase, failure)
-      : terminalFailureResponse(supabase, failure, 500);
+      ? retryableResponse(failure)
+      : terminalFailureResponse(failure, 500);
   }
   finally {
     heartbeat.stop();
@@ -380,7 +399,6 @@ export async function POST(request: NextRequest) {
  * from the chunk it cited.
  */
 async function persistCostObservations(
-  supabase: SupabaseClient,
   jobId: string,
   claimToken: string,
   observations: ExtractedCostObservation[],
@@ -395,48 +413,54 @@ async function persistCostObservations(
   contractVersion: string,
 ) {
   const chunksByIndex = new Map(chunks.map((chunk) => [chunk.chunk_index, chunk]));
-  return await retryDocumentWrite(async () =>
-    await supabase.rpc("persist_cost_observations", {
-      p_job_id: jobId,
-      p_claim_token: claimToken,
-      p_source_content_hash: sourceContentHash,
-      p_parser_version: parserVersion,
-      p_contract_version: contractVersion,
-      p_observations: observations.map((observation) => {
-        const chunk = chunksByIndex.get(observation.evidence_chunk_index);
-        const sourceLocation = observation.source_location ?? chunk?.parser_metadata?.sourceLocation;
-        return {
-          measure: observation.measure,
-          source_value: observation.source_value,
-          normalized_amount: observation.normalized_amount,
-          currency: observation.currency,
-          scope_level: observation.scope_level,
-          scope_label: observation.scope_label,
-          scope_source_id: observation.scope_source_id ?? null,
-          scope_provenance: observation.scope_provenance ?? null,
-          wbs_code: observation.wbs_code,
-          wbs_parent_code: observation.wbs_parent_code,
-          wbs_name: observation.wbs_name,
-          scope_description: observation.scope_description,
-          period_label: observation.period_label,
-          as_of_date: observation.as_of_date,
-          status_label: observation.status_label,
-          evidence_chunk_index: observation.evidence_chunk_index,
-          excerpt: observation.excerpt,
-          page_number: chunk?.page_number ?? null,
-          section_label: chunk?.section_label ?? null,
-          source_location:
-            sourceLocation && typeof sourceLocation === "object" && !Array.isArray(sourceLocation)
-              ? sourceLocation
-              : null,
-        };
-      }),
-    }),
-  );
+  return await retryDocumentWrite(async () => {
+    try {
+      await callRpc("persist_cost_observations", [
+        jobId,
+        claimToken,
+        sourceContentHash,
+        parserVersion,
+        contractVersion,
+        observations.map((observation) => {
+          const chunk = chunksByIndex.get(observation.evidence_chunk_index);
+          const sourceLocation = observation.source_location ?? chunk?.parser_metadata?.sourceLocation;
+          return {
+            measure: observation.measure,
+            source_value: observation.source_value,
+            normalized_amount: observation.normalized_amount,
+            currency: observation.currency,
+            scope_level: observation.scope_level,
+            scope_label: observation.scope_label,
+            scope_source_id: observation.scope_source_id ?? null,
+            scope_provenance: observation.scope_provenance ?? null,
+            wbs_code: observation.wbs_code,
+            wbs_parent_code: observation.wbs_parent_code,
+            wbs_name: observation.wbs_name,
+            scope_description: observation.scope_description,
+            period_label: observation.period_label,
+            as_of_date: observation.as_of_date,
+            status_label: observation.status_label,
+            evidence_chunk_index: observation.evidence_chunk_index,
+            excerpt: observation.excerpt,
+            page_number: chunk?.page_number ?? null,
+            section_label: chunk?.section_label ?? null,
+            source_location:
+              sourceLocation && typeof sourceLocation === "object" && !Array.isArray(sourceLocation)
+                ? sourceLocation
+                : null,
+          };
+        }),
+      ]);
+      return { error: null };
+    } catch (error) {
+      return {
+        error: { message: error instanceof Error ? error.message : String(error), code: (error as { code?: string }).code },
+      };
+    }
+  });
 }
 
 async function persistAssuranceObservations(
-  supabase: SupabaseClient,
   jobId: string,
   claimToken: string,
   sourceContentHash: string,
@@ -474,21 +498,27 @@ async function persistAssuranceObservations(
           : null,
     };
   });
-  return await retryDocumentWrite(async () =>
-    await supabase.rpc("persist_assurance_observations", {
-      p_job_id: jobId,
-      p_claim_token: claimToken,
-      p_source_content_hash: sourceContentHash,
-      p_parser_version: parserVersion,
-      p_contract_version: contractVersion,
-      p_observations: rows,
-      p_coverage: coverage,
-    }),
-  );
+  return await retryDocumentWrite(async () => {
+    try {
+      await callRpc("persist_assurance_observations", [
+        jobId,
+        claimToken,
+        sourceContentHash,
+        parserVersion,
+        contractVersion,
+        rows,
+        coverage,
+      ]);
+      return { error: null };
+    } catch (error) {
+      return {
+        error: { message: error instanceof Error ? error.message : String(error), code: (error as { code?: string }).code },
+      };
+    }
+  });
 }
 
 async function saveDocumentChunks(
-  supabase: SupabaseClient,
   {
     jobId,
     claimToken,
@@ -505,22 +535,28 @@ async function saveDocumentChunks(
     }[];
   },
 ) {
-  return await retryDocumentWrite(async () =>
-    await supabase.rpc("save_document_chunks", {
-      p_job_id: jobId,
-      p_claim_token: claimToken,
-      p_chunks: chunks.map((chunk) => ({
-        chunk_index: chunk.chunk_index,
-        chunk_text: chunk.chunk_text,
-        page_number: chunk.page_number,
-        section_label: chunk.section_label,
-        parser_metadata: chunk.parser_metadata,
-      })),
-    }),
-  );
+  return await retryDocumentWrite(async () => {
+    try {
+      await callRpc("save_document_chunks", [
+        jobId,
+        claimToken,
+        chunks.map((chunk) => ({
+          chunk_index: chunk.chunk_index,
+          chunk_text: chunk.chunk_text,
+          page_number: chunk.page_number,
+          section_label: chunk.section_label,
+          parser_metadata: chunk.parser_metadata,
+        })),
+      ]);
+      return { error: null };
+    } catch (error) {
+      return {
+        error: { message: error instanceof Error ? error.message : String(error), code: (error as { code?: string }).code },
+      };
+    }
+  });
 }
 function createExtractionGroupStore(
-  supabase: SupabaseClient,
   jobId: string,
   claimToken: string,
 ): DocumentExtractionGroupStore {
@@ -534,16 +570,27 @@ function createExtractionGroupStore(
       const rows: DocumentExtractionGroupCacheRow[] = [];
       for (let offset = 0; offset < groupKeys.length; offset += CACHE_QUERY_BATCH_SIZE) {
         const keys = groupKeys.slice(offset, offset + CACHE_QUERY_BATCH_SIZE);
-        const { data, error } = await supabase
-          .from("document_extraction_groups")
-          .select(
-            "project_id, document_id, group_key, status, result, attempt_count, provider, model",
-          )
-          .eq("project_id", projectId)
-          .in("group_key", keys);
-
-        if (error) throw new Error("The extraction-group cache could not be read.");
-        for (const row of data ?? []) {
+        let data: {
+          project_id: string;
+          document_id: string;
+          group_key: string;
+          status: string;
+          result: unknown;
+          attempt_count: number;
+          provider: string | null;
+          model: string | null;
+        }[];
+        try {
+          data = await query(
+            `select project_id, document_id, group_key, status, result, attempt_count, provider, model
+               from public.document_extraction_groups
+              where project_id = $1::uuid and group_key = any($2::text[])`,
+            [projectId, keys],
+          );
+        } catch {
+          throw new Error("The extraction-group cache could not be read.");
+        }
+        for (const row of data) {
           if (row.status !== "completed" && row.status !== "failed") {
             throw new Error("The extraction-group cache contains an invalid status.");
           }
@@ -564,27 +611,34 @@ function createExtractionGroupStore(
 
     async saveGroup(group) {
       const started = performance.now();
-      const write = await retryDocumentWrite(async () =>
-        await supabase.rpc("save_extraction_group", {
-          p_job_id: jobId,
-          p_claim_token: claimToken,
-          p_group: {
-            group_key: group.groupKey,
-            content_hash: group.contentHash,
-            parser_version: group.parserVersion,
-            schema_version: group.schemaVersion,
-            group_index: group.groupIndex,
-            chunk_start_index: group.chunkStartIndex,
-            chunk_end_index: group.chunkEndIndex,
-            status: group.status,
-            result: group.result,
-            attempt_count: group.attemptCount,
-            provider: group.provider,
-            model: group.model,
-            last_error: group.lastError,
-          },
-        }),
-      );
+      const write = await retryDocumentWrite(async () => {
+        try {
+          await callRpc("save_extraction_group", [
+            jobId,
+            claimToken,
+            {
+              group_key: group.groupKey,
+              content_hash: group.contentHash,
+              parser_version: group.parserVersion,
+              schema_version: group.schemaVersion,
+              group_index: group.groupIndex,
+              chunk_start_index: group.chunkStartIndex,
+              chunk_end_index: group.chunkEndIndex,
+              status: group.status,
+              result: group.result,
+              attempt_count: group.attemptCount,
+              provider: group.provider,
+              model: group.model,
+              last_error: group.lastError,
+            },
+          ]);
+          return { error: null };
+        } catch (error) {
+          return {
+            error: { message: error instanceof Error ? error.message : String(error), code: (error as { code?: string }).code },
+          };
+        }
+      });
       console.info("Document worker stage completed", {
         stage: "group_checkpoint",
         jobId,
@@ -635,7 +689,6 @@ function failedResponse(errorCode: string, errorMessage: string, status: number)
 }
 
 async function terminalFailureResponse(
-  supabase: SupabaseClient,
   failure: {
     jobId: string;
     claimToken: string;
@@ -646,7 +699,7 @@ async function terminalFailureResponse(
   },
   status: number,
 ) {
-  const persisted = await markJobFailed(supabase, failure);
+  const persisted = await markJobFailed(failure);
   if (!persisted) {
     return failedResponse(
       "failure_status_persistence_failed",
@@ -658,7 +711,6 @@ async function terminalFailureResponse(
 }
 
 async function retryableResponse(
-  supabase: SupabaseClient,
   failure: {
     jobId: string;
     claimToken: string;
@@ -668,7 +720,7 @@ async function retryableResponse(
     errorMessage: string;
   },
 ) {
-  const persisted = await markJobForRetry(supabase, failure);
+  const persisted = await markJobForRetry(failure);
   if (!persisted) {
     return failedResponse(
       "retry_status_persistence_failed",
@@ -695,7 +747,6 @@ async function retryableResponse(
 }
 
 async function markJobFailed(
-  supabase: SupabaseClient,
   {
     jobId,
     claimToken,
@@ -713,22 +764,24 @@ async function markJobFailed(
   },
 ) {
   try {
-    const { data, error } = await supabase.rpc("fail_document_job_attempt", {
-      fail_claim_token: claimToken,
-      fail_job_id: jobId,
-      fail_project_id: projectId,
-      fail_document_id: documentId,
-      fail_error_code: errorCode,
-      fail_error_message: errorMessage.slice(0, 1000),
-    });
-    return !error && data === true;
+    const data = await callRpc<unknown>(
+      "fail_document_job_attempt",
+      [
+        jobId,
+        projectId,
+        documentId,
+        claimToken,
+        errorCode,
+        errorMessage.slice(0, 1000),
+      ],
+    );
+    return data === true;
   } catch {
     return false;
   }
 }
 
 async function markJobForRetry(
-  supabase: SupabaseClient,
   {
     jobId,
     claimToken,
@@ -746,15 +799,18 @@ async function markJobForRetry(
   },
 ) {
   try {
-    const { data, error } = await supabase.rpc("retry_document_job_attempt", {
-      retry_claim_token: claimToken,
-      retry_job_id: jobId,
-      retry_project_id: projectId,
-      retry_document_id: documentId,
-      retry_error_code: errorCode,
-      retry_error_message: errorMessage.slice(0, 1000),
-    });
-    return !error && (data === "queued" || data === "failed") ? data : null;
+    const data = await callRpc<unknown>(
+      "retry_document_job_attempt",
+      [
+        jobId,
+        projectId,
+        documentId,
+        claimToken,
+        errorCode,
+        errorMessage.slice(0, 1000),
+      ],
+    );
+    return data === "queued" || data === "failed" ? data : null;
   } catch {
     return null;
   }
@@ -804,7 +860,6 @@ function extractFilenameDate(fileName: string): string | null {
 // bulk uploads automatically flow into automatic snapshots without per-file clicks.
 // Never overwrites human-confirmed fields; keep disabled (unset) in production.
 async function devAutoConfirmDocumentMetadata(
-  supabase: SupabaseClient,
   projectId: string,
   document: StoredDocument,
   result: {
@@ -821,19 +876,16 @@ async function devAutoConfirmDocumentMetadata(
     } | null;
   },
 ) {
-  const { data: existing, error: readError } = await supabase
-    .from("documents")
-    .select("confirmed_evidence_role, confirmed_reporting_period")
-    .eq("id", document.id)
-    .eq("project_id", projectId)
-    .maybeSingle();
-  if (readError || !existing) return;
-
-  const existingRow = existing as {
+  const existing = await queryOne<{
     confirmed_evidence_role: string | null;
     confirmed_reporting_period: string | null;
-  };
-  if (existingRow.confirmed_evidence_role && existingRow.confirmed_reporting_period) return;
+  }>(
+    "select confirmed_evidence_role, confirmed_reporting_period from public.documents where id = $1::uuid and project_id = $2::uuid limit 1",
+    [document.id, projectId],
+  );
+  if (!existing) return;
+
+  if (existing.confirmed_evidence_role && existing.confirmed_reporting_period) return;
 
   const nameAndTitle = `${document.file_name} ${document.title ?? ""}`;
   const rawCutoffs = Array.isArray(result.parserMetadata?.reportingCutoffs)
@@ -847,7 +899,7 @@ async function devAutoConfirmDocumentMetadata(
     ),
   ];
 
-  let role = existingRow.confirmed_evidence_role;
+  let role = existing.confirmed_evidence_role;
   if (!role) {
     const suggestedRole = result.document_suggestions?.suggested_evidence_role;
     if (/\b(?:mom|minutes\s+of\s+meeting|notulen)\b/iu.test(nameAndTitle)) {
@@ -872,7 +924,7 @@ async function devAutoConfirmDocumentMetadata(
     }
   }
 
-  let cutoff = existingRow.confirmed_reporting_period;
+  let cutoff = existing.confirmed_reporting_period;
   if (!cutoff && role) {
     const suggestions = result.document_suggestions;
     const progressDates = [
@@ -903,24 +955,29 @@ async function devAutoConfirmDocumentMetadata(
   }
 
   const patch: Record<string, string> = {};
-  if (!existingRow.confirmed_evidence_role && role) {
+  if (!existing.confirmed_evidence_role && role) {
     patch.confirmed_evidence_role = role;
   }
-  if (!existingRow.confirmed_reporting_period && cutoff) {
+  if (!existing.confirmed_reporting_period && cutoff) {
     patch.confirmed_reporting_period = cutoff;
   }
   if (Object.keys(patch).length === 0) return;
 
   patch.confirmed_at = new Date().toISOString();
-  const { error: updateError } = await supabase
-    .from("documents")
-    .update(patch)
-    .eq("id", document.id)
-    .eq("project_id", projectId);
-  if (updateError) {
+  try {
+    await queryOne(
+      `update public.documents
+          set confirmed_evidence_role = $1,
+              confirmed_reporting_period = $2::date,
+              confirmed_at = $3::timestamptz
+        where id = $4::uuid and project_id = $5::uuid
+        returning id`,
+      [patch.confirmed_evidence_role ?? existing.confirmed_evidence_role, patch.confirmed_reporting_period ?? existing.confirmed_reporting_period, patch.confirmed_at, document.id, projectId],
+    );
+  } catch (error) {
     console.warn("[TEMP DEV] Failed to auto-confirm document metadata", {
       documentId: document.id,
-      error: updateError.message,
+      error: error instanceof Error ? error.message : error,
     });
     return;
   }

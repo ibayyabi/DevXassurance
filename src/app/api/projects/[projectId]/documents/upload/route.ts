@@ -17,6 +17,14 @@ import {
 import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canManageProject } from "@/features/projects/lib/roles";
 import { submissionMatchesProject } from "@/features/documents/lib/submission-scope";
+import { callRpc, queryOne } from "@/lib/db/pool";
+import {
+  deleteObject,
+  getObject,
+  registerStorageObject,
+  signalStorageObjectChanged,
+  DEFAULT_BUCKET,
+} from "@/lib/storage/minio";
 
 type FinalizeRecord = {
   document_id: string;
@@ -61,7 +69,7 @@ export async function POST(
     return NextResponse.json({ ok: false, message: "This file type is not supported." }, { status: 415 });
   }
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) {
     return NextResponse.json(
       { ok: false, message: "Your project role cannot upload evidence documents." },
@@ -69,17 +77,21 @@ export async function POST(
     );
   }
 
-  const { data: storedFiles, error: storageError } = await supabase.storage
-    .from("project-evidence")
-    .list(projectId, { search: pathRemainder, limit: 1 });
-  const storedFile = storedFiles?.find((item) => item.name === pathRemainder);
-  if (storageError || !storedFile) {
+  // Verify the browser actually stored the object: download it once and check
+  // its size, then hash the exact bytes for the content-addressed identity.
+  let stored: Awaited<ReturnType<typeof getObject>>;
+  try {
+    stored = await getObject(storagePath, DEFAULT_BUCKET);
+  } catch {
     return NextResponse.json(
       { ok: false, message: "The uploaded file could not be verified in Storage. Retry the upload." },
       { status: 409 },
     );
   }
-  const storedFileSize = Number(storedFile.metadata?.size);
+  const storedFileSize = stored.info.contentLength ?? 0;
+  // The browser uploaded this object through a presigned PUT, so the server
+  // never saw the bytes until now: register it (storage.objects replacement).
+  await registerStorageObject(DEFAULT_BUCKET, storagePath, storedFileSize, stored.info.contentType);
   if (!Number.isSafeInteger(storedFileSize) || storedFileSize <= 0) {
     return NextResponse.json(
       { ok: false, message: "The uploaded file size could not be verified in Storage. Retry the upload." },
@@ -87,13 +99,18 @@ export async function POST(
     );
   }
   if (storedFileSize > maxEvidenceFileSizeBytes) {
-    const { error: cleanupError } = await supabase.storage.from("project-evidence").remove([storagePath]);
+    let cleanupOk = true;
+    try {
+      await deleteObject(storagePath, DEFAULT_BUCKET);
+    } catch {
+      cleanupOk = false;
+    }
     return NextResponse.json(
       {
         ok: false,
-        message: cleanupError
-          ? `This file exceeds the ${Math.round(maxEvidenceFileSizeBytes / 1024 / 1024)} MiB limit. The oversized upload could not be removed; retry cleanup.`
-          : `This file exceeds the ${Math.round(maxEvidenceFileSizeBytes / 1024 / 1024)} MiB limit and was removed.`,
+        message: cleanupOk
+          ? `This file exceeds the ${Math.round(maxEvidenceFileSizeBytes / 1024 / 1024)} MiB limit and was removed.`
+          : `This file exceeds the ${Math.round(maxEvidenceFileSizeBytes / 1024 / 1024)} MiB limit. The oversized upload could not be removed; retry cleanup.`,
       },
       { status: 413 },
     );
@@ -104,18 +121,7 @@ export async function POST(
       { status: 409 },
     );
   }
-  const { data: storedBytes, error: storedBytesError } = await supabase.storage
-    .from("project-evidence")
-    .download(storagePath);
-  if (storedBytesError || !storedBytes) {
-    return NextResponse.json(
-      { ok: false, message: "The uploaded file could not be verified in Storage. Retry the upload." },
-      { status: 409 },
-    );
-  }
-  const contentHash = createHash("sha256")
-    .update(new Uint8Array(await storedBytes.arrayBuffer()))
-    .digest("hex");
+  const contentHash = createHash("sha256").update(stored.body).digest("hex");
 
   const documentTypeHint = parseDocumentTypeHint(body.documentTypeHint, documentTypes);
   const documentDate = parseOptionalDate(body.documentDate);
@@ -130,13 +136,11 @@ export async function POST(
     ? body.attemptId
     : null;
   if (submissionId) {
-    const { data: submission, error: submissionError } = await supabase
-      .from("document_upload_submissions")
-      .select("id, project_id")
-      .eq("id", submissionId)
-      .eq("project_id", projectId)
-      .maybeSingle();
-    if (submissionError || !submissionMatchesProject(submissionId, submission?.id, projectId, submission?.project_id)) {
+    const submission = await queryOne<{ id: string; project_id: string }>(
+      "select id, project_id from public.document_upload_submissions where id = $1::uuid and project_id = $2::uuid limit 1",
+      [submissionId, projectId],
+    );
+    if (!submissionMatchesProject(submissionId, submission?.id, projectId, submission?.project_id)) {
       return NextResponse.json({ ok: false, message: "Evidence submission was not found in this project." }, { status: 404 });
     }
   }
@@ -144,42 +148,53 @@ export async function POST(
   // One transaction owns the identity write, the status transition, and the
   // parse job. Overlapping finalize calls can neither regress the document to
   // 'uploaded' nor leave a deduplicated job with a stuck document state.
-  const { data: finalized, error: finalizeError } = await supabase.rpc("finalize_document_upload", {
-    p_project_id: projectId,
-    p_submission_id: submissionId,
-    p_storage_path: storagePath,
-    p_file_name: fileName,
-    p_file_size: fileSize,
-    p_mime_type: mimeType,
-    p_content_hash: contentHash,
-    p_title: title,
-    p_document_type: documentTypeHint ?? "unknown",
-    p_document_type_hint: documentTypeHint,
-    p_document_date: documentDate,
-    p_reporting_period: reportingPeriod,
-    p_workstream: workstream,
-    p_process_automatically: canProcessAutomatically,
-    p_source: "upload",
-    p_attempt_id: attemptId,
-    p_process_error: canProcessAutomatically
-      ? null
-      : "File stored as reference evidence. Automated analysis supports PDF, TXT, CSV, DOCX, XLSX, PPTX, and image files.",
-  });
-  if (finalizeError) {
-    return finalizeErrorResponse(finalizeError.message ?? "");
+  let finalized: FinalizeRecord | undefined;
+  try {
+    finalized = await callRpc<FinalizeRecord>(
+      "finalize_document_upload",
+      [
+        projectId,
+        submissionId,
+        storagePath,
+        fileName,
+        fileSize,
+        mimeType,
+        contentHash,
+        title,
+        documentTypeHint ?? "unknown",
+        documentTypeHint,
+        documentDate,
+        reportingPeriod,
+        workstream,
+        canProcessAutomatically,
+        "upload",
+        canProcessAutomatically
+          ? null
+          : "File stored as reference evidence. Automated analysis supports PDF, TXT, CSV, DOCX, XLSX, PPTX, and image files.",
+        attemptId,
+      ],
+      { actorId: user.id },
+    );
+  } catch (error) {
+    return finalizeErrorResponse(error instanceof Error ? error.message : String(error));
   }
-  const record = (Array.isArray(finalized) ? finalized[0] : finalized) as FinalizeRecord | undefined;
-  if (!record?.document_id) {
+  if (!finalized?.document_id) {
     return NextResponse.json(
       { ok: false, message: "The uploaded file is stored, but its evidence record could not be finalized. Retry completion." },
       { status: 500 },
     );
   }
+  // An overwrite replaced an existing document's bytes; the old storage.objects
+  // trigger replacement invalidates dependent assurance results for it. New
+  // documents signal their own assessment enqueue inside the RPC.
+  if (finalized.created === false) {
+    await signalStorageObjectChanged(projectId, finalized.document_id);
+  }
 
   return NextResponse.json({
     ok: true,
-    documentId: record.document_id,
-    processingStatus: record.job_id ? "queued" : "needs_review",
+    documentId: finalized.document_id,
+    processingStatus: finalized.job_id ? "queued" : "needs_review",
   });
 }
 

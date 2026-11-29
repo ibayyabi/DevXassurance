@@ -1,13 +1,14 @@
 // Ticket 07: worker job recovery and truthful processing status. Deterministic,
-// offline: the worker route runs against a scripted Supabase mock and a
-// scripted provider fixture; no database, no network, no cloud calls.
+// offline: the worker route runs against a scripted PostgreSQL (db pool) and
+// MinIO mock plus a scripted provider fixture; no database, no network, no
+// cloud calls.
 //
 // Route test: node --test tests/integration/document-worker-lease-recovery.test.mjs
 // Database lease/retry coverage uses transactional pgTAP suites against a
-// disposable local Supabase database (requires pgTAP):
-//   psql -v ON_ERROR_STOP=1 -f supabase/tests/document_job_fencing.test.sql
-//   psql -v ON_ERROR_STOP=1 -f supabase/tests/document_job_reliability.test.sql
-//   psql -v ON_ERROR_STOP=1 -f supabase/tests/document_job_expired_retry.test.sql
+// disposable local PostgreSQL database (requires pgTAP):
+//   psql -v ON_ERROR_STOP=1 -f db/tests/document_job_fencing.test.sql
+//   psql -v ON_ERROR_STOP=1 -f db/tests/document_job_reliability.test.sql
+//   psql -v ON_ERROR_STOP=1 -f db/tests/document_job_expired_retry.test.sql
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -37,7 +38,21 @@ function loadHeartbeatModule() {
   return load(heartbeatPath, {});
 }
 
-function workerDependencies(overrides = {}) {
+const claimQueryMarker = "from public.ai_jobs";
+const documentRow = {
+  id: "document-a",
+  project_id: "project-a",
+  title: "Quota fixture",
+  file_name: "quota.txt",
+  storage_bucket: "project-evidence",
+  storage_path: "project-a/quota.txt",
+  document_type_hint: null,
+  document_date_hint: null,
+  reporting_period_hint: null,
+  workstream_hint: null,
+};
+
+function workerDependencies({ pool, minio, heartbeat, processDocumentJob } = {}) {
   return {
     "next/server": {
       NextResponse: {
@@ -46,14 +61,29 @@ function workerDependencies(overrides = {}) {
         },
       },
     },
-    "@/lib/supabase/service-role": { createServiceRoleClient: () => overrides.supabase },
-    "@/features/documents/lib/lease-heartbeat": overrides.heartbeat ?? loadHeartbeatModule(),
+    "@/lib/db/pool": pool ?? {
+      async query() {
+        return [];
+      },
+      async queryOne() {
+        throw new Error("queryOne must not run in this test");
+      },
+      async callRpc() {
+        throw new Error("callRpc must not run in this test");
+      },
+    },
+    "@/lib/storage/minio": minio ?? {
+      async getObject() {
+        throw new Error("getObject must not run in this test");
+      },
+    },
+    "@/features/documents/lib/lease-heartbeat": heartbeat ?? loadHeartbeatModule(),
     "@/features/documents/lib/document-write-retry": {
       isTransientDocumentWriteFailure: () => false,
       retryDocumentWrite: async (write) => write(),
     },
     "../../../../../worker/src/jobs/process-document": {
-      processDocumentJob: overrides.processDocumentJob ?? (async () => {
+      processDocumentJob: processDocumentJob ?? (async () => {
         throw new Error("processDocumentJob must not run in this test");
       }),
     },
@@ -87,41 +117,33 @@ function withSecret(t) {
 
 test("a lost lease mid-run stops the attempt without publishing and returns 409 not_owned", async (t) => {
   withSecret(t);
-  const tables = [];
+  const queries = [];
   const rpcCalls = [];
   let processingStarted = false;
-  const supabase = {
-    from(table) {
-      tables.push(table);
-      return {
-        select() {
-          return this;
-        },
-        eq() {
-          return this;
-        },
-        async maybeSingle() {
-          // The ownership precheck passes (job row matches token), but the
-          // heartbeat's first renewal is rejected: a newer attempt owns the job.
-          return {
-            data: { id: "job-a", project_id: "project-a", document_id: "document-a" },
-            error: null,
-          };
-        },
-      };
+  const pool = {
+    async queryOne(sql) {
+      queries.push(sql);
+      // The ownership precheck passes (job row matches token), but the lease
+      // extension RPC is rejected: a newer attempt owns the job.
+      return { id: "job-a", project_id: "project-a", document_id: "document-a" };
     },
-    async rpc(name, args) {
+    async query(sql) {
+      queries.push(sql);
+      return [];
+    },
+    async callRpc(name, args) {
       rpcCalls.push({ name, args });
-      return { error: { message: "Lease extension rejected: this attempt does not own the job or its lease expired." } };
+      throw new Error("Lease extension rejected: this attempt does not own the job or its lease expired.");
     },
-    storage: {
-      from() {
-        throw new Error("storage must not be touched after ownership is lost");
-      },
+  };
+  const minio = {
+    async getObject() {
+      throw new Error("storage must not be touched after ownership is lost");
     },
   };
   const route = load(routePath, workerDependencies({
-    supabase,
+    pool,
+    minio,
     processDocumentJob: async () => {
       processingStarted = true;
       throw new Error("stale worker must not run");
@@ -140,7 +162,9 @@ test("a lost lease mid-run stops the attempt without publishing and returns 409 
   assert.equal(body.status, "not_owned");
   assert.equal(body.errorCode, "stale_claim_token");
   assert.equal(processingStarted, false);
-  assert.deepEqual(tables, ["ai_jobs"]);
+  // Only the ownership precheck query ran; no document or persistence reads.
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], new RegExp(claimQueryMarker));
   assert.ok(rpcCalls.every((call) => call.name === "extend_document_job_lease"));
   assert.equal(
     rpcCalls.some((call) => call.name === "fail_document_job_attempt" || call.name === "retry_document_job_attempt"),
@@ -153,78 +177,39 @@ test("a 429 provider response defers work without reporting evidence absent and 
   withSecret(t);
   const rpcCalls = [];
   let deferredAttempts = 0;
-  const supabase = {
-    from(table) {
-      if (table === "ai_jobs") {
-        return {
-          select() {
-            return this;
-          },
-          eq() {
-            return this;
-          },
-          async maybeSingle() {
-            return {
-              data: { id: "job-a", project_id: "project-a", document_id: "document-a" },
-              error: null,
-            };
-          },
-        };
+  const pool = {
+    async queryOne(sql) {
+      if (sql.includes(claimQueryMarker)) {
+        return { id: "job-a", project_id: "project-a", document_id: "document-a" };
       }
-      // document row lookup
-      return {
-        select() {
-          return this;
-        },
-        eq() {
-          return this;
-        },
-        async maybeSingle() {
-          return {
-            data: {
-              id: "document-a",
-              project_id: "project-a",
-              title: "Quota fixture",
-              file_name: "quota.txt",
-              storage_bucket: "project-evidence",
-              storage_path: "project-a/quota.txt",
-              document_type_hint: null,
-              document_date_hint: null,
-              reporting_period_hint: null,
-              workstream_hint: null,
-            },
-            error: null,
-          };
-        },
-      };
+      return documentRow;
     },
-    async rpc(name, args) {
+    async query() {
+      return [];
+    },
+    async callRpc(name, args) {
       rpcCalls.push({ name, args });
-      if (name === "extend_document_job_lease") return { error: null };
+      if (name === "extend_document_job_lease") return null;
       if (name === "retry_document_job_attempt") {
         deferredAttempts += 1;
-        return { data: "queued", error: null };
+        return "queued";
       }
       throw new Error(`unexpected rpc ${name}`);
     },
-    storage: {
-      from() {
-        return {
-          download() {
-            // A minimal Blob-like download response; the 429 short-circuits
-            // processing before its contents matter.
-            return {
-              data: { arrayBuffer: async () => new ArrayBuffer(8) },
-              error: null,
-            };
-          },
-        };
-      },
+  };
+  const minio = {
+    async getObject(key, bucket) {
+      assert.equal(key, "project-a/quota.txt");
+      assert.equal(bucket, "project-evidence");
+      // A minimal download response; the 429 short-circuits processing
+      // before its contents matter.
+      return { body: Buffer.alloc(8), info: { contentType: "text/plain", contentLength: 8 } };
     },
   };
   let workerContext;
   const route = load(routePath, workerDependencies({
-    supabase,
+    pool,
+    minio,
     processDocumentJob: async (job) => {
       workerContext = job;
       assert.equal(typeof job.ownsJob, "function");
@@ -255,6 +240,18 @@ test("a 429 provider response defers work without reporting evidence absent and 
   // The deferral requeues with backoff instead of recording terminal absence.
   assert.equal(deferredAttempts, 1);
   assert.ok(rpcCalls.some((call) => call.name === "retry_document_job_attempt"));
+  // Requeueing is positional and names the exact attempt it retries.
+  assert.deepEqual(
+    rpcCalls.find((call) => call.name === "retry_document_job_attempt").args,
+    [
+      "job-a",
+      "project-a",
+      "document-a",
+      "token-a",
+      "llm_provider_transient_failure",
+      "Source chunks 0-2: The configured AI provider returned HTTP 429.",
+    ],
+  );
   assert.equal(
     rpcCalls.some((call) => call.name === "fail_document_job_attempt"),
     false,

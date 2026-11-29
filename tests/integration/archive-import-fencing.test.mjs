@@ -46,26 +46,12 @@ async function archiveBytes() {
   return Buffer.from(await zip.generateAsync({ type: "nodebuffer" }));
 }
 
-function query(handler) {
-  const state = { select: null, eqs: [] };
-  const api = {
-    select(columns) { state.select = columns; return api; },
-    eq(column, value) { state.eqs.push([column, value]); return api; },
-    in() { return api; },
-    order() { return api; },
-    limit() { return api; },
-    maybeSingle() { return Promise.resolve(handler(state)); },
-    single() { return Promise.resolve(handler(state)); },
-    then(resolve, reject) { return Promise.resolve(handler(state)).then(resolve, reject); },
-  };
-  return api;
-}
-
 async function fixture({ claimError = null, complete = false, invalidZip = false } = {}) {
   const bytes = invalidZip ? Buffer.from("Invalid ZIP fixture") : await archiveBytes();
   const fingerprint = createHash("sha256").update(bytes).digest("hex");
   const uploads = [];
   const removals = [];
+  const objectReads = [];
   const rpcCalls = [];
   const canonical = {
     id: "doc-canonical",
@@ -78,76 +64,6 @@ async function fixture({ claimError = null, complete = false, invalidZip = false
     batch_id: "batch-1",
     archive_storage_path: complete ? null : ARCHIVE_PATH,
     archive_manifest: complete ? { fingerprint, members: [], status: "complete", completedStoragePath: ARCHIVE_PATH } : null,
-  };
-
-  const supabase = {
-    storage: {
-      from() {
-        return {
-          list: async () => ({
-            data: [{ name: ARCHIVE_PATH.split("/")[1], metadata: { size: bytes.length } }],
-            error: null,
-          }),
-          download: async () => ({ data: new Blob([new Uint8Array(bytes)]), error: null }),
-          upload: async (storagePath, content) => {
-            uploads.push({ path: storagePath, bytes: content });
-            return { data: { path: storagePath }, error: null };
-          },
-          remove: async (paths) => {
-            removals.push(...paths);
-            return { data: [], error: null };
-          },
-        };
-      },
-    },
-    from(table) {
-      if (table === "document_upload_submissions") {
-        return query((state) => {
-          assert.match(state.select, /archive_manifest/);
-          return { data: submission, error: null };
-        });
-      }
-      if (table === "documents") {
-        return query((state) => {
-          if (state.select.startsWith("id, storage_path, processing_status, file_size")) {
-            return { data: canonical, error: null };
-          }
-          if (state.select === "storage_path") return { data: [], error: null };
-          return { data: null, error: null };
-        });
-      }
-      if (table === "ai_jobs") return query(() => ({ data: [], error: null }));
-      throw new Error(`unexpected table ${table}`);
-    },
-    rpc(name, input) {
-      rpcCalls.push({ name, input });
-      if (name === "claim_archive_import") {
-        if (claimError) return Promise.resolve({ data: null, error: { message: claimError } });
-        return Promise.resolve({
-          data: [{
-            attempt_token: TOKEN,
-            manifest: {
-              fingerprint: input.p_fingerprint,
-              members: [],
-              cleanupPaths: [],
-              status: "processing",
-              attemptToken: TOKEN,
-            },
-          }],
-          error: null,
-        });
-      }
-      if (name === "create_document_with_job") {
-        return Promise.resolve({
-          data: [{ document_id: canonical.id, job_id: "job-1", queued: true, created: false }],
-          error: null,
-        });
-      }
-      if (name === "save_archive_manifest") return Promise.resolve({ data: true, error: null });
-      if (name === "complete_archive_cleanup") return Promise.resolve({ data: true, error: null });
-      if (name === "replace_archive_submission") return Promise.resolve({ data: "submission-2", error: null });
-      throw new Error(`unexpected rpc ${name}`);
-    },
   };
 
   const route = load(
@@ -164,8 +80,7 @@ async function fixture({ claimError = null, complete = false, invalidZip = false
       "@/features/documents/lib/file-types": load("src/features/documents/lib/file-types.ts", {}),
       "@/features/projects/lib/queries": {
         requireProjectMembership: async () => ({
-          supabase,
-          user: { id: "user-1" },
+          user: { id: "user-1", email: "pm@example.com" },
           membership: { role: "project_manager" },
         }),
       },
@@ -173,6 +88,66 @@ async function fixture({ claimError = null, complete = false, invalidZip = false
       "@/features/documents/lib/zip-safety": load("src/features/documents/lib/zip-safety.ts", {}),
       "@/features/documents/lib/archive-size": load("src/features/documents/lib/archive-size.ts", {}),
       "@/features/documents/lib/job-state": load("src/features/documents/lib/job-state.ts", {}),
+      "@/lib/db/pool": {
+        callRpc: async (name, args) => {
+          rpcCalls.push({ name, args });
+          if (name === "claim_archive_import") {
+            if (claimError) throw new Error(claimError);
+            return {
+              attempt_token: TOKEN,
+              manifest: {
+                fingerprint: args[3],
+                members: [],
+                cleanupPaths: [],
+                status: "processing",
+                attemptToken: TOKEN,
+              },
+            };
+          }
+          if (name === "create_document_with_job") {
+            return { document_id: canonical.id, job_id: "job-1", queued: true, created: false };
+          }
+          if (name === "save_archive_manifest") return true;
+          if (name === "complete_archive_cleanup") return true;
+          if (name === "replace_archive_submission") return "submission-2";
+          throw new Error(`unexpected rpc ${name}`);
+        },
+        callRpcRows: async () => [],
+        query: async (sql) => {
+          if (/from public\.documents/.test(sql) && /storage_path = any/.test(sql)) return [];
+          if (/from public\.ai_jobs/.test(sql)) return [];
+          return [];
+        },
+        queryOne: async (sql) => {
+          if (/from public\.document_upload_submissions/.test(sql)) return submission;
+          if (/from public\.documents/.test(sql) && /archive_member_identity/.test(sql)) return null;
+          if (/select id from public\.documents/.test(sql)) return null;
+          if (/select id, storage_path, processing_status, file_size/.test(sql)) return canonical;
+          return null;
+        },
+        withTransaction: async (fn) => fn({ query: async () => ({ rows: [] }) }),
+      },
+      "@/lib/storage/minio": {
+        DEFAULT_BUCKET: "project-evidence",
+        REPORTS_BUCKET: "project-reports",
+        createPresignedPutUrl: async (key) => `https://minio.test/upload/${key}`,
+        createPresignedGetUrl: async (key) => `https://minio.test/download/${key}`,
+        deleteObject: async (key) => {
+          removals.push(key);
+        },
+        getObject: async (key) => {
+          objectReads.push(key);
+          return {
+            body: bytes,
+            info: { contentType: "application/zip", contentLength: bytes.length },
+          };
+        },
+        putObject: async (key, body) => {
+          uploads.push({ path: key, bytes: body });
+          return { contentType: undefined, contentLength: body.byteLength };
+        },
+        signalStorageObjectChanged: async () => {},
+      },
     },
   );
 
@@ -182,6 +157,7 @@ async function fixture({ claimError = null, complete = false, invalidZip = false
     fingerprint,
     uploads,
     removals,
+    objectReads,
     rpcCalls,
     request: () => ({
       json: async () => ({
@@ -206,8 +182,8 @@ test("a member that loses the storage-path race reports the canonical document",
   assert.equal(member.processingStatus, "queued");
   assert.equal(f.removals[0], f.uploads[0].path, "only the losing candidate path is discarded");
   const createCall = f.rpcCalls.find((call) => call.name === "create_document_with_job");
-  assert.equal(createCall.input.p_storage_path, f.uploads[0].path);
-  assert.ok(f.rpcCalls.every((call) => call.name !== "save_archive_manifest" || call.input.p_attempt_token === TOKEN));
+  assert.equal(createCall.args[7], f.uploads[0].path);
+  assert.ok(f.rpcCalls.every((call) => call.name !== "save_archive_manifest" || call.args[2] === TOKEN));
 });
 
 test("an overlapping import cannot take the claim or delete Storage", async () => {
@@ -228,6 +204,7 @@ test("a completed import replays its result without reopening Storage or claimin
   assert.equal(response.body.manifest.status, "complete");
   assert.deepEqual(f.rpcCalls, []);
   assert.deepEqual(f.removals, []);
+  assert.deepEqual(f.objectReads, []);
 });
 
 test("invalid ZIP cleanup keeps ownership across the manifest write and deletion", async () => {

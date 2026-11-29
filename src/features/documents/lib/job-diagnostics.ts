@@ -1,10 +1,10 @@
 // Project-scoped job diagnostics for the document library. Reads the latest
-// parse job per document via the user's own Supabase client: RLS
-// (`ai_jobs_read_by_project_members`) keeps every row project-scoped and the
-// service-role key never reaches this path. All jobs of a project are paged
-// past the PostgREST row cap so the latest job per document is never silently missed;
-// a failed read returns null, distinct from a successful query with no job rows.
-import type { SupabaseClient } from "@supabase/supabase-js";
+// parse job per document through the pg pool: project scoping is enforced by
+// the caller's membership check before any row is returned. All jobs of a
+// project are read in ascending order so the latest job per document is never
+// silently missed; a failed read returns null, distinct from a successful
+// query with no job rows.
+import { query } from "@/lib/db/pool";
 
 export type JobDiagnosticRow = {
   id: string;
@@ -36,8 +36,6 @@ export type JobDiagnostic = {
   leaseUnknown: boolean;
 };
 
-export const JOB_DIAGNOSTICS_PAGE_SIZE = 1000;
-
 export function mapJobDiagnostic(row: JobDiagnosticRow, now: Date = new Date()): JobDiagnostic {
   const leaseExpiry = row.lease_expires_at ? new Date(row.lease_expires_at) : null;
   const leaseExpiryMs = leaseExpiry?.getTime();
@@ -63,24 +61,7 @@ export function mapJobDiagnostic(row: JobDiagnosticRow, now: Date = new Date()):
   };
 }
 
-type JobQuery = {
-  select: (columns: string) => JobQuery;
-  eq: (column: string, value: string) => JobQuery;
-  in: (column: string, values: string[]) => JobQuery;
-  order: (column: string, options: { ascending: boolean }) => JobQuery;
-  range: (from: number, to: number) => Promise<{ data: JobDiagnosticRow[] | null; error: { message: string } | null }>;
-};
-
-function jobDiagnosticsQuery(supabase: SupabaseClient): JobQuery {
-  return supabase
-    .from("ai_jobs")
-    .select(
-      "id, document_id, status, error_code, error_message, attempt_count, max_attempts, lease_expires_at, available_at, claimed_at",
-    ) as unknown as JobQuery;
-}
-
 export async function fetchJobDiagnostics(
-  supabase: SupabaseClient,
   projectId: string,
   documentIds: string[],
 ): Promise<Map<string, JobDiagnostic> | null> {
@@ -88,23 +69,23 @@ export async function fetchJobDiagnostics(
   if (!documentIds.length) return byDocument;
   const now = new Date();
   // Ascending created_at then ID order plus overwrite-on-repeat keeps the
-  // latest job per document deterministic across equal timestamps and pages.
-  // A short page ends the scan; a full page is followed by another request.
+  // latest job per document deterministic across equal timestamps.
   try {
-    for (let offset = 0; ; offset += JOB_DIAGNOSTICS_PAGE_SIZE) {
-      const { data, error } = await jobDiagnosticsQuery(supabase)
-        .eq("job_type", "parse_document")
-        .eq("project_id", projectId)
-        .in("document_id", documentIds)
-        .order("created_at", { ascending: true })
-        .order("id", { ascending: true })
-        .range(offset, offset + JOB_DIAGNOSTICS_PAGE_SIZE - 1);
-      if (error) return null;
-      const rows = data ?? [];
-      for (const row of rows) {
-        byDocument.set(row.document_id, mapJobDiagnostic(row, now));
-      }
-      if (rows.length < JOB_DIAGNOSTICS_PAGE_SIZE) break;
+    const rows = await query<JobDiagnosticRow>(
+      `select id, document_id, status, error_code, error_message,
+              attempt_count, max_attempts,
+              lease_expires_at::text as lease_expires_at,
+              available_at::text as available_at,
+              claimed_at::text as claimed_at
+         from public.ai_jobs
+        where job_type = 'parse_document'
+          and project_id = $1::uuid
+          and document_id = any($2::uuid[])
+        order by created_at asc, id asc`,
+      [projectId, documentIds],
+    );
+    for (const row of rows) {
+      byDocument.set(row.document_id, mapJobDiagnostic(row, now));
     }
   } catch {
     return null;

@@ -14,6 +14,12 @@ import {
 } from "@/features/documents/lib/file-types";
 import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canManageProject } from "@/features/projects/lib/roles";
+import { callRpc } from "@/lib/db/pool";
+import {
+  createPresignedPutUrl,
+  deleteObject,
+  DEFAULT_BUCKET,
+} from "@/lib/storage/minio";
 
 type PreparedRecord = {
   document_id?: string | null;
@@ -72,7 +78,7 @@ export async function POST(
     return NextResponse.json({ message: "This file type is not supported." }, { status: 415 });
   }
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) {
     return NextResponse.json(
       { message: "Your project role cannot upload evidence documents." },
@@ -88,65 +94,49 @@ export async function POST(
     ? submissionId
     : uploadId ?? crypto.randomUUID();
   const storagePath = `${projectId}/${pathId}-${safeName}`;
-  const { data, error } = await supabase.storage
-    .from("project-evidence")
-    .createSignedUploadUrl(storagePath, { upsert: false });
-  if (error || !data?.token) {
-    return NextResponse.json(
-      { message: "Could not authorize the evidence upload. Try again." },
-      { status: 500 },
-    );
-  }
+  const contentType = mimeType || "application/octet-stream";
 
   let prepared: PreparedRecord | undefined;
-  let prepareError: { message?: string } | null = null;
-  if (extension === ".zip") {
-    const { data: archivePrepared, error } = await supabase.rpc("prepare_archive_upload", {
-      p_project_id: projectId,
-      p_submission_id: submissionId,
-      p_archive_name: fileName,
-      p_storage_path: storagePath,
-      p_attempt_id: requestedAttemptId,
-    });
-    prepared = Array.isArray(archivePrepared) ? archivePrepared[0] : archivePrepared ?? undefined;
-    prepareError = error;
-  } else {
-    const { data: documentPrepared, error } = await supabase.rpc("prepare_document_upload", {
-      p_project_id: projectId,
-      p_submission_id: submissionId,
-      p_document_id: requestedDocumentId,
-      p_storage_path: storagePath,
-      p_attempt_id: requestedAttemptId ?? uploadId,
-      p_title: fileName,
-      p_file_name: fileName,
-      p_file_size: fileSize,
-      p_mime_type: mimeType || "application/octet-stream",
-      p_document_type: documentTypeHint ?? "unknown",
-      p_document_type_hint: documentTypeHint,
-      p_document_date: documentDateHint,
-      p_reporting_period: reportingPeriodHint,
-      p_workstream: workstreamHint,
-    });
-    prepared = Array.isArray(documentPrepared) ? documentPrepared[0] : documentPrepared ?? undefined;
-    prepareError = error;
+  try {
+    if (extension === ".zip") {
+      prepared = await callRpc<PreparedRecord>(
+        "prepare_archive_upload",
+        [
+          projectId,
+          submissionId,
+          fileName,
+          storagePath,
+          requestedAttemptId,
+        ],
+        { actorId: user.id },
+      );
+    } else {
+      prepared = await callRpc<PreparedRecord>(
+        "prepare_document_upload",
+        [
+          projectId,
+          submissionId,
+          requestedDocumentId,
+          storagePath,
+          requestedAttemptId ?? uploadId,
+          fileName,
+          fileName,
+          fileSize,
+          contentType,
+          documentTypeHint ?? "unknown",
+          documentTypeHint,
+          documentDateHint,
+          reportingPeriodHint,
+          workstreamHint,
+        ],
+        { actorId: user.id },
+      );
+    }
+  } catch (error) {
+    return prepareErrorResponse(error instanceof Error ? error.message : String(error));
   }
-  if (prepareError || !prepared?.attempt_id) {
-    const message = prepareError?.message ?? "";
-    const status = /not found/i.test(message)
-      ? 404
-      : /no longer current|already in use/i.test(message)
-        ? 409
-        : /not authorized/i.test(message)
-          ? 403
-          : 500;
-    return NextResponse.json(
-      {
-        message: status === 500
-          ? "Could not prepare this evidence file. Try again."
-          : message,
-      },
-      { status },
-    );
+  if (!prepared?.attempt_id) {
+    return prepareErrorResponse("");
   }
 
   // The row lock that swapped the attempt's storage path proves this object
@@ -157,31 +147,43 @@ export async function POST(
     prepared.previous_storage_path !== storagePath &&
     prepared.previous_storage_path.startsWith(`${projectId}/`)
   ) {
-    await supabase.storage.from("project-evidence").remove([prepared.previous_storage_path]);
+    await deleteObject(prepared.previous_storage_path, DEFAULT_BUCKET);
   }
 
-  const projectUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  if (!projectUrl) {
+  // The browser uploads straight to MinIO with a presigned PUT (default 15
+  // minutes), signed against MINIO_PUBLIC_ENDPOINT.
+  try {
+    const uploadUrl = await createPresignedPutUrl(storagePath, contentType);
+    return NextResponse.json({
+      documentId: prepared.document_id ?? undefined,
+      submissionId: prepared.submission_id ?? submissionId,
+      attemptId: prepared.attempt_id,
+      storagePath,
+      uploadUrl,
+      contentType,
+    });
+  } catch {
     return NextResponse.json(
-      { message: "The evidence upload service is not configured." },
-      { status: 503 },
+      { message: "Could not authorize the evidence upload. Try again." },
+      { status: 500 },
     );
   }
-  const storageUrl = new URL(projectUrl);
-  if (
-    storageUrl.hostname.endsWith(".supabase.co") &&
-    !storageUrl.hostname.endsWith(".storage.supabase.co")
-  ) {
-    storageUrl.hostname = storageUrl.hostname.replace(/\.supabase\.co$/, ".storage.supabase.co");
-  }
+}
 
-  return NextResponse.json({
-    documentId: prepared.document_id ?? undefined,
-    submissionId: prepared.submission_id ?? submissionId,
-    attemptId: prepared.attempt_id,
-    storagePath,
-    token: data.token,
-    endpoint: `${storageUrl.origin}/storage/v1/upload/resumable/sign`,
-    contentType: mimeType || "application/octet-stream",
-  });
+function prepareErrorResponse(message: string) {
+  const status = /not found/i.test(message)
+    ? 404
+    : /no longer current|already in use/i.test(message)
+      ? 409
+      : /not authorized/i.test(message)
+        ? 403
+        : 500;
+  return NextResponse.json(
+    {
+      message: status === 500
+        ? "Could not prepare this evidence file. Try again."
+        : message,
+    },
+    { status },
+  );
 }

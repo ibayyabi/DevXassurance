@@ -19,8 +19,32 @@ function loadESM(relativePath) {
   return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 }
 
-const { mapJobDiagnostic, fetchJobDiagnostics } = await loadESM("src/features/documents/lib/job-diagnostics.ts");
+function loadCjs(relativePath, dependencies) {
+  const loaded = { exports: {} };
+  const code = ts.transpileModule(
+    readFileSync(path.join(repoRoot, relativePath), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  new Function("require", "module", "exports", code)((id) => {
+    if (!(id in dependencies)) throw new Error(`Unexpected import ${id}`);
+    return dependencies[id];
+  }, loaded, loaded.exports);
+  return loaded.exports;
+}
+
 const status = await loadESM("src/features/documents/lib/processing-status.ts");
+
+// job-diagnostics reads through the pg pool: the mock object stays mutable so
+// each test can script the rows or failures of the single diagnostics query.
+const poolMock = {};
+const jobDiagnosticsSource = readFileSync(
+  path.join(repoRoot, "src/features/documents/lib/job-diagnostics.ts"),
+  "utf8",
+);
+const { mapJobDiagnostic, fetchJobDiagnostics } = loadCjs(
+  "src/features/documents/lib/job-diagnostics.ts",
+  { "@/lib/db/pool": poolMock },
+);
 
 test("every processing state has a distinct label, cause, and action", () => {
   const states = ["uploaded", "queued", "processing", "needs_review", "completed", "failed", "cancelled"];
@@ -148,88 +172,48 @@ test("job diagnostics classify lease activity, backoff, and attempts", () => {
 });
 
 test("diagnostic reads stay project-scoped and never expose service-role access", async () => {
-  const seen = { eq: [], in: [], table: null, order: [] };
-  const supabase = {
-    from(table) {
-      seen.table = table;
-      return {
-        select() {
-          return this;
-        },
-        eq(column, value) {
-          seen.eq.push([column, value]);
-          return this;
-        },
-        in(column, values) {
-          seen.in.push([column, values]);
-          return this;
-        },
-        order(column, options) {
-          seen.order.push([column, options]);
-          return this;
-        },
-        range() {
-          return Promise.resolve({ data: [], error: null });
-        },
-      };
-    },
+  // The diagnostics module may depend only on the pg pool: loading it with
+  // that single dependency proves no Supabase service-role access remains.
+  assert.doesNotMatch(jobDiagnosticsSource, /supabase/i);
+  const reads = [];
+  poolMock.query = async (sql, params) => {
+    reads.push({ sql, params });
+    return [];
   };
-  await fetchJobDiagnostics(supabase, "project-a", ["doc-1", "doc-2"]);
-  assert.equal(seen.table, "ai_jobs");
-  assert.deepEqual(seen.eq, [["job_type", "parse_document"], ["project_id", "project-a"]]);
-  assert.deepEqual(seen.in, [["document_id", ["doc-1", "doc-2"]]]);
-  assert.deepEqual(seen.order, [
-    ["created_at", { ascending: true }],
-    ["id", { ascending: true }],
-  ], "stable ordering keeps the latest job per document across pages");
+  const diagnostics = await fetchJobDiagnostics("project-a", ["doc-1", "doc-2"]);
+  assert.deepEqual([...diagnostics.keys()], []);
+  assert.equal(reads.length, 1);
+  const read = reads[0];
+  assert.match(read.sql, /from public\.ai_jobs/);
+  assert.match(read.sql, /job_type = 'parse_document'/);
+  assert.match(read.sql, /project_id = \$1::uuid/);
+  assert.match(read.sql, /document_id = any\(\$2::uuid\[\]\)/);
+  assert.match(read.sql, /order by created_at asc, id asc/,
+    "stable ordering keeps the latest job per document");
+  assert.deepEqual(read.params, ["project-a", ["doc-1", "doc-2"]]);
 });
 
 test("a diagnostics read error degrades to no diagnostics instead of failing the page", async () => {
-  const supabase = {
-    from() {
-      return {
-        select() {
-          return this;
-        },
-        eq() {
-          return this;
-        },
-        in() {
-          return this;
-        },
-        order() {
-          return {
-            order() { return this; },
-            range() {
-              return Promise.resolve({ data: null, error: { message: "permission denied" } });
-            },
-          };
-        },
-      };
-    },
+  poolMock.query = async () => {
+    throw new Error("permission denied");
   };
-  const diagnostics = await fetchJobDiagnostics(supabase, "project-a", ["doc-1"]);
+  const diagnostics = await fetchJobDiagnostics("project-a", ["doc-1"]);
   assert.equal(diagnostics, null, "read failures stay distinguishable from a successful empty result");
 });
 
-test("a thrown diagnostics query is reported as unavailable", async () => {
-  const diagnostics = await fetchJobDiagnostics({
-    from() {
-      throw new Error("connection failed");
-    },
-  }, "project-a", ["doc-1"]);
+test("a rejected diagnostics query is reported as unavailable", async () => {
+  poolMock.query = () => Promise.reject(new Error("connection failed"));
+  const diagnostics = await fetchJobDiagnostics("project-a", ["doc-1"]);
   assert.equal(diagnostics, null);
 });
 
 test("empty document lists skip the diagnostics query entirely", async () => {
   let queried = false;
-  const supabase = {
-    from() {
-      queried = true;
-      throw new Error("no query expected");
-    },
+  poolMock.query = async () => {
+    queried = true;
+    return [];
   };
-  const diagnostics = await fetchJobDiagnostics(supabase, "project-a", []);
+  const diagnostics = await fetchJobDiagnostics("project-a", []);
   assert.deepEqual([...diagnostics.keys()], []);
   assert.equal(queried, false);
 });
@@ -239,42 +223,19 @@ test("latest job per document wins when several parse jobs exist", async () => {
     { id: "job-1", document_id: "doc-1", status: "failed", error_code: "retry_limit_exceeded", error_message: null, attempt_count: 3, max_attempts: 3, lease_expires_at: null, available_at: null, claimed_at: null },
     { id: "job-2", document_id: "doc-1", status: "processing", error_code: null, error_message: null, attempt_count: 1, max_attempts: 3, lease_expires_at: "2099-01-01T00:00:00Z", available_at: null, claimed_at: null },
   ];
-  const supabase = {
-    from() {
-      return {
-        select() {
-          return this;
-        },
-        eq() {
-          return this;
-        },
-        in() {
-          return this;
-        },
-        order() {
-          return {
-            order() { return this; },
-            range() {
-              return Promise.resolve({ data: rows, error: null });
-            },
-          };
-        },
-      };
-    },
-  };
-  const diagnostics = await fetchJobDiagnostics(supabase, "project-a", ["doc-1"]);
+  poolMock.query = async () => rows;
+  const diagnostics = await fetchJobDiagnostics("project-a", ["doc-1"]);
   assert.equal(diagnostics.get("doc-1").jobId, "job-2");
 });
 
-test("more than one page of jobs keeps the latest job per document", async () => {
-  const pageSize = (await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(
-    readFileSync(path.join(repoRoot, "src/features/documents/lib/job-diagnostics.ts"), "utf8"),
-    { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } },
-  ).outputText).toString("base64")}`)).JOB_DIAGNOSTICS_PAGE_SIZE;
-  const totalRows = pageSize + 300;
+test("one unbounded ordered read keeps the latest job per document across hundreds of jobs", async () => {
+  // The paginated Supabase scan was replaced by a single ordered query: it
+  // must not silently truncate, so even hundreds of jobs (more than the old
+  // page size) resolve to the newest job per document.
+  const totalRows = 800;
   const rows = Array.from({ length: totalRows }, (_, index) => ({
     id: `job-${index}`,
-    // The newest page carries doc-1's latest job; earlier pages hold stale ones.
+    // The newest rows carry doc-1's latest job; earlier rows hold stale ones.
     document_id: index < totalRows - 300 ? "doc-0" : "doc-1",
     status: index === totalRows - 1 ? "queued" : "failed",
     error_code: null,
@@ -285,91 +246,15 @@ test("more than one page of jobs keeps the latest job per document", async () =>
     available_at: null,
     claimed_at: null,
   }));
-  const ranges = [];
-  const supabase = {
-    from() {
-      return {
-        select() {
-          return this;
-        },
-        eq() {
-          return this;
-        },
-        in() {
-          return this;
-        },
-        order() {
-          return {
-            order() { return this; },
-            range(from, to) {
-              ranges.push([from, to]);
-              return Promise.resolve({
-                data: rows.slice(from, to + 1),
-                error: null,
-              });
-            },
-          };
-        },
-      };
-    },
+  const reads = [];
+  poolMock.query = async (sql) => {
+    reads.push(sql);
+    return rows;
   };
-  const diagnostics = await fetchJobDiagnostics(supabase, "project-a", ["doc-0", "doc-1"]);
-  assert.equal(ranges.length, 2, "pagination continues past the first full page");
-  assert.deepEqual(ranges[0], [0, pageSize - 1]);
-  assert.deepEqual(ranges[1], [pageSize, pageSize + pageSize - 1]);
+  const diagnostics = await fetchJobDiagnostics("project-a", ["doc-0", "doc-1"]);
+  assert.equal(reads.length, 1, "one scoped read replaces the old paginated scan");
+  assert.doesNotMatch(reads[0], /\blimit\b/i, "the read must not truncate jobs away");
   // The last row (highest created_at) wins for doc-1 despite 300+ earlier jobs.
   assert.equal(diagnostics.get("doc-1").jobId, `job-${totalRows - 1}`);
   assert.equal(diagnostics.get("doc-1").status, "queued");
-});
-
-test("an exactly-full last page requests one more range before stopping", async () => {
-  const { JOB_DIAGNOSTICS_PAGE_SIZE: pageSize } = await import(
-    `data:text/javascript;base64,${Buffer.from(ts.transpileModule(
-      readFileSync(path.join(repoRoot, "src/features/documents/lib/job-diagnostics.ts"), "utf8"),
-      { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } },
-    ).outputText).toString("base64")}`
-  );
-  const rows = Array.from({ length: pageSize }, (_, index) => ({
-    id: `job-${index}`,
-    document_id: "doc-1",
-    status: "completed",
-    error_code: null,
-    error_message: null,
-    attempt_count: 1,
-    max_attempts: 3,
-    lease_expires_at: null,
-    available_at: null,
-    claimed_at: null,
-  }));
-  const ranges = [];
-  const supabase = {
-    from() {
-      return {
-        select() {
-          return this;
-        },
-        eq() {
-          return this;
-        },
-        in() {
-          return this;
-        },
-        order() {
-          return {
-            order() { return this; },
-            range(from, to) {
-              ranges.push([from, to]);
-              return Promise.resolve({
-                data: rows.slice(from, to + 1),
-                error: null,
-              });
-            },
-          };
-        },
-      };
-    },
-  };
-  const diagnostics = await fetchJobDiagnostics(supabase, "project-a", ["doc-1"]);
-  assert.equal(ranges.length, 2, "a full page is followed by one empty confirmation page");
-  assert.equal(diagnostics.get("doc-1").jobId, `job-${pageSize - 1}`);
 });

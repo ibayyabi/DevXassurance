@@ -12,6 +12,8 @@ const source = fileURLToPath(new URL("../../src/features/documents/actions/docum
 const temporaryDirectory = mkdtempSync(join(tmpdir(), "xass-document-summary-test-"));
 const modulePath = join(temporaryDirectory, "document-actions.mjs");
 const queryMock = join(temporaryDirectory, "queries.mjs");
+const poolMock = join(temporaryDirectory, "pool.mjs");
+const storageMock = join(temporaryDirectory, "minio.mjs");
 const modelMock = join(temporaryDirectory, "ollama.mjs");
 const cacheMock = join(temporaryDirectory, "next-cache.mjs");
 const stubs = join(temporaryDirectory, "stubs.mjs");
@@ -24,8 +26,43 @@ let context;
 export function configureContext(next) { context = next; }
 export async function requireProjectMembership(projectId) {
   if (!context || projectId !== context.projectId) throw new Error('not a project member');
-  return { supabase: context.supabase, membership: { role: 'owner' }, user: { id: 'user-a' } };
+  return { membership: { role: 'owner' }, user: { id: 'user-a' } };
 }
+`);
+writeFileSync(poolMock, `
+let dispatcher = async () => [];
+let statements = [];
+export function configurePool(next) { dispatcher = next; statements = []; }
+export function poolStatements() { return statements; }
+export async function query(sql, params) {
+  statements.push({ sql, params });
+  return dispatcher(sql, params);
+}
+export async function queryOne(sql, params) {
+  const rows = await query(sql, params);
+  return rows.length > 0 ? rows[0] : null;
+}
+export async function withTransaction(fn) {
+  return fn({
+    async query(sql, params) {
+      statements.push({ sql, params });
+      return { rows: await dispatcher(sql, params) };
+    },
+  });
+}
+export async function callRpc(fnName, args) { statements.push({ sql: fnName, args }); return null; }
+export async function callRpcRows(fnName, args) { return callRpc(fnName, args); }
+export const CURRENT_USER_GUC = 'app.current_user_id';
+`);
+writeFileSync(storageMock, `
+export const DEFAULT_BUCKET = 'project-evidence';
+export const REPORTS_BUCKET = 'project-reports';
+export async function putObject() { throw new Error('no storage in summary tests'); }
+export async function getObject() { throw new Error('no storage in summary tests'); }
+export async function deleteObject() {}
+export async function createPresignedPutUrl() { return ''; }
+export async function createPresignedGetUrl() { return ''; }
+export async function signalStorageObjectChanged() {}
 `);
 writeFileSync(modelMock, `
 let handler = async () => ({ ok: false, warning: 'unavailable', provider: 'ollama_cloud', model: 'gpt-oss:20b' });
@@ -40,7 +77,7 @@ export function parseDocumentTypeHint() { return null; }
 export function parseOptionalDate() { return null; }
 export function parseOptionalReportingPeriod() { return null; }
 export function parseOptionalWorkstream() { return null; }
-export async function persistConfirmedDocumentMetadata() { return { data: null, error: null }; }
+export async function persistConfirmedDocumentMetadata() { return null; }
 export function shouldPromoteReviewedDocument() { return false; }
 export function canManageProject() { return true; }
 export const documentTypes = [];
@@ -52,55 +89,53 @@ writeFileSync(modulePath, compile(readFileSync(source, "utf8"))
   .replace('from "@/features/projects/lib/queries"', `from "${pathToFileURL(queryMock).href}"`)
   .replace('from "@/features/projects/lib/roles"', `from "${pathToFileURL(stubs).href}"`)
   .replace('from "@/features/documents/lib/constants"', `from "${pathToFileURL(stubs).href}"`)
-  .replace('from "@/lib/ai/ollama"', `from "${pathToFileURL(modelMock).href}"`));
+  .replace('from "@/lib/ai/ollama"', `from "${pathToFileURL(modelMock).href}"`)
+  .replace('from "@/lib/db/pool"', `from "${pathToFileURL(poolMock).href}"`)
+  .replace('from "@/lib/storage/minio"', `from "${pathToFileURL(storageMock).href}"`));
 
 let generateDocumentSummary;
 let configureContext;
+let configurePool;
+let poolStatements;
 let configureModel;
 let modelCalls;
 try {
   ({ generateDocumentSummary } = await import(pathToFileURL(modulePath).href));
   ({ configureContext } = await import(pathToFileURL(queryMock).href));
+  ({ configurePool, poolStatements } = await import(pathToFileURL(poolMock).href));
   ({ configureModel, modelCalls } = await import(pathToFileURL(modelMock).href));
 } finally {
   rmSync(temporaryDirectory, { recursive: true, force: true });
 }
 
-function fakeSupabase(documents, chunks) {
-  const store = { documents, chunks, summary: null, sources: [] };
-  const supabase = {
-    from(table) { return new Query(table, store); },
-  };
-  return { supabase, store };
+/** Configure the pool to serve the given document and chunk rows. */
+function configureStore(documents, chunks) {
+  configurePool(async (sql) => {
+    if (/from public\.documents\b/.test(sql)) return documents;
+    if (/from public\.document_chunks\b/.test(sql)) return chunks;
+    if (/insert into public\.document_summaries/.test(sql)) return [{ id: "summary-a" }];
+    return [];
+  });
 }
 
-class Query {
-  constructor(table, store) {
-    this.table = table;
-    this.store = store;
-    this.filters = [];
-    this.rangeStart = 0;
-    this.rangeEnd = Infinity;
-    this.payload = null;
-  }
-  select() { return this; }
-  eq(key, value) { this.filters.push((row) => row[key] === value); return this; }
-  in(key, values) { this.filters.push((row) => values.includes(row[key])); return this; }
-  order() { return this; }
-  range(start, end) { this.rangeStart = start; this.rangeEnd = end; return this; }
-  insert(payload) {
-    this.payload = payload;
-    if (this.table === "document_summaries") this.store.summary = payload;
-    if (this.table === "document_summary_sources") this.store.sources = payload;
-    return this;
-  }
-  async single() { return { data: { id: "summary-a" }, error: null }; }
-  async then(resolve, reject) { return Promise.resolve(this.result()).then(resolve, reject); }
-  result() {
-    const rows = this.table === "documents" ? this.store.documents : this.store.chunks;
-    const filtered = rows.filter((row) => this.filters.every((filter) => filter(row)));
-    return { data: filtered.slice(this.rangeStart, this.rangeEnd + 1), error: null };
-  }
+/** Rebuild the persisted summary payload and citation rows from insert params. */
+function persistedStore() {
+  const statements = poolStatements();
+  const summaryInsert = statements.find((entry) => /insert into public\.document_summaries/.test(entry.sql));
+  const sourceInsert = statements.find((entry) => /insert into public\.document_summary_sources/.test(entry.sql));
+  assert.ok(summaryInsert, "the grounded summary row is persisted");
+  const [projectId, summaryText, confidence, qualityWarning, selectedDocumentIds, metadata] = summaryInsert.params;
+  return {
+    summary: {
+      project_id: projectId,
+      summary_text: summaryText,
+      confidence,
+      quality_warning: qualityWarning,
+      selected_document_ids: selectedDocumentIds,
+      metadata: JSON.parse(metadata),
+    },
+    sources: sourceInsert ? JSON.parse(sourceInsert.params[3]) : [],
+  };
 }
 
 function summaryForm(ids) {
@@ -123,8 +158,8 @@ test("summary covers every selected document chunk and marks incomplete selectio
     section_label: index % 4 < 2 ? "Sheet 1" : "Sheet 2",
     chunk_text: `SYNTHETIC_SOURCE_${index} observed project evidence ${index}.`,
   }));
-  const { supabase, store } = fakeSupabase(documents, chunks);
-  configureContext({ projectId: "project-a", supabase });
+  configureStore(documents, chunks);
+  configureContext({ projectId: "project-a" });
   configureModel(async ({ user }) => {
     const match = user.match(/^BATCH_SOURCES_JSON=(.+)$/m);
     assert.ok(match, "the summary request includes all source chunks");
@@ -141,10 +176,11 @@ test("summary covers every selected document chunk and marks incomplete selectio
     };
   });
   await generateDocumentSummary(summaryForm(["doc-a", "doc-b", "doc-missing"]));
+  const store = persistedStore();
   assert.equal(modelCalls().length, 1);
   for (const chunk of chunks) assert.ok(modelCalls()[0].user.includes(chunk.chunk_text));
   assert.equal(store.sources.length, chunks.length);
-  assert.equal(new Set(store.sources.map((source) => source.document_chunk_id)).size, chunks.length);
+  assert.equal(new Set(store.sources.map((source) => source.chunk_id)).size, chunks.length);
   assert.match(store.summary.quality_warning, /selected document\(s\) were not found/i);
   assert.match(store.summary.quality_warning, /needs_review/i);
   assert.equal(store.summary.confidence, 0.86);
@@ -168,8 +204,8 @@ test("hierarchical summary batches every selected document and preserves origina
       chunk_text: `SYNTHETIC_DOC_${documentIndex}_CHUNK_${chunkIndex} workbook evidence ${"detail ".repeat(10)}`,
     })),
   );
-  const { supabase, store } = fakeSupabase(documents, chunks);
-  configureContext({ projectId: "project-a", supabase });
+  configureStore(documents, chunks);
+  configureContext({ projectId: "project-a" });
   const submittedSources = [];
   const hierarchyCoverage = [];
   configureModel(async ({ user }) => {
@@ -205,6 +241,7 @@ test("hierarchical summary batches every selected document and preserves origina
     };
   });
   await generateDocumentSummary(summaryForm(documents.map((document) => document.id)));
+  const store = persistedStore();
 
   assert.ok(modelCalls().length > 1, "the corpus is summarized in bounded leaf and hierarchy requests");
   assert.deepEqual(submittedSources.sort((left, right) => left - right), chunks.map((_chunk, index) => index));
@@ -215,7 +252,7 @@ test("hierarchical summary batches every selected document and preserves origina
   );
   assert.equal(store.sources.length, chunks.length);
   for (const source of store.sources) {
-    const original = chunks.find((chunk) => chunk.id === source.document_chunk_id);
+    const original = chunks.find((chunk) => chunk.id === source.chunk_id);
     assert.ok(original, "each citation maps to an original persisted chunk");
     assert.ok(original.chunk_text.includes(source.excerpt), "each citation is an exact substring of its original chunk");
   }
@@ -223,13 +260,14 @@ test("hierarchical summary batches every selected document and preserves origina
 
 test("unavailable summary provider never fabricates a grounded high-confidence fallback", async () => {
   const chunks = [{ id: "chunk-a", project_id: "project-a", document_id: "doc-a", chunk_index: 0, chunk_text: "SYNTHETIC_SOURCE available." }];
-  const { supabase, store } = fakeSupabase(
+  configureStore(
     [{ id: "doc-a", project_id: "project-a", title: "Synthetic A", processing_status: "completed" }],
     chunks,
   );
-  configureContext({ projectId: "project-a", supabase });
+  configureContext({ projectId: "project-a" });
   configureModel(async () => ({ ok: false, provider: "ollama_cloud", model: "gpt-oss:20b", warning: "synthetic provider unavailable" }));
   await generateDocumentSummary(summaryForm(["doc-a"]));
+  const store = persistedStore();
   assert.equal(store.summary.confidence, 0);
   assert.match(store.summary.summary_text, /no grounded summary/i);
   assert.match(store.summary.quality_warning, /synthetic provider unavailable/i);

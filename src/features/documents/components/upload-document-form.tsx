@@ -1,7 +1,6 @@
 "use client";
 
 import { UploadCloud } from "lucide-react";
-import { Upload } from "tus-js-client";
 import { useRouter } from "next/navigation";
 import { type DragEvent, type FormEvent, useRef, useState } from "react";
 
@@ -38,8 +37,7 @@ type UploadResponse = {
   ok?: boolean;
   message?: string;
   storagePath?: string;
-  token?: string;
-  endpoint?: string;
+  uploadUrl?: string;
   contentType?: string;
   documentId?: string;
   submissionId?: string;
@@ -95,7 +93,7 @@ export function UploadDocumentForm({
           reportingPeriodHint: item.metadata?.reportingPeriod,
           workstreamHint: item.metadata?.workstream,
         });
-        if (!prepared.storagePath || !prepared.token || !prepared.endpoint || (!isArchive && !prepared.documentId)) {
+        if (!prepared.storagePath || !prepared.uploadUrl || (!isArchive && !prepared.documentId)) {
           throw new Error(prepared.message ?? "Unggahan tidak dapat diotorisasi.");
         }
         documentId = prepared.documentId;
@@ -400,25 +398,22 @@ async function computeFileSha256(file: File): Promise<string | null> {
   }
 }
 
+// The browser uploads straight to MinIO with a presigned PUT; XHR gives real
+// upload progress that fetch does not expose.
 function uploadToStorage(file: File, prepared: UploadResponse, onProgress: (progress: number) => void): Promise<void> {
   const { promise, resolve, reject } = Promise.withResolvers<void>();
-  const upload = new Upload(file, {
-    endpoint: prepared.endpoint!,
-    chunkSize: 6 * 1024 * 1024,
-    retryDelays: [0, 3000, 5000, 10000, 20000],
-    uploadDataDuringCreation: true,
-    removeFingerprintOnSuccess: true,
-    headers: { apikey: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!, "x-signature": prepared.token! },
-    metadata: {
-      bucketName: "project-evidence",
-      objectName: prepared.storagePath!,
-      contentType: prepared.contentType ?? file.type ?? "application/octet-stream",
-      cacheControl: "3600",
-    },
-    onError: reject,
-    onProgress(bytesUploaded, bytesTotal) { onProgress((bytesUploaded / bytesTotal) * 100); },
-    onSuccess: () => resolve(),
-  });
-  upload.start();
+  const xhr = new XMLHttpRequest();
+  xhr.open("PUT", prepared.uploadUrl!);
+  xhr.setRequestHeader("Content-Type", prepared.contentType ?? file.type ?? "application/octet-stream");
+  xhr.upload.onprogress = (event) => {
+    if (event.lengthComputable) onProgress((event.loaded / event.total) * 100);
+  };
+  xhr.onload = () => {
+    if (xhr.status >= 200 && xhr.status < 300) resolve();
+    else reject(new Error(`Unggahan ke penyimpanan gagal (HTTP ${xhr.status}).`));
+  };
+  xhr.onerror = () => reject(new Error("Unggahan ke penyimpanan terputus."));
+  xhr.onabort = () => reject(new Error("Unggahan ke penyimpanan dibatalkan."));
+  xhr.send(file);
   return promise;
 }

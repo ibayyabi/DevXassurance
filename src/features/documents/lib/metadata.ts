@@ -1,5 +1,5 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
 import type { DocumentType } from "@/features/documents/lib/constants";
+import { queryOne } from "@/lib/db/pool";
 
 export function parseOptionalDate(value: unknown): string | null {
   const candidate = typeof value === "string" ? value.trim() : "";
@@ -103,35 +103,40 @@ export type ConfirmedMetadataChanges = {
 };
 
 export async function persistConfirmedDocumentMetadata(
-  supabase: SupabaseClient,
   input: ConfirmedMetadataChanges,
 ) {
-  const updates: Record<string, unknown> = {
-    confirmed_by: input.userId,
-    confirmed_at: input.now ?? new Date().toISOString(),
+  const updates: string[] = [
+    "confirmed_by = $1::uuid",
+    "confirmed_at = $2::timestamptz",
+  ];
+  const params: unknown[] = [input.userId, input.now ?? new Date().toISOString()];
+  const push = (column: string, value: unknown) => {
+    params.push(value);
+    updates.push(`${column} = $${params.length}`);
   };
   if (input.values.documentType) {
-    updates.document_type = input.values.documentType;
-    updates.confirmed_document_type = input.values.documentType;
+    push("document_type", input.values.documentType);
+    push("confirmed_document_type", input.values.documentType);
   }
   if (input.values.evidenceRole) {
-    updates.confirmed_evidence_role = input.values.evidenceRole;
+    push("confirmed_evidence_role", input.values.evidenceRole);
   }
   if (input.values.documentDate !== undefined) {
-    updates.confirmed_document_date = input.values.documentDate;
+    push("confirmed_document_date", input.values.documentDate);
   }
   if (input.values.reportingPeriod !== undefined) {
-    updates.confirmed_reporting_period = input.values.reportingPeriod;
+    push("confirmed_reporting_period", input.values.reportingPeriod);
   }
   if (input.values.workstream !== undefined) {
-    updates.confirmed_workstream = input.values.workstream;
+    push("confirmed_workstream", input.values.workstream);
   }
 
-  return supabase
-    .from("documents")
-    .update(updates)
-    .eq("id", input.documentId)
-    .eq("project_id", input.projectId)
-    .select("id")
-    .maybeSingle();
+  params.push(input.documentId, input.projectId);
+  return queryOne<{ id: string }>(
+    `update public.documents
+        set ${updates.join(", ")}
+      where id = $${params.length - 1}::uuid and project_id = $${params.length}::uuid
+      returning id`,
+    params,
+  );
 }

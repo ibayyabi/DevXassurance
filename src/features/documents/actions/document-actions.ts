@@ -16,6 +16,8 @@ import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canManageProject } from "@/features/projects/lib/roles";
 import { documentTypes } from "@/features/documents/lib/constants";
 import { runOllamaChat } from "@/lib/ai/ollama";
+import { callRpc, query, queryOne, withTransaction } from "@/lib/db/pool";
+import { deleteObject, signalStorageObjectChanged, DEFAULT_BUCKET } from "@/lib/storage/minio";
 
 
 
@@ -45,7 +47,7 @@ export async function updateDocumentClassification(
     return;
   }
 
-  const { supabase, user, membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
 
   if (!canManageProject(membership.role)) {
     return;
@@ -67,17 +69,24 @@ export async function updateDocumentClassification(
   if (workstreamProvided) {
     values.workstream = parseOptionalWorkstream(formData.get("workstream"));
   }
-  const { data: updatedDocument, error: metadataError } = await persistConfirmedDocumentMetadata(supabase, {
+  const updatedDocument = await persistConfirmedDocumentMetadata({
     projectId,
     documentId,
     userId: user.id,
     values,
   });
-  if (metadataError) throw new Error(metadataError.message);
   if (!updatedDocument) throw new Error("Document metadata could not be saved. Refresh and try again.");
-  const [{ data: document }, { data: completedExtraction }] = await Promise.all([
-    supabase.from("documents").select("processing_status").eq("id", documentId).eq("project_id", projectId).maybeSingle(),
-    supabase.from("extraction_runs").select("id").eq("document_id", documentId).eq("project_id", projectId).eq("status", "completed").limit(1).maybeSingle(),
+  const [document, completedExtraction] = await Promise.all([
+    queryOne<{ processing_status: string }>(
+      "select processing_status from public.documents where id = $1::uuid and project_id = $2::uuid limit 1",
+      [documentId, projectId],
+    ),
+    queryOne<{ id: string }>(
+      `select id from public.extraction_runs
+        where document_id = $1::uuid and project_id = $2::uuid and status = 'completed'
+        limit 1`,
+      [documentId, projectId],
+    ),
   ]);
   if (shouldPromoteReviewedDocument(
     document?.processing_status ?? "",
@@ -87,12 +96,12 @@ export async function updateDocumentClassification(
     // Ticket 03: promotion resolves the classification question only. Formula
     // and quality warnings are separate review signals and must stay visible,
     // so processing_error is never cleared here.
-    const { error: promoteError } = await supabase.from("documents")
-      .update({ processing_status: "completed" })
-      .eq("id", documentId)
-      .eq("project_id", projectId)
-      .eq("processing_status", "needs_review");
-    if (promoteError) throw new Error(promoteError.message);
+    await queryOne<{ id: string }>(
+      `update public.documents set processing_status = 'completed', updated_at = now()
+      where id = $1::uuid and project_id = $2::uuid and processing_status = 'needs_review'
+      returning id`,
+      [documentId, projectId],
+    );
   }
   revalidatePath(`/app/projects/${projectId}/documents`);
   revalidatePath(`/app/projects/${projectId}/assurance`);
@@ -107,35 +116,34 @@ export async function retryDocumentProcessing(formData: FormData): Promise<void>
     throw new Error("Project and document are required to retry processing.");
   }
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
 
   if (!canManageProject(membership.role)) {
     throw new Error("Your project role cannot retry document processing.");
   }
 
-  const { data: document, error: documentError } = await supabase
-    .from("documents")
-    .select("processing_status")
-    .eq("id", documentId)
-    .eq("project_id", projectId)
-    .maybeSingle();
-  if (documentError || !document) {
-    throw new Error(documentError?.message ?? "Document was not found in this project.");
+  const document = await queryOne<{ processing_status: string }>(
+    "select processing_status from public.documents where id = $1::uuid and project_id = $2::uuid limit 1",
+    [documentId, projectId],
+  );
+  if (!document) {
+    throw new Error("Document was not found in this project.");
   }
 
-  const { data: latestJob, error: jobError } = await supabase
-    .from("ai_jobs")
-    .select("id, status, claim_token, lease_expires_at")
-    .eq("project_id", projectId)
-    .eq("document_id", documentId)
-    .eq("job_type", "parse_document")
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (jobError) throw new Error(jobError.message);
+  const latestJob = await queryOne<{
+    id: string;
+    status: string;
+    claim_token: string | null;
+    lease_expires_at: string | null;
+  }>(
+    `select id, status, claim_token, lease_expires_at::text as lease_expires_at
+       from public.ai_jobs
+      where project_id = $1::uuid and document_id = $2::uuid and job_type = 'parse_document'
+      order by created_at desc, id desc
+      limit 1`,
+    [projectId, documentId],
+  );
 
-  let retryError: { message: string } | null = null;
   if (latestJob?.status === "processing") {
     if (document.processing_status !== "processing") {
       throw new Error("The document and latest job statuses differ; refresh before retrying.");
@@ -154,14 +162,21 @@ export async function retryDocumentProcessing(formData: FormData): Promise<void>
     ) {
       throw new Error("The processing job no longer has a verifiably expired lease; wait for its current attempt.");
     }
-    const { error } = await supabase.rpc("retry_expired_document_job", {
-      retry_project_id: projectId,
-      retry_document_id: documentId,
-      expected_job_id: latestJob.id,
-      expected_claim_token: latestJob.claim_token,
-      expected_lease_expires_at: latestJob.lease_expires_at,
-    });
-    retryError = error;
+    try {
+      await callRpc(
+        "retry_expired_document_job",
+        [
+          projectId,
+          documentId,
+          latestJob.id,
+          latestJob.claim_token,
+          latestJob.lease_expires_at,
+        ],
+        { actorId: user.id },
+      );
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : "The retry could not be scheduled.");
+    }
   } else {
     if (expectedExpiredJobId) {
       throw new Error("The expired job has changed; refresh the document before retrying.");
@@ -169,15 +184,15 @@ export async function retryDocumentProcessing(formData: FormData): Promise<void>
     if (document.processing_status !== "failed" || latestJob?.status === "queued") {
       throw new Error("Only failed documents or processing jobs with an expired lease can be retried.");
     }
-    const { error } = await supabase.rpc("retry_document_job", {
-      retry_project_id: projectId,
-      retry_document_id: documentId,
-    });
-    retryError = error;
-  }
-
-  if (retryError) {
-    throw new Error(retryError.message);
+    try {
+      await callRpc(
+        "retry_document_job",
+        [projectId, documentId],
+        { actorId: user.id },
+      );
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : "The retry could not be scheduled.");
+    }
   }
 
   revalidatePath(`/app/projects/${projectId}/documents`);
@@ -192,93 +207,81 @@ export async function deleteDocument(formData: FormData): Promise<void> {
     return;
   }
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
 
   if (!canManageProject(membership.role)) {
     return;
   }
 
-  const { data: document } = await supabase
-    .from("documents")
-    .select("id, storage_path")
-    .eq("id", documentId)
-    .eq("project_id", projectId)
-    .single();
+  const document = await queryOne<{ id: string; storage_path: string | null }>(
+    "select id, storage_path from public.documents where id = $1::uuid and project_id = $2::uuid limit 1",
+    [documentId, projectId],
+  );
 
   if (!document) {
     return;
   }
 
-  const { data: linkedFacts } = await supabase
-    .from("evidence_links")
-    .select("extracted_fact_id")
-    .eq("project_id", projectId)
-    .eq("document_id", documentId);
+  const linkedFacts = await query<{ extracted_fact_id: string | null }>(
+    "select extracted_fact_id from public.evidence_links where project_id = $1::uuid and document_id = $2::uuid",
+    [projectId, documentId],
+  );
 
   const linkedFactIds = [
     ...new Set(
-      (linkedFacts ?? [])
+      linkedFacts
         .map((link) => link.extracted_fact_id)
         .filter((id): id is string => Boolean(id)),
     ),
   ];
 
-  await supabase
-    .from("document_summaries")
-    .delete()
-    .eq("project_id", projectId)
-    .contains("selected_document_ids", [documentId]);
+  // The old Supabase storage trigger invalidated dependent assurance results
+  // when a document's object was deleted; signal it explicitly while the
+  // document row still exists.
+  await signalStorageObjectChanged(projectId, documentId);
+
+  await query(
+    `delete from public.document_summaries
+      where project_id = $1::uuid and selected_document_ids @> $2::uuid[]`,
+    [projectId, [documentId]],
+  );
 
   if (linkedFactIds.length > 0) {
-    await supabase
-      .from("anomalies")
-      .delete()
-      .eq("project_id", projectId)
-      .in("affected_fact_id", linkedFactIds);
-
-    await supabase
-      .from("extracted_facts")
-      .delete()
-      .eq("project_id", projectId)
-      .in("id", linkedFactIds);
+    await query(
+      "delete from public.anomalies where project_id = $1::uuid and affected_fact_id = any($2::uuid[])",
+      [projectId, linkedFactIds],
+    );
+    await query(
+      "delete from public.extracted_facts where project_id = $1::uuid and id = any($2::uuid[])",
+      [projectId, linkedFactIds],
+    );
   }
 
   const generatedSourcePath = `/app/projects/${projectId}/documents?document=${documentId}`;
 
-  await supabase
-    .from("recommended_actions")
-    .delete()
-    .eq("project_id", projectId)
-    .eq("source_path", generatedSourcePath);
-
-  await supabase
-    .from("dashboard_critical_alerts")
-    .delete()
-    .eq("project_id", projectId)
-    .eq("source_path", generatedSourcePath);
-
-  await supabase
-    .from("anomalies")
-    .delete()
-    .eq("project_id", projectId)
-    .eq("source_path", generatedSourcePath);
-
-  await supabase
-    .from("extraction_runs")
-    .delete()
-    .eq("project_id", projectId)
-    .eq("document_id", documentId);
-
-  await supabase
-    .from("documents")
-    .delete()
-    .eq("id", documentId)
-    .eq("project_id", projectId);
+  await query(
+    "delete from public.recommended_actions where project_id = $1::uuid and source_path = $2",
+    [projectId, generatedSourcePath],
+  );
+  await query(
+    "delete from public.dashboard_critical_alerts where project_id = $1::uuid and source_path = $2",
+    [projectId, generatedSourcePath],
+  );
+  await query(
+    "delete from public.anomalies where project_id = $1::uuid and source_path = $2",
+    [projectId, generatedSourcePath],
+  );
+  await query(
+    "delete from public.extraction_runs where project_id = $1::uuid and document_id = $2::uuid",
+    [projectId, documentId],
+  );
+  await query(
+    "delete from public.documents where id = $1::uuid and project_id = $2::uuid",
+    [documentId, projectId],
+  );
 
   if (document.storage_path) {
-    await supabase.storage
-      .from("project-evidence")
-      .remove([document.storage_path]);
+    await deleteObject(document.storage_path, DEFAULT_BUCKET);
   }
 
   revalidatePath(`/app/projects/${projectId}/documents`);
@@ -293,56 +296,54 @@ export async function updateExtractedFact(formData: FormData): Promise<void> {
 
   if (!projectId || !factIds.length || !["accept", "edit", "reject"].includes(intent) || (intent === "edit" && (!editedValue || factIds.length !== 1))) throw new Error("Choose a valid fact review action and value.");
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
 
   if (!canManageProject(membership.role)) {
     throw new Error("You do not have permission to review extracted facts.");
   }
 
-  const { data, error } = await supabase
-    .from("extracted_facts")
-    .update({
-      ...(intent === "edit" ? { edited_value: editedValue } : {}),
-      confirmation_state: intent === "accept" ? "user_confirmed" : intent === "reject" ? "user_rejected" : "user_edited",
-    })
-    .in("id", factIds)
-    .eq("project_id", projectId)
-    .select("id");
-  if (error) throw new Error("Fact review could not be saved. Try again.");
-  if (data?.length !== factIds.length) throw new Error("Some facts are no longer available. Refresh and try again.");
+  const confirmationState = intent === "accept" ? "user_confirmed" : intent === "reject" ? "user_rejected" : "user_edited";
+  const updatedFactIds = await withTransaction(async (client) => {
+    const result = await client.query<{ id: string }>(
+      `update public.extracted_facts
+          set confirmation_state = $1::public.fact_confirmation_state,
+              ${intent === "edit" ? "edited_value = $2," : ""}
+              updated_at = now()
+        where id = any($${intent === "edit" ? "3" : "2"}::uuid[]) and project_id = $${intent === "edit" ? "4" : "3"}::uuid
+        returning id`,
+      intent === "edit"
+        ? [confirmationState, editedValue, factIds, projectId]
+        : [confirmationState, factIds, projectId],
+    );
+    return result.rows.map((row) => row.id);
+  });
+  if (updatedFactIds.length !== factIds.length) throw new Error("Some facts are no longer available. Refresh and try again.");
 
-  const { data: reviewedFactOwners, error: ownersError } = await supabase
-    .from("extracted_facts")
-    .select("extraction_runs(document_id)")
-    .in("id", factIds)
-    .eq("project_id", projectId);
-  if (ownersError) throw new Error("Fact review was saved, but affected documents could not be checked.");
-  const runDocumentId = (relation: unknown) => {
-    const run = Array.isArray(relation) ? relation[0] : relation;
-    return run && typeof run === "object" && "document_id" in run &&
-      typeof run.document_id === "string" ? run.document_id : null;
-  };
+  const reviewedFactOwners = await query<{ document_id: string | null }>(
+    `select er.document_id
+       from public.extracted_facts f
+       join public.extraction_runs er on er.id = f.extraction_run_id
+      where f.id = any($1::uuid[]) and f.project_id = $2::uuid`,
+    [factIds, projectId],
+  );
 
-  const documentIds = [...new Set((reviewedFactOwners ?? [])
-    .flatMap((fact) => {
-      const id = runDocumentId(fact.extraction_runs);
-      return id ? [id] : [];
-    }))];
+  const documentIds = [...new Set(reviewedFactOwners
+    .flatMap((fact) => (fact.document_id ? [fact.document_id] : [])))];
   if (documentIds.length) {
-    const { data: projectFacts, error: projectFactsError } = await supabase
-      .from("extracted_facts")
-      .select("confirmation_state, extraction_runs!inner(document_id)")
-      .eq("project_id", projectId)
-      .in("extraction_runs.document_id", documentIds);
-    if (projectFactsError) throw new Error("Fact review was saved, but document review completion could not be checked.");
+    const projectFacts = await query<{ document_id: string; confirmation_state: string }>(
+      `select er.document_id, f.confirmation_state
+         from public.extracted_facts f
+         join public.extraction_runs er on er.id = f.extraction_run_id
+        where f.project_id = $1::uuid and er.document_id = any($2::uuid[])`,
+      [projectId, documentIds],
+    );
 
     const statesByDocument = new Map<string, string[]>();
-    for (const fact of projectFacts ?? []) {
-      const documentId = runDocumentId(fact.extraction_runs);
-      if (!documentId) continue;
-      const states = statesByDocument.get(documentId) ?? [];
+    for (const fact of projectFacts) {
+      if (!fact.document_id) continue;
+      const states = statesByDocument.get(fact.document_id) ?? [];
       states.push(fact.confirmation_state);
-      statesByDocument.set(documentId, states);
+      statesByDocument.set(fact.document_id, states);
     }
     const completedDocumentIds = documentIds.filter((id) => {
       const states = statesByDocument.get(id) ?? [];
@@ -352,13 +353,13 @@ export async function updateExtractedFact(formData: FormData): Promise<void> {
     });
     if (completedDocumentIds.length) {
       // Keep parser warnings visible; reviewer decisions do not repair the source file.
-      const { error: completionError } = await supabase
-        .from("documents")
-        .update({ processing_status: "completed" })
-        .eq("project_id", projectId)
-        .eq("processing_status", "needs_review")
-        .in("id", completedDocumentIds);
-      if (completionError) throw new Error("Fact review was saved, but document status could not be updated.");
+      await queryOne<{ id: string }>(
+        `update public.documents set processing_status = 'completed', updated_at = now()
+          where project_id = $1::uuid and processing_status = 'needs_review'
+            and id = any($2::uuid[])
+          returning id`,
+        [projectId, completedDocumentIds],
+      );
       revalidatePath(`/app/projects/${projectId}/assurance`);
     }
   }
@@ -374,33 +375,24 @@ export async function generateDocumentSummary(
 
   if (!projectId || selectedDocumentIds.length === 0) return;
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
   if (!canManageProject(membership.role)) return;
 
-  const { data: documents, error: documentsError } = await supabase
-    .from("documents")
-    .select("id, processing_status")
-    .eq("project_id", projectId)
-    .in("id", selectedDocumentIds);
-  if (documentsError) throw new Error("Selected document status could not be read.");
+  const documents = await query<{ id: string; processing_status: string }>(
+    "select id, processing_status from public.documents where project_id = $1::uuid and id = any($2::uuid[])",
+    [projectId, selectedDocumentIds],
+  );
 
-  const pageSize = 500;
-  const chunks: { id: string; document_id: string; chunk_index: number; section_label: string | null; chunk_text: string }[] = [];
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await supabase
-      .from("document_chunks")
-      .select("id, document_id, chunk_index, section_label, chunk_text")
-      .eq("project_id", projectId)
-      .in("document_id", selectedDocumentIds)
-      .order("document_id")
-      .order("chunk_index")
-      .range(offset, offset + pageSize - 1);
-    if (error) throw new Error("Selected document source chunks could not be read.");
-    chunks.push(...(data ?? []));
-    if ((data ?? []).length < pageSize) break;
-  }
+  const chunks: { id: string; document_id: string; chunk_index: number; section_label: string | null; chunk_text: string }[] =
+    await query(
+      `select id, document_id, chunk_index, section_label, chunk_text
+         from public.document_chunks
+        where project_id = $1::uuid and document_id = any($2::uuid[])
+        order by document_id, chunk_index`,
+      [projectId, selectedDocumentIds],
+    );
 
-  const documentsById = new Map((documents ?? []).map((document) => [document.id, document]));
+  const documentsById = new Map(documents.map((document) => [document.id, document]));
   const chunksByDocument = new Map<string, number>();
   for (const chunk of chunks) {
     chunksByDocument.set(chunk.document_id, (chunksByDocument.get(chunk.document_id) ?? 0) + 1);
@@ -457,41 +449,52 @@ export async function generateDocumentSummary(
       cited_chunk_count: citedChunksByDocument.get(documentId) ?? 0,
     };
   });
-  const { data: summary, error: summaryError } = await supabase
-    .from("document_summaries")
-    .insert({
-      project_id: projectId,
-      summary_text: generated.summary_text,
-      confidence: generated.confidence,
-      quality_warning: qualityWarning,
-      selected_document_ids: selectedDocumentIds,
-      metadata: {
-        generated_by: generated.sources.length ? generated.provider : "app_guardrail",
-        model: generated.model,
-        inferred_content: false,
-        selected_document_count: selectedDocumentIds.length,
-        source_chunk_count: evidence.length,
-        cited_chunk_count: generated.sources.length,
-        document_coverage: persistedDocumentCoverage,
-      },
-    })
-    .select("id")
-    .single();
-  if (summaryError || !summary) throw new Error("The grounded document summary could not be saved.");
-
-  if (generated.sources.length) {
-    const { error: sourcesError } = await supabase.from("document_summary_sources").insert(
-      generated.sources.map((source) => ({
-        project_id: projectId,
-        summary_id: summary.id,
-        document_id: source.document_id,
-        document_chunk_id: source.chunk_id,
-        excerpt: source.excerpt,
-        confidence: generated.confidence,
-      })),
+  const summary = await withTransaction(async (client) => {
+    const inserted = await client.query<{ id: string }>(
+      `insert into public.document_summaries
+         (project_id, summary_text, confidence, quality_warning, selected_document_ids, metadata)
+       values ($1::uuid, $2, $3, $4, $5::uuid[], $6::jsonb)
+       returning id`,
+      [
+        projectId,
+        generated.summary_text,
+        generated.confidence,
+        qualityWarning,
+        selectedDocumentIds,
+        JSON.stringify({
+          generated_by: generated.sources.length ? generated.provider : "app_guardrail",
+          model: generated.model,
+          inferred_content: false,
+          selected_document_count: selectedDocumentIds.length,
+          source_chunk_count: evidence.length,
+          cited_chunk_count: generated.sources.length,
+          document_coverage: persistedDocumentCoverage,
+        }),
+      ],
     );
-    if (sourcesError) throw new Error("Grounded summary citations could not be saved.");
-  }
+    const summaryId = inserted.rows[0]?.id;
+    if (!summaryId) throw new Error("The grounded document summary could not be saved.");
+
+    if (generated.sources.length) {
+      await client.query(
+        `insert into public.document_summary_sources
+           (project_id, summary_id, document_id, document_chunk_id, excerpt, confidence)
+         select $1::uuid, $2::uuid, x.document_id, x.chunk_id, x.excerpt, $3
+           from jsonb_to_recordset($4::jsonb) as x(document_id uuid, chunk_id uuid, excerpt text)`,
+        [
+          projectId,
+          summaryId,
+          generated.confidence,
+          JSON.stringify(generated.sources.map((source) => ({
+            document_id: source.document_id,
+            chunk_id: source.chunk_id,
+            excerpt: source.excerpt,
+          }))),
+        ],
+      );
+    }
+    return { id: summaryId };
+  });
 
   revalidatePath(`/app/projects/${projectId}/documents`);
 }

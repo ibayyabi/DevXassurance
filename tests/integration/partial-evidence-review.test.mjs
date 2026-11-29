@@ -36,15 +36,6 @@ const scheduleComparison = load("src/features/assurance/lib/schedule-comparison.
 });
 const riskComparison = parse("src/features/assurance/lib/risk-comparison.ts");
 const reviewPeriod = parse("src/features/assurance/lib/review-period.ts");
-const analysisPipeline = load("src/features/assurance/lib/analysis-pipeline.ts", {
-  "./analysis": analysis,
-  "./cost-evidence": costEvidence,
-  "./cost-queries": costQueries,
-  "./risk-comparison": riskComparison,
-  "./schedule-comparison": scheduleComparison,
-  "./wbs-comparison": wbsComparison,
-  "./review-period": reviewPeriod,
-});
 const role = parse("src/features/projects/lib/roles.ts");
 
 const coverageRow = (domain, state, total = 1, processed = 1, reason = null) => ({
@@ -81,59 +72,45 @@ function fixture(options = {}) {
     source("base", "baseline", "Baseline W4", "a".repeat(64), options.baselineObservations ?? [], allProcessed),
     ...currentSources,
   ];
-  const tables = {};
-  const supabase = {
-    rpc: async (name, input) => {
-      calls.push({ name, input });
-      if (options.rpc) {
-        const override = options.rpc(name, input);
-        if (override) return override;
-      }
-      if (name === "claim_assurance_analysis") {
-        const claim = options.claim ?? {
-          attempt_id: "attempt-1",
-          sources,
-          observation_decisions: options.decisions ?? [],
-        };
-        return { data: {
-          ...claim,
-          prior_risk_snapshot: claim.prior_risk_snapshot ?? {
-            current_cutoff: "2026-10-16", review: null, sources: [],
-            observation_decisions: [], gap_reason: "no_prior_current_review",
-          },
-        } };
-      }
-      return { data: true, error: null };
-    },
-    from: (table) => {
-      const filters = [];
-      const rows = () => (tables[table] ?? []).filter((row) => filters.every(([kind, key, value]) =>
-        kind === "eq" ? row[key] === value : value.includes(row[key])));
+  const rpc = async (name, args) => {
+    calls.push({ name, args });
+    if (options.rpc) {
+      const outcome = options.rpc(name, args);
+      if (outcome !== undefined) return outcome;
+    }
+    if (name === "claim_assurance_analysis") {
+      const claim = options.claim ?? {
+        attempt_id: "attempt-1",
+        sources,
+        observation_decisions: options.decisions ?? [],
+      };
       return {
-        select() { return this; },
-        eq(key, value) { filters.push(["eq", key, value]); return this; },
-        in(key, value) { filters.push(["in", key, value]); return this; },
-        order() { return this; },
-        limit() { return this; },
-        maybeSingle() {
-          return Promise.resolve({
-            data: table === "progress_rag_rules"
-              ? null
-              : { reporting_period: "2026-10-16", cutoff_precision: "date" },
-            error: null,
-          });
-        },
-        then(resolve, reject) {
-          return Promise.resolve({ data: rows(), error: null }).then(resolve, reject);
+        ...claim,
+        prior_risk_snapshot: claim.prior_risk_snapshot ?? {
+          current_cutoff: "2026-10-16", review: null, sources: [],
+          observation_decisions: [], gap_reason: "no_prior_current_review",
         },
       };
-    },
+    }
+    return true;
   };
+  // The pipeline's mapping/baseline lookups stay empty in every scenario; only
+  // RPC traffic is recorded. The pool is shared by the action and the pipeline.
+  const pool = { query: async () => [], queryOne: async () => null, callRpc: rpc };
+  const pipeline = load("src/features/assurance/lib/analysis-pipeline.ts", {
+    "./analysis": analysis,
+    "./cost-evidence": costEvidence,
+    "./cost-queries": costQueries,
+    "./risk-comparison": riskComparison,
+    "./schedule-comparison": scheduleComparison,
+    "./wbs-comparison": wbsComparison,
+    "./review-period": reviewPeriod,
+    "@/lib/db/pool": pool,
+  });
   const dependencies = {
     "next/cache": { revalidatePath() {} },
     "@/features/projects/lib/queries": {
       requireProjectMembership: async () => ({
-        supabase,
         user: { id: "user-1" },
         membership: { role: options.role ?? "admin", projectName: "Project" },
       }),
@@ -146,7 +123,8 @@ function fixture(options = {}) {
     "@/features/assurance/lib/schedule-comparison": scheduleComparison,
     "@/features/assurance/lib/risk-comparison": riskComparison,
     "@/features/assurance/lib/review-period": reviewPeriod,
-    "@/features/assurance/lib/analysis-pipeline": analysisPipeline,
+    "@/features/assurance/lib/analysis-pipeline": pipeline,
+    "@/lib/db/pool": pool,
   };
   return {
     assurance: load("src/features/assurance/actions/assurance-actions.ts", dependencies),
@@ -174,9 +152,9 @@ const progressObservation = (id, percent, extra = {}) => {
 
 test("rejected observations are excluded from analysis while accepted ones stay used", async () => {
   const progressComparisons = (f) => {
-    const publication = f.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-    return publication.input.p_result_metadata.progress_observations;
-  };
+  const publication = f.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
+  return publication.args[6].progress_observations;
+};
   const f = fixture({
     baselineObservations: [progressObservation("p-base", 12.5)],
     currentObservations: [progressObservation("p-cur", 20.4), progressObservation("p-cur-2", 40)],
@@ -227,7 +205,7 @@ test("two dated current-role sources supply prior/current while approved baselin
 
   await f.assurance.runAssuranceAnalysis(form());
   const publication = f.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const scope = publication.input.p_result_metadata.progress_observations.find(
+  const scope = publication.args[6].progress_observations.find(
     (entry) => entry.measureKind === "actual",
   );
   assert.equal(scope.prior.percent, 12.5);
@@ -269,7 +247,7 @@ test("dated baseline-role evidence alone does not satisfy the prior snapshot", a
   });
   await f.assurance.runAssuranceAnalysis(form());
   const publication = f.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const scope = publication.input.p_result_metadata.progress_observations.find(
+  const scope = publication.args[6].progress_observations.find(
     (entry) => entry.measureKind === "actual",
   );
   assert.equal(scope.baseline.percent, 12.5);
@@ -315,7 +293,7 @@ test("correction replaces the compared percent; the metadata keeps the original 
   });
   await f.assurance.runAssuranceAnalysis(form());
   const publication = f.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const scopes = publication.input.p_result_metadata.progress_observations;
+  const scopes = publication.args[6].progress_observations;
   assert.equal(scopes[0].current.percent, 21.4, "the comparison uses the corrected percent");
   assert.equal(scopes[0].prior.percent, 12.5, "W4 remains the dated prior snapshot");
   assert.ok(Math.abs(scopes[0].deltaPercentPoints - 8.9) < 1e-9);
@@ -328,15 +306,15 @@ test("correction replaces the compared percent; the metadata keeps the original 
     "D8",
     "the compared exact cell is retained alongside the original row citation",
   );
-  const sourceRow = publication.input.p_result_metadata.progress_source_observations
+  const sourceRow = publication.args[6].progress_source_observations
     .find((row) => row.observation_id === "p-cur");
   assert.equal(sourceRow.percent, 20.4, "the published source row keeps the original extraction");
-  const ragClaim = publication.input.p_result_metadata.progress_source_rag_claims[0];
+  const ragClaim = publication.args[6].progress_source_rag_claims[0];
   assert.equal(ragClaim.rag_label, "Green");
   assert.equal(ragClaim.freshness, "cached_formula_unverified");
   assert.equal(ragClaim.source_version.content_hash, "b".repeat(64));
   assert.equal(ragClaim.source_location.cellRangeStart, "F8");
-  const computed = publication.input.p_result_metadata.progress_computed_statuses[0];
+  const computed = publication.args[6].progress_computed_statuses[0];
   assert.equal(
     computed.ruleVersion,
     null,
@@ -344,7 +322,7 @@ test("correction replaces the compared percent; the metadata keeps the original 
   );
   assert.equal(computed.thresholdSource, "system_default");
   assert.notEqual(computed.reason, "no_approved_rule");
-  const summary = publication.input.p_metadata.observation_review_summary;
+  const summary = publication.args[5].observation_review_summary;
   assert.deepEqual(
     { reviewed: summary.reviewed, corrected: summary.corrected, total: summary.total_observations },
     { reviewed: 1, corrected: 1, total: 2 },
@@ -371,12 +349,12 @@ test("mixed coverage keeps unprocessed domains open and gap reasons visible", as
   });
   await f.assurance.runAssuranceAnalysis(form());
   const publication = f.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const risk = publication.input.p_findings.find((finding) => finding.domain === "risk");
+  const risk = publication.args[3].find((finding) => finding.domain === "risk");
   assert.equal(risk.condition, "more_evidence_required", "an unprocessed domain is never assessed");
   assert.match(risk.explanation, /formula cache missing/, "the specific gap reason stays visible");
-  const progress = publication.input.p_findings.find((finding) => finding.domain === "schedule");
+  const progress = publication.args[3].find((finding) => finding.domain === "schedule");
   assert.equal(
-    publication.input.p_findings.some((finding) => finding.condition === "on_track" || finding.condition === "needs_attention" || finding.condition === "critical"),
+    publication.args[3].some((finding) => finding.condition === "on_track" || finding.condition === "needs_attention" || finding.condition === "critical"),
     false,
     "no domain turns green while any coverage is open",
   );
@@ -404,16 +382,16 @@ test("unprocessed coverage is never reported as absent, zero, or green", async (
   });
   await f.assurance.runAssuranceAnalysis(form());
   const publication = f.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const coverage = publication.input.p_metadata.observation_coverage;
+  const coverage = publication.args[5].observation_coverage;
   const progressCoverage = coverage.byRole.current.progress;
   assert.equal(progressCoverage.state, "unprocessed");
   assert.equal(progressCoverage.total_groups, 3);
   assert.equal(progressCoverage.processed_groups, 1);
   assert.match(progressCoverage.reason, /quota reached/);
-  const scheduleFinding = publication.input.p_findings.find((finding) => finding.domain === "schedule");
+  const scheduleFinding = publication.args[3].find((finding) => finding.domain === "schedule");
   assert.equal(scheduleFinding.condition, "more_evidence_required", "open coverage keeps the domain unassessed");
   assert.ok(
-    publication.input.p_metadata.observation_coverage.byRole.current.progress.state === "unprocessed",
+    publication.args[5].observation_coverage.byRole.current.progress.state === "unprocessed",
     "coverage metadata distinguishes processing state from assurance",
   );
 });
@@ -429,7 +407,7 @@ test("reviewer decision text reaches the published findings without rewriting or
   });
   await f.assurance.runAssuranceAnalysis(form());
   const publication = f.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const finding = publication.input.p_findings.find((item) => item.domain === "schedule");
+  const finding = publication.args[3].find((item) => item.domain === "schedule");
   assert.match(finding.explanation, /Reviewer accepted an observation: didukung sel D7/);
 });
 
@@ -460,19 +438,19 @@ test("reviewAssuranceObservation sends the fingerprint and corrected value to th
     correctedPercent: "13,5", reason: "konfirmasi lapangan",
   }));
   const call = f.calls.find((item) => item.name === "save_assurance_observation_decision");
-  assert.deepEqual(call.input, {
-    p_project_id: "project-1",
-    p_target_type: "assurance",
-    p_observation_id: "obs-1",
-    p_observation_fingerprint: "a".repeat(64),
-    p_decision: "corrected",
-    p_reason: "konfirmasi lapangan",
-    p_corrected: { percent: 13.5 },
-  });
+  assert.deepEqual(call.args, [
+    "project-1",
+    "assurance",
+    "obs-1",
+    "a".repeat(64),
+    "corrected",
+    "konfirmasi lapangan",
+    { percent: 13.5 },
+  ]);
   await assert.rejects(
     () => fixture({ rpc: (name) => name === "save_assurance_observation_decision"
-      ? { error: { message: "The observation changed since it was displayed. Refresh and review the current version." } }
-      : null }).assurance.reviewAssuranceObservation(form({
+      ? Promise.reject(new Error("The observation changed since it was displayed. Refresh and review the current version."))
+      : undefined }).assurance.reviewAssuranceObservation(form({
         observationId: "obs-1", observationFingerprint: "a".repeat(64), decision: "accepted", reason: "x",
       })),
     /changed since it was displayed/,
@@ -487,7 +465,7 @@ test("milestone date and risk corrections reach the RPC with typed fields", asyn
     correctedDate: "2026-07-15", reason: "tanggal kontrak direvisi",
   }));
   const milestone = f.calls.find((item) => item.name === "save_assurance_observation_decision");
-  assert.deepEqual(milestone.input.p_corrected, { date: "2026-07-15" });
+  assert.deepEqual(milestone.args[6], { date: "2026-07-15" });
   await assert.rejects(
     () => f.assurance.reviewAssuranceObservation(form({
       observationId: "m-1", observationFingerprint: "b".repeat(64), decision: "corrected",
@@ -501,12 +479,12 @@ test("milestone date and risk corrections reach the RPC with typed fields", asyn
     correctedStatus: "Closed", correctedRatingLabel: "Sedang", correctedRatingValue: "3", reason: "mitigasi selesai",
   }));
   const risk = g.calls.find((item) => item.name === "save_assurance_observation_decision");
-  assert.deepEqual(risk.input.p_corrected, { status: "Closed", rating_label: "Sedang", rating_value: 3 });
+  assert.deepEqual(risk.args[6], { status: "Closed", rating_label: "Sedang", rating_value: 3 });
   // The action passes percent through for any assurance observation; the RPC
   // is the boundary that rejects a percent on a non-progress observation.
   const h = fixture({ rpc: (name) => name === "save_assurance_observation_decision"
-    ? { error: { message: "Correction supports only progress percent, milestone date, risk status, and risk rating fields." } }
-    : null });
+    ? Promise.reject(new Error("Correction supports only progress percent, milestone date, risk status, and risk rating fields."))
+    : undefined });
   await assert.rejects(
     () => h.assurance.reviewAssuranceObservation(form({
       observationId: "r-1", observationFingerprint: "c".repeat(64), decision: "corrected",
@@ -525,10 +503,10 @@ test("cost observation corrections flow to the RPC with amount, currency, and sc
     correctedScopeLabel: "Alarm Kebencanaan", reason: "skala ribuan salah baca",
   }));
   const call = f.calls.find((item) => item.name === "save_assurance_observation_decision");
-  assert.deepEqual(call.input.p_corrected, {
+  assert.deepEqual(call.args[6], {
     normalized_amount: 1250000, currency: "IDR", scope_label: "Alarm Kebencanaan",
   });
-  assert.equal(call.input.p_target_type, "cost");
+  assert.equal(call.args[1], "cost");
   await assert.rejects(
     () => f.assurance.reviewAssuranceObservation(form({
       targetType: "cost", observationId: "c-1", observationFingerprint: "d".repeat(64),
@@ -584,7 +562,7 @@ test("cost decisions replace comparison values while source rows keep originals"
   await replacement.assurance.runAssuranceAnalysis(form());
   const publication = replacement.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
   assert.ok(publication, "analysis publishes with cost decisions applied");
-  const summary = publication.input.p_metadata.observation_review_summary;
+  const summary = publication.args[5].observation_review_summary;
   assert.equal(summary.reviewed, 1);
   assert.equal(summary.corrected, 1);
 });
@@ -642,7 +620,7 @@ test("a rejected no_open_high_or_critical statement can never produce an on_trac
   });
   await f.assurance.runAssuranceAnalysis(form());
   const publication = f.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const risk = publication.input.p_findings.find((finding) => finding.domain === "risk");
+  const risk = publication.args[3].find((finding) => finding.domain === "risk");
   assert.notEqual(risk.condition, "on_track",
     "a rejected all-clear statement must not drive the Risk condition to on_track");
   assert.equal(risk.condition, "more_evidence_required",
@@ -664,7 +642,7 @@ test("an unreviewed no_open_high_or_critical statement still produces on_track r
   });
   await f.assurance.runAssuranceAnalysis(form());
   const publication = f.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const risk = publication.input.p_findings.find((finding) => finding.domain === "risk");
+  const risk = publication.args[3].find((finding) => finding.domain === "risk");
   assert.equal(risk.condition, "on_track",
     "the source statement remains usable while it is unreviewed");
 });
@@ -699,7 +677,7 @@ test("a corrected milestone date changes the actual delay comparison", async () 
   });
   await corrected.assurance.runAssuranceAnalysis(form());
   const publication = corrected.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const comparison = publication.input.p_result_metadata.schedule_milestone_comparisons
+  const comparison = publication.args[6].schedule_milestone_comparisons
     .find((item) => item.canonicalLabel === "Go-live");
   assert.equal(comparison.current.date, "2026-07-02", "the comparison uses the corrected date");
   assert.equal(comparison.current.sourceDate, "2026-08-10", "the extracted date stays for display");
@@ -709,7 +687,7 @@ test("a corrected milestone date changes the actual delay comparison", async () 
   const raw = fixture({ claim: { attempt_id: "attempt-1", sources, observation_decisions: [] } });
   await raw.assurance.runAssuranceAnalysis(form());
   const rawPublication = raw.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const rawComparison = rawPublication.input.p_result_metadata.schedule_milestone_comparisons
+  const rawComparison = rawPublication.args[6].schedule_milestone_comparisons
     .find((item) => item.canonicalLabel === "Go-live");
   assert.notEqual(rawComparison.delayDays, comparison.delayDays,
     "without the correction the comparison differs, proving the correction changed the result");
@@ -764,11 +742,11 @@ test("a corrected risk rating changes the actual risk change detection", async (
   });
   await corrected.assurance.runAssuranceAnalysis(form());
   const publication = corrected.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const item = publication.input.p_result_metadata.risk_item_findings.find((entry) => entry.canonicalId === "R-SB01-001");
+  const item = publication.args[6].risk_item_findings.find((entry) => entry.canonicalId === "R-SB01-001");
   assert.equal(item.current.ratingLabel, "High", "the comparison uses the corrected rating");
   assert.equal(item.current.sourceRatingLabel, "Low", "the extracted rating stays for display");
   assert.equal(item.changeType, "rating_changed", "the corrected ordinal label changes the finding without inventing a numeric direction");
-  const riskFinding = publication.input.p_findings.find((finding) => finding.domain === "risk");
+  const riskFinding = publication.args[3].find((finding) => finding.domain === "risk");
   assert.notEqual(riskFinding.condition, "on_track",
     "a corrected high rating must not leave the risk assessed as on track");
 
@@ -780,7 +758,7 @@ test("a corrected risk rating changes the actual risk change detection", async (
   });
   await raw.assurance.runAssuranceAnalysis(form());
   const rawPublication = raw.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const rawItem = rawPublication.input.p_result_metadata.risk_item_findings.find((entry) => entry.canonicalId === "R-SB01-001");
+  const rawItem = rawPublication.args[6].risk_item_findings.find((entry) => entry.canonicalId === "R-SB01-001");
   assert.notEqual(rawItem.changeType, item.changeType,
     "without the correction the change detection differs, proving the correction changed the result");
 });
@@ -807,10 +785,10 @@ test("a corrected risk status drives the open-risk assessment", async () => {
   });
   await corrected.assurance.runAssuranceAnalysis(form());
   const publication = corrected.calls.find((call) => call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const item = publication.input.p_result_metadata.risk_item_findings.find((entry) => entry.canonicalId === "R-SB01-002");
+  const item = publication.args[6].risk_item_findings.find((entry) => entry.canonicalId === "R-SB01-002");
   assert.equal(item.current.status, "Open", "the comparison uses the corrected status");
   assert.equal(item.current.sourceStatus, "Closed", "the extracted status stays for display");
-  const riskFinding = publication.input.p_findings.find((finding) => finding.domain === "risk");
+  const riskFinding = publication.args[3].find((finding) => finding.domain === "risk");
   assert.match(riskFinding.headline, /escalation|eskalasi|Kritis|kritis/,
     "the corrected open critical risk drives the escalation headline");
 });

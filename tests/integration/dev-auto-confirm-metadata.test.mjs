@@ -26,73 +26,45 @@ function createWorkerHarness({
   existingConfirmed = { confirmed_evidence_role: null, confirmed_reporting_period: null },
   workerResult,
 }) {
+  // Positional params of the dev auto-confirm UPDATE (confirmed_evidence_role,
+  // confirmed_reporting_period, confirmed_at, document_id, project_id) mapped
+  // back to the patch shape the old Supabase-based assertions used.
   const documentUpdates = [];
-  const supabase = {
-    from(table) {
-      if (table === "ai_jobs") {
-        return {
-          select() { return this; },
-          eq() { return this; },
-          async maybeSingle() {
-            return { data: { id: "job-1", project_id: "proj-1", document_id: "doc-1" }, error: null };
-          },
-        };
-      }
-      if (table === "documents") {
-        let mode = "select";
-        let selectCols = "";
-        let updatePatch = null;
-        return {
-          select(cols) {
-            mode = "select";
-            selectCols = cols ?? "";
-            return this;
-          },
-          update(patch) {
-            mode = "update";
-            updatePatch = patch;
-            documentUpdates.push(patch);
-            return this;
-          },
-          eq() { return this; },
-          async maybeSingle() {
-            if (mode === "select" && selectCols.includes("confirmed_evidence_role")) {
-              return { data: existingConfirmed, error: null };
-            }
-            return {
-              data: {
-                id: "doc-1",
-                project_id: "proj-1",
-                title,
-                file_name: fileName,
-                storage_bucket: "project-evidence",
-                storage_path: `proj-1/${fileName}`,
-                document_type_hint: null,
-                document_date_hint: null,
-                reporting_period_hint: null,
-                workstream_hint: null,
-              },
-              error: null,
-            };
-          },
-          then(resolve) {
-            return resolve({ data: updatePatch ? [{ id: "doc-1" }] : null, error: null });
-          },
-        };
-      }
-      throw new Error(`Unexpected table ${table}`);
+  const jobRow = { id: "job-1", project_id: "proj-1", document_id: "doc-1" };
+  const documentRow = {
+    id: "doc-1",
+    project_id: "proj-1",
+    title,
+    file_name: fileName,
+    storage_bucket: "project-evidence",
+    storage_path: `proj-1/${fileName}`,
+    document_type_hint: null,
+    document_date_hint: null,
+    reporting_period_hint: null,
+    workstream_hint: null,
+  };
+  const pool = {
+    async query() {
+      return [];
     },
-    async rpc() {
-      return { data: null, error: null };
+    async queryOne(sql, params) {
+      if (sql.includes("update public.documents")) {
+        documentUpdates.push({
+          confirmed_evidence_role: params[0],
+          confirmed_reporting_period: params[1],
+          confirmed_at: params[2],
+          documentId: params[3],
+          projectId: params[4],
+        });
+        return { id: "doc-1" };
+      }
+      if (sql.includes("from public.ai_jobs")) return jobRow;
+      if (sql.includes("confirmed_evidence_role")) return { ...existingConfirmed };
+      if (sql.includes("from public.documents")) return documentRow;
+      throw new Error(`Unexpected queryOne: ${sql}`);
     },
-    storage: {
-      from() {
-        return {
-          async download() {
-            return { data: { arrayBuffer: async () => new ArrayBuffer(8) }, error: null };
-          },
-        };
-      },
+    async callRpc() {
+      return null;
     },
   };
 
@@ -104,7 +76,14 @@ function createWorkerHarness({
         },
       },
     },
-    "@/lib/supabase/service-role": { createServiceRoleClient: () => supabase },
+    "@/lib/db/pool": pool,
+    "@/lib/storage/minio": {
+      async getObject(key, bucket) {
+        assert.equal(key, `proj-1/${fileName}`);
+        assert.equal(bucket, "project-evidence");
+        return { body: Buffer.alloc(8), info: { contentType: "application/octet-stream", contentLength: 8 } };
+      },
+    },
     "@/features/documents/lib/lease-heartbeat": {
       createLeaseHeartbeat: () => ({ owns: () => true, lost: () => false, stop: () => {}, ownershipSignal: new AbortController().signal }),
     },
@@ -199,6 +178,8 @@ test("dev auto-confirm assigns current+cut-off, baseline anchor, supporting MoM,
   assert.equal(weeklyUpdates[0].confirmed_evidence_role, "current");
   assert.equal(weeklyUpdates[0].confirmed_reporting_period, "2026-10-09");
   assert.ok(weeklyUpdates[0].confirmed_at);
+  assert.equal(weeklyUpdates[0].documentId, "doc-1");
+  assert.equal(weeklyUpdates[0].projectId, "proj-1");
 
   const baselineUpdates = await createWorkerHarness({
     fileName: "KEGIATAN SMART BUILDING.xlsx",

@@ -6,6 +6,7 @@ import type {
 } from "@/features/documents/lib/constants";
 import { resolveDocumentMetadata } from "@/features/documents/lib/metadata";
 import { fetchJobDiagnostics, type JobDiagnostic } from "@/features/documents/lib/job-diagnostics";
+import { query } from "@/lib/db/pool";
 
 export type EvidenceDocument = {
   submissionId: string | null;
@@ -47,7 +48,7 @@ export type EvidenceDocument = {
   effectiveDocumentDate: string | null;
   effectiveReportingPeriod: string | null;
   effectiveWorkstream: string | null;
-  /** Latest parse job state for this document, read through RLS. */
+  /** Latest parse job state for this document, read through membership checks. */
   jobDiagnostic: JobDiagnostic | null;
   /** True when the latest-job query failed; a missing row is a separate state. */
   jobDiagnosticReadFailed: boolean;
@@ -146,6 +147,10 @@ type DocumentRow = {
   confirmed_at: string | null;
 };
 
+type DocumentQueryRow = Omit<DocumentRow, "document_upload_submissions"> & {
+  submission_batch_id: string | null;
+};
+
 type FactRow = {
   id: string;
   extraction_runs: { document_id: string | null } | null;
@@ -186,57 +191,198 @@ type SummaryRow = {
   }[];
 };
 
+const DOCUMENT_COLUMNS = `d.id, d.project_id, d.title, d.file_name, d.content_hash, d.file_size, d.mime_type,
+  d.document_type, d.document_type_hint, d.suggested_document_type, d.confirmed_document_type,
+  d.processing_status, d.processing_error, d.document_date::text as document_date, d.document_date_hint::text as document_date_hint,
+  d.suggested_document_date::text as suggested_document_date, d.created_at::text as created_at, d.submission_id,
+  s.batch_id as submission_batch_id, d.evidence_role, d.suggested_evidence_role,
+  d.confirmed_evidence_role, d.classification_confidence, d.classification_reason,
+  d.detected_reporting_period::text as detected_reporting_period, d.reporting_period_hint::text as reporting_period_hint, d.confirmed_document_date::text as confirmed_document_date,
+  d.confirmed_reporting_period::text as confirmed_reporting_period, d.workstream_hint, d.suggested_workstream, d.workstream,
+  d.confirmed_workstream, d.confirmed_by, d.confirmed_at::text as confirmed_at`;
+
 export async function getDocumentIntelligence(projectId: string) {
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
 
-  const [{ data: documentsData, error: documentsError }, { data: factsData, error: factsError }, { data: summaryData, error: summaryError }, { data: submissionData, error: submissionError }] =
-    await Promise.all([
-      supabase
-        .from("documents")
-        .select(
-          "id, project_id, title, file_name, content_hash, file_size, mime_type, document_type, document_type_hint, suggested_document_type, confirmed_document_type, processing_status, processing_error, document_date, document_date_hint, suggested_document_date, created_at, submission_id, document_upload_submissions(batch_id), evidence_role, suggested_evidence_role, confirmed_evidence_role, classification_confidence, classification_reason, detected_reporting_period, reporting_period_hint, confirmed_document_date, confirmed_reporting_period, workstream_hint, suggested_workstream, workstream, confirmed_workstream, confirmed_by, confirmed_at",
-        )
-        .eq("project_id", projectId)
-        .order("created_at", { ascending: false }),
-      (async () => {
-        const rows: FactRow[] = [];
-        for (let offset = 0; ; offset += 500) {
-          const { data, error } = await supabase.from("extracted_facts")
-            .select("id, fact_type, extracted_text, original_value, edited_value, confidence, confirmation_state, extraction_runs(document_id), evidence_links(id, document_id, document_chunk_id, excerpt, confidence, documents(title), document_chunks(page_number, section_label, parser_metadata))")
-            .eq("project_id", projectId).order("created_at", { ascending: false }).order("id")
-            .range(offset, offset + 499);
-          if (error) return { data: null, error };
-          rows.push(...(data ?? []) as unknown as FactRow[]);
-          if ((data ?? []).length < 500) return { data: rows, error: null };
-        }
-      })(),
-      supabase
-        .from("document_summaries")
-        .select(
-          "id, summary_text, confidence, quality_warning, selected_document_ids, document_summary_sources(id, document_id, excerpt, confidence, documents(title), document_chunks(page_number, section_label, parser_metadata))",
-        )
-        .eq("project_id", projectId)
-        .order("created_at", { ascending: false })
-        .limit(100),
-      supabase
-        .from("document_upload_submissions")
-        .select("id, batch_id, archive_name, archive_storage_path, archive_manifest, created_at")
-        .eq("project_id", projectId)
-        .order("created_at", { ascending: false })
-    ]);
+  const [documentRowsRaw, factRows, summaryRows, submissionRows] = await Promise.all([
+    query<DocumentQueryRow>(
+      `select ${DOCUMENT_COLUMNS}
+         from public.documents d
+         left join public.document_upload_submissions s on s.id = d.submission_id
+        where d.project_id = $1::uuid
+        order by d.created_at desc`,
+      [projectId],
+    ),
+    (async () => {
+      const baseRows = await query<{
+        id: string;
+        fact_type: FactType;
+        extracted_text: string;
+        original_value: string;
+        edited_value: string | null;
+        confidence: number;
+        confirmation_state: ExtractedFact["confirmationState"];
+        extraction_run_document_id: string | null;
+      }>(
+        `select f.id, f.fact_type, f.extracted_text, f.original_value, f.edited_value,
+                f.confidence, f.confirmation_state, er.document_id as extraction_run_document_id
+           from public.extracted_facts f
+           left join public.extraction_runs er on er.id = f.extraction_run_id
+          where f.project_id = $1::uuid
+          order by f.created_at desc, f.id asc`,
+        [projectId],
+      );
+      if (baseRows.length === 0) return [] as FactRow[];
+      const links = await query<{
+        extracted_fact_id: string;
+        id: string;
+        document_id: string;
+        document_chunk_id: string | null;
+        excerpt: string | null;
+        confidence: number | null;
+        document_title: string | null;
+        page_number: number | null;
+        section_label: string | null;
+        parser_metadata: Record<string, unknown> | null;
+      }>(
+        `select l.extracted_fact_id, l.id, l.document_id, l.document_chunk_id,
+                l.excerpt, l.confidence, doc.title as document_title,
+                c.page_number, c.section_label, c.parser_metadata
+           from public.evidence_links l
+           left join public.documents doc on doc.id = l.document_id
+           left join public.document_chunks c on c.id = l.document_chunk_id
+          where l.project_id = $1::uuid
+          order by l.created_at asc, l.id asc`,
+        [projectId],
+      );
+      const linksByFact = new Map<string, FactRow["evidence_links"]>();
+      for (const link of links) {
+        const list = linksByFact.get(link.extracted_fact_id) ?? [];
+        list.push({
+          id: link.id,
+          document_id: link.document_id,
+          document_chunk_id: link.document_chunk_id,
+          excerpt: link.excerpt,
+          confidence: link.confidence,
+          documents: link.document_title ? { title: link.document_title } : null,
+          document_chunks: link.document_chunk_id
+            ? {
+                page_number: link.page_number,
+                section_label: link.section_label,
+                parser_metadata: link.parser_metadata,
+              }
+            : null,
+        });
+        linksByFact.set(link.extracted_fact_id, list);
+      }
+      return baseRows.map((row) => ({
+        id: row.id,
+        fact_type: row.fact_type,
+        extracted_text: row.extracted_text,
+        original_value: row.original_value,
+        edited_value: row.edited_value,
+        confidence: row.confidence,
+        confirmation_state: row.confirmation_state,
+        extraction_runs: row.extraction_run_document_id
+          ? { document_id: row.extraction_run_document_id }
+          : null,
+        evidence_links: linksByFact.get(row.id) ?? [],
+      })) as FactRow[];
+    })(),
+    (async () => {
+      const baseRows = await query<{
+        id: string;
+        summary_text: string;
+        confidence: number;
+        quality_warning: string | null;
+        selected_document_ids: string[];
+      }>(
+        `select id, summary_text, confidence, quality_warning, selected_document_ids
+           from public.document_summaries
+          where project_id = $1::uuid
+          order by created_at desc
+          limit 100`,
+        [projectId],
+      );
+      if (baseRows.length === 0) return [] as SummaryRow[];
+      const sources = await query<{
+        summary_id: string;
+        id: string;
+        document_id: string;
+        document_chunk_id: string | null;
+        excerpt: string | null;
+        confidence: number | null;
+        document_title: string | null;
+        page_number: number | null;
+        section_label: string | null;
+        parser_metadata: Record<string, unknown> | null;
+      }>(
+        `select ds.summary_id, ds.id, ds.document_id, ds.document_chunk_id, ds.excerpt, ds.confidence,
+                doc.title as document_title,
+                c.page_number, c.section_label, c.parser_metadata
+           from public.document_summary_sources ds
+           left join public.documents doc on doc.id = ds.document_id
+           left join public.document_chunks c on c.id = ds.document_chunk_id
+          where ds.project_id = $1::uuid
+          order by ds.created_at asc, ds.id asc`,
+        [projectId],
+      );
+      const sourcesBySummary = new Map<string, SummaryRow["document_summary_sources"]>();
+      for (const source of sources) {
+        const list = sourcesBySummary.get(source.summary_id) ?? [];
+        list.push({
+          id: source.id,
+          document_id: source.document_id,
+          excerpt: source.excerpt,
+          confidence: source.confidence,
+          documents: source.document_title ? { title: source.document_title } : null,
+          document_chunks: source.document_chunk_id
+            ? {
+                page_number: source.page_number,
+                section_label: source.section_label,
+                parser_metadata: source.parser_metadata,
+              }
+            : null,
+        });
+        sourcesBySummary.set(source.summary_id, list);
+      }
+      return baseRows.map((row) => ({
+        ...row,
+        document_summary_sources: sourcesBySummary.get(row.id) ?? [],
+      })) as SummaryRow[];
+    })(),
+    query<{
+      id: string;
+      batch_id: string;
+      archive_name: string | null;
+      archive_storage_path: string | null;
+      archive_manifest: unknown;
+      created_at: string;
+    }>(
+      `select id, batch_id, archive_name, archive_storage_path, archive_manifest, created_at::text as created_at
+         from public.document_upload_submissions
+        where project_id = $1::uuid
+        order by created_at desc`,
+      [projectId],
+    ),
+  ]);
 
-  if (documentsError || factsError || summaryError || submissionError) throw new Error("Project evidence could not be loaded. Try again.");
+  const documentRows: DocumentRow[] = documentRowsRaw.map((row) => ({
+    ...row,
+    document_upload_submissions: row.submission_batch_id
+      ? { batch_id: row.submission_batch_id }
+      : null,
+  }));
 
-  const documentIds = (documentsData ?? []).map((row) => row.id);
+  const documentIds = documentRows.map((row) => row.id);
   let reviewChunkData: Array<{ document_id: string; parser_metadata: Record<string, unknown> | null }> = [];
   if (documentIds.length) {
-    const { data, error } = await supabase
-      .from("document_chunks")
-      .select("document_id, parser_metadata")
-      .eq("project_id", projectId)
-      .in("document_id", documentIds);
-    if (error) throw new Error(error.message);
-    reviewChunkData = (data ?? []) as unknown as typeof reviewChunkData;
+    reviewChunkData = await query<{ document_id: string; parser_metadata: Record<string, unknown> | null }>(
+      `select document_id, parser_metadata
+         from public.document_chunks
+        where project_id = $1::uuid and document_id = any($2::uuid[])`,
+      [projectId, documentIds],
+    );
   }
   const metadataByDocument = new Map<string, unknown[]>();
   for (const row of reviewChunkData) {
@@ -245,11 +391,10 @@ export async function getDocumentIntelligence(projectId: string) {
     metadataByDocument.set(row.document_id, metadata);
   }
 
-  const documents = ((documentsData ?? []) as unknown as DocumentRow[]).map((row) =>
-      mapDocument(row, readDocumentReviewDetails(metadataByDocument.get(row.id) ?? [])),
-    );
+  const documents = documentRows.map((row) =>
+    mapDocument(row, readDocumentReviewDetails(metadataByDocument.get(row.id) ?? [])),
+  );
   const jobDiagnostics = await fetchJobDiagnostics(
-    supabase,
     projectId,
     documents.map((document) => document.id),
   );
@@ -258,7 +403,7 @@ export async function getDocumentIntelligence(projectId: string) {
     document.jobDiagnosticReadFailed = jobDiagnostics === null;
   }
   const documentsById = new Map(documents.map((document) => [document.id, document]));
-  const facts = ((factsData ?? []) as unknown as FactRow[]).map((row) => {
+  const facts = factRows.map((row) => {
     const fact = mapFact(row);
     const owner = fact.documentId ? documentsById.get(fact.documentId) : null;
     // Never silently omit orphaned facts or count a cross-document citation twice.
@@ -269,8 +414,8 @@ export async function getDocumentIntelligence(projectId: string) {
     membership,
     documents,
     facts,
-    summaries: ((summaryData ?? []) as unknown as SummaryRow[]).map(mapSummary),
-    uploadSubmissions: (submissionData ?? []).map((row) => ({
+    summaries: summaryRows.map(mapSummary),
+    uploadSubmissions: submissionRows.map((row) => ({
       id: row.id,
       batchId: row.batch_id,
       archiveName: row.archive_name,
@@ -278,8 +423,8 @@ export async function getDocumentIntelligence(projectId: string) {
       archiveManifest: row.archive_manifest,
       createdAt: row.created_at,
     })),
-    summary: summaryData?.[0]
-      ? mapSummary(summaryData[0] as unknown as SummaryRow)
+    summary: summaryRows[0]
+      ? mapSummary(summaryRows[0])
       : null,
   };
 }

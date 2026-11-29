@@ -34,11 +34,13 @@ function load(relativePath, dependencies) {
 }
 
 const PROJECT_ID = "99999999-9999-4999-8999-999999999999";
-process.env.NEXT_PUBLIC_SUPABASE_URL = "https://project.supabase.co";
+const USER_ID = "77777777-7777-4777-8777-777777777777";
 
 function sharedDependencies() {
   return {
-    "@/features/documents/lib/metadata": load("src/features/documents/lib/metadata.ts", {}),
+    "@/features/documents/lib/metadata": load("src/features/documents/lib/metadata.ts", {
+      "@/lib/db/pool": { queryOne: async () => null },
+    }),
     "@/features/documents/lib/constants": load("src/features/documents/lib/constants.ts", {}),
     "@/features/documents/lib/file-types": load("src/features/documents/lib/file-types.ts", {}),
     "@/features/projects/lib/roles": load("src/features/projects/lib/roles.ts", {}),
@@ -49,39 +51,56 @@ function sharedDependencies() {
       },
       NextRequest: class {},
     },
+    "@/lib/db/pool": {
+      callRpc: async () => undefined,
+      callRpcRows: async () => [],
+      query: async () => [],
+      queryOne: async () => null,
+      withTransaction: async (fn) => fn({ query: async () => ({ rows: [] }) }),
+    },
+    "@/lib/storage/minio": {
+      DEFAULT_BUCKET: "project-evidence",
+      REPORTS_BUCKET: "project-reports",
+      createPresignedPutUrl: async (key) => `https://minio.test/upload/${key}`,
+      createPresignedGetUrl: async (key) => `https://minio.test/download/${key}`,
+      deleteObject: async () => {},
+      getObject: async () => ({ body: Buffer.alloc(0), info: {} }),
+      putObject: async () => ({ contentType: undefined, contentLength: 0 }),
+      signalStorageObjectChanged: async () => {},
+    },
   };
 }
 
 function prepareFixture({ rpcResults = {} } = {}) {
   const rpcCalls = [];
   const removed = [];
-  const supabase = {
-    storage: {
-      from() {
-        return {
-          createSignedUploadUrl: async () => ({ data: { token: "signed-token" }, error: null }),
-          remove: async (paths) => {
-            removed.push(...paths);
-            return { data: [], error: null };
-          },
-        };
-      },
+  const dependencies = {
+    ...sharedDependencies(),
+    "@/features/projects/lib/queries": {
+      requireProjectMembership: async () => ({
+        user: { id: USER_ID, email: "pm@example.com" },
+        membership: { role: "project_manager" },
+      }),
     },
-    rpc(name, input) {
-      rpcCalls.push({ name, input });
+  };
+  dependencies["@/lib/db/pool"] = {
+    ...dependencies["@/lib/db/pool"],
+    callRpc: async (name, args) => {
+      rpcCalls.push({ name, args });
       const result = rpcResults[name];
-      if (result?.error) return Promise.resolve({ data: null, error: result.error });
-      return Promise.resolve({ data: result?.data ?? [{ document_id: "doc-1", attempt_id: "11111111-1111-4111-8111-111111111111", created: true }], error: null });
+      if (result?.error) throw new Error(result.error.message);
+      return result?.data ?? { document_id: "doc-1", attempt_id: "11111111-1111-4111-8111-111111111111", created: true };
+    },
+  };
+  dependencies["@/lib/storage/minio"] = {
+    ...dependencies["@/lib/storage/minio"],
+    deleteObject: async (key) => {
+      removed.push(key);
     },
   };
   const route = load(
     "src/app/api/projects/[projectId]/documents/upload/prepare/route.ts",
-    {
-      ...sharedDependencies(),
-      "@/features/projects/lib/queries": {
-        requireProjectMembership: async () => ({ supabase, membership: { role: "project_manager" } }),
-      },
-    },
+    dependencies,
   );
   return { route, rpcCalls, removed };
 }
@@ -101,7 +120,7 @@ function prepareRequest(body) {
 test("a deliberate re-upload of the same name and size starts a new attempt", async () => {
   const f = prepareFixture({
     rpcResults: {
-      prepare_archive_upload: { data: [{ submission_id: "submission-1", attempt_id: "22222222-2222-4222-8222-222222222222" }] },
+      prepare_archive_upload: { data: { submission_id: "submission-1", attempt_id: "22222222-2222-4222-8222-222222222222" } },
     },
   });
   const response = await f.route.POST(
@@ -110,8 +129,8 @@ test("a deliberate re-upload of the same name and size starts a new attempt", as
   );
   assert.equal(response.status, 200, JSON.stringify(response.body));
   assert.equal(f.rpcCalls[0].name, "prepare_archive_upload");
-  assert.equal(f.rpcCalls[0].input.p_attempt_id, null);
-  assert.equal(f.rpcCalls[0].input.p_submission_id, "submission-1");
+  assert.equal(f.rpcCalls[0].args[4], null);
+  assert.equal(f.rpcCalls[0].args[1], "submission-1");
   assert.equal(response.body.documentId, undefined);
   assert.equal(response.body.submissionId, "submission-1");
   assert.equal(response.body.attemptId, "22222222-2222-4222-8222-222222222222");
@@ -126,8 +145,8 @@ test("prepare never derives a retry from the file name or size", async () => {
   assert.equal(second.status, 200);
   for (const call of f.rpcCalls) {
     assert.equal(call.name, "prepare_document_upload");
-    assert.equal(call.input.p_document_id, null);
-    assert.equal(call.input.p_attempt_id, null);
+    assert.equal(call.args[2], null);
+    assert.equal(call.args[4], null);
   }
 });
 
@@ -142,19 +161,19 @@ test("replaying a new upload selection uses the same attempt and signed path", a
   assert.equal(replay.status, 200);
   assert.equal(first.body.storagePath, `${PROJECT_ID}/${uploadId}-report.txt`);
   assert.equal(replay.body.storagePath, first.body.storagePath);
-  assert.ok(f.rpcCalls.every((call) => call.input.p_attempt_id === uploadId));
+  assert.ok(f.rpcCalls.every((call) => call.args[4] === uploadId));
 });
 
 test("an explicit retry forwards the attempt it retries", async () => {
   const f = prepareFixture({
     rpcResults: {
       prepare_document_upload: {
-        data: [{
+        data: {
           document_id: "doc-retry",
           attempt_id: "33333333-3333-4333-8333-333333333333",
           created: false,
           previous_storage_path: `${PROJECT_ID}/old-candidate.txt`,
-        }],
+        },
       },
     },
   });
@@ -166,8 +185,8 @@ test("an explicit retry forwards the attempt it retries", async () => {
     { params: Promise.resolve({ projectId: PROJECT_ID }) },
   );
   assert.equal(response.status, 200, JSON.stringify(response.body));
-  assert.equal(f.rpcCalls[0].input.p_document_id, "doc-retry");
-  assert.equal(f.rpcCalls[0].input.p_attempt_id, "33333333-3333-4333-8333-333333333333");
+  assert.equal(f.rpcCalls[0].args[2], "doc-retry");
+  assert.equal(f.rpcCalls[0].args[4], "33333333-3333-4333-8333-333333333333");
   assert.deepEqual(f.removed, [`${PROJECT_ID}/old-candidate.txt`]);
 });
 
@@ -187,20 +206,26 @@ test("a stale prepare is a conflict, not a mutation of the current attempt", asy
 
 function failFixture({ rpcData = true, rpcError = null } = {}) {
   const rpcCalls = [];
-  const supabase = {
-    rpc(name, input) {
-      rpcCalls.push({ name, input });
-      return Promise.resolve({ data: rpcError ? null : rpcData, error: rpcError });
+  const dependencies = {
+    ...sharedDependencies(),
+    "@/features/projects/lib/queries": {
+      requireProjectMembership: async () => ({
+        user: { id: USER_ID, email: "pm@example.com" },
+        membership: { role: "project_manager" },
+      }),
+    },
+  };
+  dependencies["@/lib/db/pool"] = {
+    ...dependencies["@/lib/db/pool"],
+    callRpc: async (name, args) => {
+      rpcCalls.push({ name, args });
+      if (rpcError) throw new Error(rpcError.message);
+      return rpcData;
     },
   };
   const route = load(
     "src/app/api/projects/[projectId]/documents/upload/fail/route.ts",
-    {
-      ...sharedDependencies(),
-      "@/features/projects/lib/queries": {
-        requireProjectMembership: async () => ({ supabase, membership: { role: "project_manager" } }),
-      },
-    },
+    dependencies,
   );
   return { route, rpcCalls };
 }
@@ -214,7 +239,7 @@ test("a failure report is fenced by the attempt identity it names", async () => 
   assert.equal(response.status, 200, "a stale failure is a no-op, not an error");
   assert.deepEqual(f.rpcCalls[0], {
     name: "fail_document_upload",
-    input: { p_project_id: PROJECT_ID, p_document_id: "doc-1", p_storage_path: `${PROJECT_ID}/old.txt` },
+    args: [PROJECT_ID, "doc-1", `${PROJECT_ID}/old.txt`],
   });
 });
 
@@ -226,5 +251,5 @@ test("an archive failure report names the archive path it owns", async () => {
   );
   assert.equal(response.status, 200);
   assert.equal(f.rpcCalls[0].name, "fail_archive_upload");
-  assert.equal(f.rpcCalls[0].input.p_archive_storage_path, `${PROJECT_ID}/archive.zip`);
+  assert.equal(f.rpcCalls[0].args[2], `${PROJECT_ID}/archive.zip`);
 });
