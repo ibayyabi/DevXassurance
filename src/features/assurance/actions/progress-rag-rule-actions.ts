@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canApproveAssuranceBaseline } from "@/features/projects/lib/roles";
-import { createServiceRoleClient } from "@/lib/supabase/service-role";
+import { callRpc } from "@/lib/db/pool";
 
 /**
  * Approves and versions the project's progress variance RAG thresholds
@@ -49,22 +49,27 @@ export async function approveProgressRagRule(formData: FormData): Promise<void> 
     throw new Error("Your project role cannot accept a baseline or correct an assessed value.");
   }
 
-  const admin = createServiceRoleClient();
-  const { error } = await admin.rpc("approve_progress_rag_rule", {
-    p_project_id: projectId,
-    p_rule_version: ruleVersion,
-    p_thresholds: {
-      amber_below_pp: amberBelowPp,
-      red_below_pp: redBelowPp,
-    },
-    p_note: note || null,
-    p_approved_by: user.id,
-  });
-  if (error) {
-    if (error.message.includes("progress_rag_rules_project_id_rule_version_key")) {
+  try {
+    await callRpc(
+      "approve_progress_rag_rule",
+      [
+        projectId,
+        ruleVersion,
+        {
+          amber_below_pp: amberBelowPp,
+          red_below_pp: redBelowPp,
+        },
+        note || null,
+        user.id,
+      ],
+      { actorId: user.id },
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("progress_rag_rules_project_id_rule_version_key")) {
       throw new Error("That rule version was already approved for this project; enter a new version label.");
     }
-    throw new Error(error.message);
+    throw new Error(message);
   }
 
   revalidatePath(`/app/projects/${projectId}/assurance`);

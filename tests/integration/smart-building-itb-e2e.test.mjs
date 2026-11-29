@@ -50,6 +50,7 @@ const analysisPipeline = loadTsModule(resolve("../../src/features/assurance/lib/
   "./schedule-comparison": scheduleComparison,
   "./wbs-comparison": wbsComparison,
   "./review-period": reviewPeriod,
+  "@/lib/db/pool": { query: async () => [], queryOne: async () => null, callRpc: async () => null },
 });
 
 const FIXTURE_ROOT = resolve("../../demo-evidence-fixtures/smart-building-itb");

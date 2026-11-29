@@ -7,13 +7,12 @@
  * observations, and publishes snapshots. It never calls a provider and never
  * enqueues or retries extraction.
  *
- * Service-role credentials stay here, never in a browser: the caller presents
- * XASS_ASSESSMENT_SECRET and the route builds its own service-role client.
+ * The queue RPCs are worker/system authority: they fence on job claim tokens
+ * and generations, not on the acting user, so the pg pool is used directly.
  */
 import { NextResponse, type NextRequest } from "next/server";
 
 import { runAutomaticAssessments } from "@/features/assurance/lib/automatic-assessment";
-import { createServiceRoleClient } from "@/lib/supabase/service-role";
 
 
 const MAX_BATCH_LIMIT = 25;
@@ -39,8 +38,7 @@ export async function POST(request: NextRequest) {
     : Math.min(Math.max(requested, 1), MAX_BATCH_LIMIT);
 
   try {
-    const supabase = createServiceRoleClient();
-    const batch = await runAutomaticAssessments(supabase, {
+    const batch = await runAutomaticAssessments({
       worker: "internal_api",
       limit,
     });

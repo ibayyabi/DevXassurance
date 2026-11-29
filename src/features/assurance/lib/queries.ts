@@ -1,6 +1,5 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
-
-import { resolveDocumentMetadata } from "@/features/documents/lib/metadata";
+import { resolveDocumentMetadata, type DocumentMetadataValues } from "@/features/documents/lib/metadata";
+import { callRpc, query, queryOne } from "@/lib/db/pool";
 import {
   costBaselineColumns,
   costObservationColumns,
@@ -266,7 +265,7 @@ type ObservationEvidenceDocumentRow = {
 };
 
 const observationEvidenceDocumentColumns =
-  "id, title, processing_status, processing_error, content_hash, assurance_observation_parser_version, assurance_observation_contract_version, confirmed_reporting_period, detected_reporting_period, reporting_period_hint";
+  "id, title, processing_status, processing_error, content_hash, assurance_observation_parser_version, assurance_observation_contract_version, confirmed_reporting_period::text as confirmed_reporting_period, detected_reporting_period::text as detected_reporting_period, reporting_period_hint::text as reporting_period_hint";
 
 /**
  * Every project document that can contribute published observations:
@@ -275,16 +274,14 @@ const observationEvidenceDocumentColumns =
  * current-version observations it already produced.
  */
 async function fetchObservationEvidenceDocuments(
-  supabase: SupabaseClient,
   projectId: string,
 ): Promise<ObservationEvidenceDocumentRow[]> {
-  const { data, error } = await supabase
-    .from("documents")
-    .select(observationEvidenceDocumentColumns)
-    .eq("project_id", projectId)
-    .in("processing_status", ["completed", "needs_review"]);
-  if (error) throw new Error(error.message);
-  return (data ?? []) as ObservationEvidenceDocumentRow[];
+  return query<ObservationEvidenceDocumentRow>(
+    `select ${observationEvidenceDocumentColumns}
+       from public.documents
+      where project_id = $1::uuid and processing_status = any($2::text[])`,
+    [projectId, ["completed", "needs_review"]],
+  );
 }
 
 /**
@@ -298,38 +295,30 @@ export async function getAssuranceObservationReview(
   projectId: string,
   reviewId: string,
 ): Promise<AssuranceObservationReview> {
-  const { supabase } = await requireProjectMembership(projectId);
+  await requireProjectMembership(projectId);
 
-  const [linksResult, reviewResult, documentRows] = await Promise.all([
-    supabase
-      .from("assurance_review_documents")
-      .select("document_id, evidence_role")
-      .eq("review_id", reviewId)
-      .eq("project_id", projectId),
-    supabase
-      .from("assurance_reviews")
-      .select("id")
-      .eq("id", reviewId)
-      .eq("project_id", projectId)
-      .maybeSingle(),
+  const [linkRows, reviewRow, documentRows] = await Promise.all([
+    query<{ document_id: string; evidence_role: "baseline" | "current" }>(
+      `select document_id, evidence_role
+         from public.assurance_review_documents
+        where review_id = $1::uuid and project_id = $2::uuid`,
+      [reviewId, projectId],
+    ),
+    queryOne<{ id: string }>(
+      "select id from public.assurance_reviews where id = $1::uuid and project_id = $2::uuid limit 1",
+      [reviewId, projectId],
+    ),
     // Reviewable evidence is every project document whose processing allows
     // review, independent of review linkage: a PMO with one needs-review file
     // and no approved baseline can still inspect and decide its observations.
-    fetchObservationEvidenceDocuments(supabase, projectId),
+    fetchObservationEvidenceDocuments(projectId),
   ]);
-  if (linksResult.error) throw new Error(linksResult.error.message);
-  if (reviewResult.error) throw new Error(reviewResult.error.message);
-  if (!reviewResult.data) throw new Error("Assurance review was not found in this project.");
+  if (!reviewRow) throw new Error("Assurance review was not found in this project.");
 
-  const links = (linksResult.data ?? []) as {
-    document_id: string;
-    evidence_role: "baseline" | "current";
-  }[];
   return loadPublishedObservationEvidence(
-    supabase,
     projectId,
     documentRows,
-    new Map(links.map((link) => [link.document_id, link.evidence_role])),
+    new Map(linkRows.map((link) => [link.document_id, link.evidence_role])),
   );
 }
 
@@ -342,17 +331,15 @@ export async function getAssuranceObservationReview(
 export async function getProjectObservationEvidence(
   projectId: string,
 ): Promise<AssuranceObservationReview> {
-  const { supabase } = await requireProjectMembership(projectId);
+  await requireProjectMembership(projectId);
   return loadPublishedObservationEvidence(
-    supabase,
     projectId,
-    await fetchObservationEvidenceDocuments(supabase, projectId),
+    await fetchObservationEvidenceDocuments(projectId),
     new Map(),
   );
 }
 
 async function loadPublishedObservationEvidence(
-  supabase: SupabaseClient,
   projectId: string,
   documentRows: ObservationEvidenceDocumentRow[],
   roleByDocument: Map<string, "baseline" | "current">,
@@ -362,50 +349,48 @@ async function loadPublishedObservationEvidence(
     return { documents: [], observations: [], costObservations: [], decisions: [] };
   }
 
-  const [observationsResult, costResult, coverageResult, decisionsResult, jobDiagnostics] = await Promise.all([
-    supabase
-      .from("assurance_observations")
-      .select(
-        "id, document_id, source_content_hash, parser_version, contract_version, domain, observation_type, observation, observation_fingerprint, evidence_chunk_index, excerpt, page_number, section_label, source_location",
-      )
-      .eq("project_id", projectId)
-      .in("document_id", documentIds)
-      .order("domain")
-      .order("observation_type")
-      .order("evidence_chunk_index")
-      .order("id"),
-    supabase
-      .from("cost_observations")
-      .select(
-        "id, document_id, source_content_hash, parser_version, contract_version, measure, source_value, normalized_amount, currency, scope_level, scope_label, scope_provenance, period_label, as_of_date, evidence_chunk_index, excerpt, page_number, section_label, observation_fingerprint",
-      )
-      .eq("project_id", projectId)
-      .in("document_id", documentIds)
-      .order("measure")
-      .order("evidence_chunk_index")
-      .order("id"),
-    supabase
-      .from("assurance_observation_coverage")
-      .select(
-        "document_id, source_content_hash, parser_version, contract_version, domain, state, total_groups, processed_groups, reason",
-      )
-      .eq("project_id", projectId)
-      .in("document_id", documentIds),
-    supabase
-      .from("assurance_observation_decisions")
-      .select(
-        "target_type, document_id, source_content_hash, parser_version, contract_version, observation_fingerprint, decision, corrected_observation, reason, decided_by, decided_at",
-      )
-      .eq("project_id", projectId)
-      .in("document_id", documentIds)
-      .order("decided_at"),
-    fetchJobDiagnostics(supabase, projectId, documentIds),
+  const [observationRows, costRows, coverageRows, decisionRows, jobDiagnostics] = await Promise.all([
+    query(
+      `select id, document_id, source_content_hash, parser_version, contract_version, domain, observation_type, observation, observation_fingerprint, evidence_chunk_index, excerpt, page_number, section_label, source_location
+         from public.assurance_observations
+        where project_id = $1::uuid and document_id = any($2::uuid[])
+        order by domain, observation_type, evidence_chunk_index, id`,
+      [projectId, documentIds],
+    ),
+    query(
+      `select id, document_id, source_content_hash, parser_version, contract_version, measure, source_value, normalized_amount, currency, scope_level, scope_label, scope_provenance, period_label, as_of_date, evidence_chunk_index, excerpt, page_number, section_label, observation_fingerprint
+         from public.cost_observations
+        where project_id = $1::uuid and document_id = any($2::uuid[])
+        order by measure, evidence_chunk_index, id`,
+      [projectId, documentIds],
+    ),
+    query(
+      `select document_id, source_content_hash, parser_version, contract_version, domain, state, total_groups, processed_groups, reason
+         from public.assurance_observation_coverage
+        where project_id = $1::uuid and document_id = any($2::uuid[])`,
+      [projectId, documentIds],
+    ),
+    query(
+      `select target_type, document_id, source_content_hash, parser_version, contract_version, observation_fingerprint, decision, corrected_observation, reason, decided_by, decided_at
+         from public.assurance_observation_decisions
+        where project_id = $1::uuid and document_id = any($2::uuid[])
+        order by decided_at`,
+      [projectId, documentIds],
+    ),
+    fetchJobDiagnostics(projectId, documentIds),
   ]);
-  if (observationsResult.error) throw new Error(observationsResult.error.message);
-  if (costResult.error) throw new Error(costResult.error.message);
-  if (coverageResult.error) throw new Error(coverageResult.error.message);
-  if (decisionsResult.error) throw new Error(decisionsResult.error.message);
 
+  const coverageData = coverageRows as {
+    document_id: string;
+    source_content_hash: string;
+    parser_version: string;
+    contract_version: string;
+    domain: string;
+    state: string;
+    total_groups: number;
+    processed_groups: number;
+    reason: string | null;
+  }[];
   const versionKey = (row: {
     content_hash: string | null;
     assurance_observation_parser_version: string | null;
@@ -435,17 +420,7 @@ async function loadPublishedObservationEvidence(
         null,
       contentHash: row.content_hash,
       coverage: coverageDomains.map((domain) => {
-        const stored = ((coverageResult.data ?? []) as {
-          document_id: string;
-          source_content_hash: string;
-          parser_version: string;
-          contract_version: string;
-          domain: string;
-          state: string;
-          total_groups: number;
-          processed_groups: number;
-          reason: string | null;
-        }[]).find((coverage) =>
+        const stored = coverageData.find((coverage) =>
           coverage.document_id === row.id &&
           coverage.domain === domain &&
           versionKey({
@@ -473,7 +448,7 @@ async function loadPublishedObservationEvidence(
       }),
     }));
 
-  const observations: ObservationReviewRow[] = ((observationsResult.data ?? []) as {
+  const observations: ObservationReviewRow[] = (observationRows as {
     id: string;
     document_id: string;
     source_content_hash: string;
@@ -504,7 +479,7 @@ async function loadPublishedObservationEvidence(
       sourceLocation: sourceLocationRecord(row.source_location),
     }));
 
-  const costObservations: CostObservationReviewRow[] = ((costResult.data ?? []) as {
+  const costObservations: CostObservationReviewRow[] = (costRows as {
     id: string;
     document_id: string;
     source_content_hash: string;
@@ -559,7 +534,7 @@ async function loadPublishedObservationEvidence(
 
   const observationFingerprints = new Set(observations.map((row) => row.observationFingerprint));
   const costFingerprints = new Set(costObservations.map((row) => row.observationFingerprint));
-  const decisions: ObservationReviewDecisionRow[] = ((decisionsResult.data ?? []) as {
+  const decisions: ObservationReviewDecisionRow[] = (decisionRows as {
     target_type: "assurance" | "cost";
     document_id: string;
     source_content_hash: string;
@@ -620,73 +595,76 @@ type ProgressRagRuleRow = {
 };
 
 export async function getAssuranceWorkspace(projectId: string) {
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
   const [
-    costResult,
-    baselineResult,
-    wbsLabelResult,
-    mappingResult,
-    milestoneMappingResult,
-    riskIdentityResult,
-    riskScaleResult,
-    ragRuleResult,
+    costRows,
+    baselineRows,
+    wbsLabelRows,
+    mappingRows,
+    milestoneMappingRows,
+    riskIdentityRows,
+    riskScaleRows,
+    ragRow,
   ] = await Promise.all([
-    supabase
-      .from("cost_observations")
-      .select(costObservationColumns)
-      .eq("project_id", projectId)
-      .eq("scope_level", "project")
-      .order("as_of_date", { ascending: false, nullsFirst: false }),
-    supabase
-      .from("cost_baselines")
-      .select(costBaselineColumns)
-      .eq("project_id", projectId)
-      .order("effective_date", { ascending: false }),
+    query<CostObservationRow>(
+      `select ${costObservationColumns}
+         from public.cost_observations
+        where project_id = $1::uuid and scope_level = 'project'
+        order by as_of_date desc nulls last`,
+      [projectId],
+    ),
+    query<CostBaselineRow>(
+      `select ${costBaselineColumns}
+         from public.cost_baselines
+        where project_id = $1::uuid
+        order by effective_date desc`,
+      [projectId],
+    ),
     // Distinct WBS source labels captured in evidence, so a reviewer can map
     // differing codes before comparison.
-    supabase
-      .from("cost_observations")
-      .select("scope_label")
-      .eq("project_id", projectId)
-      .eq("scope_level", "wbs")
-      .not("scope_label", "is", null),
-    supabase
-      .from("wbs_mappings")
-      .select(wbsMappingColumns)
-      .eq("project_id", projectId)
-      .order("created_at", { ascending: false }),
-    supabase
-      .from("milestone_mappings")
-      .select(milestoneMappingColumns)
-      .eq("project_id", projectId)
-      .order("created_at", { ascending: false }),
-    supabase
-      .from("risk_identity_mappings")
-      .select(riskMappingColumns)
-      .eq("project_id", projectId)
-      .order("created_at", { ascending: false }),
-    supabase
-      .from("risk_scale_mappings")
-      .select(riskMappingColumns)
-      .eq("project_id", projectId)
-      .order("created_at", { ascending: false }),
-    supabase
-      .from("progress_rag_rules")
-      .select("id, rule_version, thresholds, note, approved_by, approved_at")
-      .eq("project_id", projectId)
-      .eq("state", "active")
-      .maybeSingle(),
+    query<{ scope_label: string | null }>(
+      `select distinct scope_label
+         from public.cost_observations
+        where project_id = $1::uuid and scope_level = 'wbs' and scope_label is not null`,
+      [projectId],
+    ),
+    query<WbsMappingRow>(
+      `select ${wbsMappingColumns}
+         from public.wbs_mappings
+        where project_id = $1::uuid
+        order by created_at desc`,
+      [projectId],
+    ),
+    query<MilestoneMappingRow>(
+      `select ${milestoneMappingColumns}
+         from public.milestone_mappings
+        where project_id = $1::uuid
+        order by created_at desc`,
+      [projectId],
+    ),
+    query<RiskMappingRow>(
+      `select ${riskMappingColumns}
+         from public.risk_identity_mappings
+        where project_id = $1::uuid
+        order by created_at desc`,
+      [projectId],
+    ),
+    query<RiskMappingRow>(
+      `select ${riskMappingColumns}
+         from public.risk_scale_mappings
+        where project_id = $1::uuid
+        order by created_at desc`,
+      [projectId],
+    ),
+    queryOne<ProgressRagRuleRow>(
+      `select id, rule_version, thresholds, note, approved_by, approved_at
+         from public.progress_rag_rules
+        where project_id = $1::uuid and state = 'active'
+        limit 1`,
+      [projectId],
+    ),
   ]);
-  if (costResult.error) throw new Error(costResult.error.message);
-  if (baselineResult.error) throw new Error(baselineResult.error.message);
-  if (wbsLabelResult.error) throw new Error(wbsLabelResult.error.message);
-  if (mappingResult.error) throw new Error(mappingResult.error.message);
-  if (milestoneMappingResult.error) throw new Error(milestoneMappingResult.error.message);
-  if (riskIdentityResult.error) throw new Error(riskIdentityResult.error.message);
-  if (riskScaleResult.error) throw new Error(riskScaleResult.error.message);
-  if (ragRuleResult.error) throw new Error(ragRuleResult.error.message);
 
-  const ragRow = (ragRuleResult.data ?? null) as ProgressRagRuleRow | null;
   const amberThreshold = Number(ragRow?.thresholds?.amber_below_pp);
   const redThreshold = Number(ragRow?.thresholds?.red_below_pp);
   const activeProgressRagRule: ActiveProgressRagRule | null =
@@ -702,84 +680,96 @@ export async function getAssuranceWorkspace(projectId: string) {
         }
       : null;
 
-  const costObservations = ((costResult.data ?? []) as CostObservationRow[]).map(
-    mapCostObservationRow,
-  );
-  const costBaselines = ((baselineResult.data ?? []) as CostBaselineRow[]).map(
-    mapCostBaselineRow,
-  );
+  const costObservations = costRows.map(mapCostObservationRow);
+  const costBaselines = baselineRows.map(mapCostBaselineRow);
   const wbsScopeLabels = [
     ...new Set(
-      ((wbsLabelResult.data ?? []) as { scope_label: string | null }[])
+      wbsLabelRows
         .map((row) => row.scope_label)
         .filter((label): label is string => Boolean(label)),
     ),
   ].sort((first, second) => first.localeCompare(second));
-  const wbsMappings: WbsMapping[] = ((mappingResult.data ?? []) as WbsMappingRow[]).map(
-    mapWbsMappingRow,
-  );
-  const milestoneMappings: MilestoneMapping[] = (
-    (milestoneMappingResult.data ?? []) as MilestoneMappingRow[]
-  ).map(mapMilestoneMappingRow);
-  const riskIdentityMappings: RiskMapping[] = (
-    (riskIdentityResult.data ?? []) as RiskMappingRow[]
-  ).map(mapRiskMappingRow);
-  const riskScaleMappings: RiskMapping[] = (
-    (riskScaleResult.data ?? []) as RiskMappingRow[]
-  ).map(mapRiskMappingRow);
-  const [documentsResult, reviewsResult] = await Promise.all([
-    supabase
-      .from("documents")
-      .select(
-        "id, title, file_name, document_type, document_type_hint, suggested_document_type, confirmed_document_type, document_date, document_date_hint, suggested_document_date, confirmed_document_date, processing_status, processing_error, content_hash, assurance_observation_parser_version, assurance_observation_contract_version, evidence_role, suggested_evidence_role, confirmed_evidence_role, classification_confidence, classification_reason, detected_reporting_period, reporting_period_hint, confirmed_reporting_period, workstream_hint, suggested_workstream, workstream, confirmed_workstream",
-      )
-      .eq("project_id", projectId)
-      .order("document_date", { ascending: false, nullsFirst: false })
-      .order("created_at", { ascending: false }),
-    supabase
-      .from("assurance_reviews")
-      .select(
-        "id, reporting_period, cutoff_precision, title, status, current_step, analysis_error, analysis_metadata",
-      )
-      .eq("project_id", projectId)
-      .order("reporting_period", { ascending: false }),
+  const wbsMappings: WbsMapping[] = mappingRows.map(mapWbsMappingRow);
+  const milestoneMappings: MilestoneMapping[] = milestoneMappingRows.map(mapMilestoneMappingRow);
+  const riskIdentityMappings: RiskMapping[] = riskIdentityRows.map(mapRiskMappingRow);
+  const riskScaleMappings: RiskMapping[] = riskScaleRows.map(mapRiskMappingRow);
+  const [documentRows, reviewRowsRaw] = await Promise.all([
+    query<DocumentMetadataValues & {
+      id: string;
+      title: string;
+      file_name: string;
+      processing_status: ProcessingStatus;
+      processing_error: string | null;
+      content_hash: string | null;
+      assurance_observation_parser_version: string | null;
+      assurance_observation_contract_version: string | null;
+      classification_confidence: number | null;
+      classification_reason: string | null;
+      document_date: string | null;
+      document_date_hint: string | null;
+      suggested_document_date: string | null;
+      confirmed_document_date: string | null;
+      detected_reporting_period: string | null;
+      reporting_period_hint: string | null;
+      confirmed_reporting_period: string | null;
+      workstream_hint: string | null;
+      suggested_workstream: string | null;
+      workstream: string | null;
+      confirmed_workstream: string | null;
+    }>(
+      `select id, title, file_name, document_type, document_type_hint, suggested_document_type, confirmed_document_type, document_date::text as document_date, document_date_hint::text as document_date_hint, suggested_document_date::text as suggested_document_date, confirmed_document_date::text as confirmed_document_date, processing_status, processing_error, content_hash, assurance_observation_parser_version, assurance_observation_contract_version, evidence_role, suggested_evidence_role, confirmed_evidence_role, classification_confidence, classification_reason, detected_reporting_period::text as detected_reporting_period, reporting_period_hint::text as reporting_period_hint, confirmed_reporting_period::text as confirmed_reporting_period, workstream_hint, suggested_workstream, workstream, confirmed_workstream
+         from public.documents
+        where project_id = $1::uuid
+        order by document_date desc nulls last, created_at desc`,
+      [projectId],
+    ),
+    query<ReviewRow>(
+      `select id, reporting_period::text as reporting_period, cutoff_precision, title, status, current_step, analysis_error, analysis_metadata
+         from public.assurance_reviews
+        where project_id = $1::uuid
+        order by reporting_period desc`,
+      [projectId],
+    ),
   ]);
 
-  if (documentsResult.error) throw new Error(documentsResult.error.message);
-  if (reviewsResult.error) throw new Error(reviewsResult.error.message);
+  const reviewRows = reviewRowsRaw as ReviewRow[];
 
   // Authoritative currentness per review from the DB (no client fingerprint
   // reimplementation). Fail closed: an RPC error or missing function marks
   // every review as not current so stale verdicts never render as current.
   const currentByReview = new Map<string, boolean>();
-  const reviewIdsForCurrentness =
-    ((reviewsResult.data ?? []) as { id: string }[]).map((row) => row.id);
+  const reviewIdsForCurrentness = reviewRows.map((row) => row.id);
   if (reviewIdsForCurrentness.length > 0) {
     const currentnessResults = await Promise.all(reviewIdsForCurrentness.map(async (id) => {
-      const { data, error } = await supabase.rpc("get_assurance_analysis_state", {
-        p_project_id: projectId,
-        p_review_id: id,
-      });
-      const current = !error &&
-        typeof data === "object" &&
-        data !== null &&
-        "current" in data &&
-        data.current === true;
-      return [id, current] as const;
+      try {
+        const data = await callRpc<{ current?: unknown } | null>(
+          "get_assurance_analysis_state",
+          [projectId, id],
+        );
+        const current = typeof data === "object" && data !== null && data.current === true;
+        return [id, current] as const;
+      } catch {
+        return [id, false] as const;
+      }
     }));
     for (const [id, current] of currentnessResults) currentByReview.set(id, current);
   }
-  const needsReviewDocuments = (documentsResult.data ?? []).filter(
+  const needsReviewDocuments = documentRows.filter(
     (row) => row.processing_status === "needs_review",
   );
   let currentCoverageDocumentIds = new Set<string>();
   if (needsReviewDocuments.length) {
-    const { data: coverageRows, error: coverageError } = await supabase
-      .from("assurance_observation_coverage")
-      .select("document_id, source_content_hash, parser_version, contract_version")
-      .eq("project_id", projectId)
-      .in("document_id", needsReviewDocuments.map((document) => document.id));
-    if (coverageError) throw new Error(coverageError.message);
+    const coverageRows = await query<{
+      document_id: string;
+      source_content_hash: string;
+      parser_version: string;
+      contract_version: string;
+    }>(
+      `select document_id, source_content_hash, parser_version, contract_version
+         from public.assurance_observation_coverage
+        where project_id = $1::uuid and document_id = any($2::uuid[])`,
+      [projectId, needsReviewDocuments.map((document) => document.id)],
+    );
     const versions = new Map(needsReviewDocuments.map((document) => [
       document.id,
       JSON.stringify([
@@ -788,7 +778,7 @@ export async function getAssuranceWorkspace(projectId: string) {
         document.assurance_observation_contract_version,
       ]),
     ]));
-    currentCoverageDocumentIds = new Set((coverageRows ?? []).flatMap((coverage) =>
+    currentCoverageDocumentIds = new Set(coverageRows.flatMap((coverage) =>
       versions.get(coverage.document_id) === JSON.stringify([
         coverage.source_content_hash,
         coverage.parser_version,
@@ -798,11 +788,10 @@ export async function getAssuranceWorkspace(projectId: string) {
   }
 
   const jobDiagnostics = await fetchJobDiagnostics(
-    supabase,
     projectId,
-    (documentsResult.data ?? []).map((row) => row.id),
+    documentRows.map((row) => row.id),
   );
-  const documents: AssuranceDocument[] = (documentsResult.data ?? []).map(
+  const documents: AssuranceDocument[] = documentRows.map(
     (row) => {
       const effective = resolveDocumentMetadata(row);
       return {
@@ -836,7 +825,6 @@ export async function getAssuranceWorkspace(projectId: string) {
     },
   );
 
-  const reviewRows = (reviewsResult.data ?? []) as ReviewRow[];
   if (reviewRows.length === 0) {
     return {
       membership,
@@ -855,34 +843,32 @@ export async function getAssuranceWorkspace(projectId: string) {
   }
 
   const reviewIds = reviewRows.map((row) => row.id);
-  const [linksResult, findingsResult, actionsResult] = await Promise.all([
-    supabase
-      .from("assurance_review_documents")
-      .select("review_id, document_id, evidence_role")
-      .in("review_id", reviewIds),
-    supabase
-      .from("assurance_findings")
-      .select(
-        "id, review_id, domain, condition, severity, headline, explanation, baseline_value, current_value, variance, required_evidence, source_excerpts, confidence, confirmation_state, correction, correction_reason, corrected_at",
-      )
-      .in("review_id", reviewIds)
-      .order("domain"),
-    supabase
-      .from("assurance_actions")
-      .select(
-        "id, review_id, finding_id, title, owner_name, due_date, priority, status",
-      )
-      .in("review_id", reviewIds)
-      .order("priority", { ascending: false }),
+  const [linkRows, findingRows, actionRows] = await Promise.all([
+    query<{ review_id: string; document_id: string; evidence_role: string }>(
+      `select review_id, document_id, evidence_role
+         from public.assurance_review_documents
+        where review_id = any($1::uuid[])`,
+      [reviewIds],
+    ),
+    query(
+      `select id, review_id, domain, condition, severity, headline, explanation, baseline_value, current_value, variance, required_evidence, source_excerpts, confidence, confirmation_state, correction, correction_reason, corrected_at
+         from public.assurance_findings
+        where review_id = any($1::uuid[])
+        order by domain`,
+      [reviewIds],
+    ),
+    query(
+      `select id, review_id, finding_id, title, owner_name, due_date, priority, status
+         from public.assurance_actions
+        where review_id = any($1::uuid[])
+        order by priority desc`,
+      [reviewIds],
+    ),
   ]);
 
-  if (linksResult.error) throw new Error(linksResult.error.message);
-  if (findingsResult.error) throw new Error(findingsResult.error.message);
-  if (actionsResult.error) throw new Error(actionsResult.error.message);
-
-  const links = (linksResult.data ?? []) as DocumentLinkRow[];
-  const findings = (findingsResult.data ?? []) as FindingRow[];
-  const actions = (actionsResult.data ?? []) as ActionRow[];
+  const links = linkRows as DocumentLinkRow[];
+  const findings = findingRows as FindingRow[];
+  const actions = actionRows as ActionRow[];
   const reviews = reviewRows.map((row): AssuranceReview => ({
     id: row.id,
     isAnalysisCurrent: currentByReview.get(row.id) ?? false,

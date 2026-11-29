@@ -239,23 +239,39 @@ test("an unknown stored coverage state fails closed to a gap", () => {
 
 // --- project-scoped query seam --------------------------------------------
 
-function fakeSupabase(tables) {
+// The migrated queries scope every read inside the SQL (project_id = $n,
+// document_id = any($n)). The pool mock applies the same predicates so the
+// foreign-project rows prove the scoping still holds end to end.
+function poolFromTables(tables) {
+  const tableOf = (sql) => /from public\.(\w+)/.exec(sql)?.[1] ?? sql;
+  const paramIndex = (sql, column) => {
+    for (const marker of [`${column} = $`, `${column} = any($`]) {
+      const at = sql.indexOf(marker);
+      if (at >= 0) {
+        const digits = sql.slice(at + marker.length).match(/^\d+/);
+        if (digits) return Number(digits[0]) - 1;
+      }
+    }
+    return null;
+  };
+  const read = (sql, params = []) => {
+    const rows = tables[tableOf(sql)] ?? [];
+    const projectIdAt = paramIndex(sql, "project_id");
+    const documentIdAt = paramIndex(sql, "document_id");
+    const statusAt = paramIndex(sql, "processing_status");
+    return rows.filter((row) => {
+      if (projectIdAt !== null && row.project_id !== params[projectIdAt]) return false;
+      if (documentIdAt !== null && !(params[documentIdAt] ?? []).includes(row.document_id)) return false;
+      if (statusAt !== null && !(params[statusAt] ?? []).includes(row.processing_status)) return false;
+      return true;
+    });
+  };
   return {
-    from(table) {
-      const filters = [];
-      const query = {
-        select() { return query; },
-        eq(key, value) { filters.push(["eq", key, value]); return query; },
-        in(key, value) { filters.push(["in", key, value]); return query; },
-        order() { return query; },
-        then(resolve, reject) {
-          const rows = (tables[table] ?? []).filter((row) => filters.every(([kind, key, value]) =>
-            kind === "eq" ? row[key] === value : value.includes(row[key])));
-          return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
-        },
-      };
-      return query;
-    },
+    async query(sql, params) { return read(sql, params); },
+    async queryOne(sql, params) { return read(sql, params)[0] ?? null; },
+    async callRpc() { return null; },
+    async callRpcRows() { return []; },
+    async withTransaction(fn) { return fn({ query: async () => ({ rows: [] }) }); },
   };
 }
 
@@ -351,14 +367,14 @@ test("project observation evidence needs no review, is project-scoped and versio
     document_id: "foreign-document",
     project_id: "p2",
   });
-  const supabase = fakeSupabase(tables);
+  const pool = poolFromTables(tables);
   const queries = load("src/features/assurance/lib/queries.ts", {
     "@/features/projects/lib/queries": {
       requireProjectMembership: async () => ({
-        supabase,
         membership: { projectId: "p1", projectName: "Project", role: "pmo" },
       }),
     },
+    "@/lib/db/pool": pool,
     "@/features/documents/lib/metadata": {
       resolveDocumentMetadata: () => ({
         documentType: "unknown",

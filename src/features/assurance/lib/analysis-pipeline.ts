@@ -4,9 +4,9 @@
  * evaluators and comparison rules as a manual review. Nothing here calls a
  * provider, writes to the database, or depends on a request context: every
  * function is a pure transformation over a versioned source snapshot (plus the
- * small Supabase reads the mapping/baseline lookups need).
+ * small pg reads the mapping/baseline lookups need).
  */
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { query, queryOne } from "@/lib/db/pool";
 
 import {
   dateDifferenceDays,
@@ -204,34 +204,33 @@ export type ProgressRagRuleSnapshot = {
  * the selected current evidence.
  */
 export async function buildProjectBudgetFinding(
-  supabase: SupabaseClient,
   projectId: string,
   asOf: string,
   currentObservationRows: CostObservationRow[],
   baselineObservationRows: CostObservationRow[] = [],
 ): Promise<EvaluatedFinding> {
-  const { data, error } = await supabase
-    .from("cost_baselines")
-    .select(costBaselineColumns)
-    .eq("project_id", projectId)
-    .in("state", ["accepted", "superseded"]);
-  if (error) throw new Error(error.message);
+  const baselineRows = await query<CostBaselineRow>(
+    `select ${costBaselineColumns}
+       from public.cost_baselines
+      where project_id = $1::uuid and state = any($2::text[])`,
+    [projectId, ["accepted", "superseded"]],
+  );
 
-  const baselines = ((data ?? []) as CostBaselineRow[]).map(mapCostBaselineRow);
+  const baselines = baselineRows.map(mapCostBaselineRow);
   const observations = currentObservationRows.map(mapCostObservationRow);
   let baseline = selectAcceptedCostBaseline(baselines, { scopeLevel: "project", asOf });
 
   let baselineObservation = null;
   if (baseline?.observationId) {
-    const { data: observation, error: observationError } = await supabase
-      .from("cost_observations")
-      .select(costObservationColumns)
-      .eq("project_id", projectId)
-      .eq("id", baseline.observationId)
-      .maybeSingle();
-    if (observationError) throw new Error(observationError.message);
+    const observation = await queryOne<CostObservationRow>(
+      `select ${costObservationColumns}
+         from public.cost_observations
+        where project_id = $1::uuid and id = $2::uuid
+        limit 1`,
+      [projectId, baseline.observationId],
+    );
     baselineObservation = observation
-      ? mapCostObservationRow(observation as CostObservationRow)
+      ? mapCostObservationRow(observation)
       : null;
   }
 
@@ -268,32 +267,30 @@ export async function buildProjectBudgetFinding(
  * mappings; identical labels match directly.
  */
 export async function buildWbsComparison(
-  supabase: SupabaseClient,
   projectId: string,
   asOf: string,
   baselineObservationRows: CostObservationRow[],
   currentObservationRows: CostObservationRow[],
 ): Promise<WbsComparisonResult> {
-  const [baselineResult, mappingResult] = await Promise.all([
-    supabase
-      .from("cost_baselines")
-      .select(costBaselineColumns)
-      .eq("project_id", projectId)
-      .eq("scope_level", "wbs")
-      .in("state", ["accepted", "superseded"]),
-    supabase
-      .from("wbs_mappings")
-      .select(wbsMappingColumns)
-      .eq("project_id", projectId)
-      .eq("state", "accepted"),
+  const [baselineRows, mappingRows] = await Promise.all([
+    query<CostBaselineRow>(
+      `select ${costBaselineColumns}
+         from public.cost_baselines
+        where project_id = $1::uuid and scope_level = 'wbs' and state = any($2::text[])`,
+      [projectId, ["accepted", "superseded"]],
+    ),
+    query<WbsMappingRow>(
+      `select ${wbsMappingColumns}
+         from public.wbs_mappings
+        where project_id = $1::uuid and state = 'accepted'`,
+      [projectId],
+    ),
   ]);
-  if (baselineResult.error) throw new Error(baselineResult.error.message);
-  if (mappingResult.error) throw new Error(mappingResult.error.message);
 
   const baselineObservations = baselineObservationRows.map(mapCostObservationRow);
   const currentObservations = currentObservationRows.map(mapCostObservationRow);
-  const baselines = ((baselineResult.data ?? []) as CostBaselineRow[]).map(mapCostBaselineRow);
-  const mappings = ((mappingResult.data ?? []) as WbsMappingRow[]).map(mapWbsMappingRow);
+  const baselines = baselineRows.map(mapCostBaselineRow);
+  const mappings = mappingRows.map(mapWbsMappingRow);
   const findings = buildWbsBudgetFindings({
     observations: currentObservations,
     baselineObservations: [...baselineObservations, ...currentObservations],
@@ -318,31 +315,28 @@ export async function buildWbsComparison(
  * is canonicalized through the existing accepted WBS mappings.
  */
 export async function buildScheduleComparison(
-  supabase: SupabaseClient,
   projectId: string,
   cutoffDate: string,
   extraction: ReviewExtraction,
   ragRule: ProgressRagRuleSnapshot,
 ): Promise<ScheduleComparisonResult> {
-  const [milestoneMappingResult, wbsMappingResult] = await Promise.all([
-    supabase
-      .from("milestone_mappings")
-      .select(milestoneMappingColumns)
-      .eq("project_id", projectId)
-      .eq("state", "accepted"),
-    supabase
-      .from("wbs_mappings")
-      .select(wbsMappingColumns)
-      .eq("project_id", projectId)
-      .eq("state", "accepted"),
+  const [milestoneMappingRows, wbsMappingRows] = await Promise.all([
+    query<MilestoneMappingRow>(
+      `select ${milestoneMappingColumns}
+         from public.milestone_mappings
+        where project_id = $1::uuid and state = 'accepted'`,
+      [projectId],
+    ),
+    query<WbsMappingRow>(
+      `select ${wbsMappingColumns}
+         from public.wbs_mappings
+        where project_id = $1::uuid and state = 'accepted'`,
+      [projectId],
+    ),
   ]);
-  if (milestoneMappingResult.error) throw new Error(milestoneMappingResult.error.message);
-  if (wbsMappingResult.error) throw new Error(wbsMappingResult.error.message);
 
-  const milestoneMappings = ((milestoneMappingResult.data ?? []) as MilestoneMappingRow[]).map(
-    mapMilestoneMappingRow,
-  );
-  const wbsMappings = ((wbsMappingResult.data ?? []) as WbsMappingRow[]).map(mapWbsMappingRow);
+  const milestoneMappings = milestoneMappingRows.map(mapMilestoneMappingRow);
+  const wbsMappings = wbsMappingRows.map(mapWbsMappingRow);
 
   // An approved project rule always wins. Without one the computed statuses
   // use the documented system default thresholds, but `progress_rag_rule`

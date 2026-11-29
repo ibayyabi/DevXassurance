@@ -32,6 +32,7 @@ import {
 } from "@/features/assurance/lib/review-period";
 import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canApproveAssuranceBaseline, canManageProject } from "@/features/projects/lib/roles";
+import { callRpc, queryOne } from "@/lib/db/pool";
 
 type AssuranceAnalysisClaim = {
   attempt_id: string;
@@ -52,29 +53,25 @@ export async function createAssuranceReview(formData: FormData): Promise<void> {
     throw new Error("Choose a valid reporting date.");
   }
 
-  const { supabase, user, membership } =
+  const { user, membership } =
     await requireProjectMembership(projectId);
   assertCanManage(membership.role);
 
   const reportingPeriod = reportingDate;
   const title = `${formatReportingPeriod(reportingPeriod)} Assurance Review`;
-  const { data: existing } = await supabase
-    .from("assurance_reviews")
-    .select("id")
-    .eq("project_id", projectId)
-    .eq("reporting_period", reportingPeriod)
-    .maybeSingle();
+  const existing = await queryOne<{ id: string }>(
+    "select id from public.assurance_reviews where project_id = $1::uuid and reporting_period = $2::date limit 1",
+    [projectId, reportingPeriod],
+  );
 
   if (!existing) {
-    const { error } = await supabase.from("assurance_reviews").insert({
-      project_id: projectId,
-      reporting_period: reportingPeriod,
-      cutoff_precision: "date",
-      title,
-      created_by: user.id,
-    });
-
-    if (error) throw new Error(error.message);
+    await queryOne(
+      `insert into public.assurance_reviews
+         (project_id, reporting_period, cutoff_precision, title, created_by)
+       values ($1::uuid, $2::date, 'date', $3, $4::uuid)
+       returning id`,
+      [projectId, reportingPeriod, title, user.id],
+    );
   }
 
   revalidateAssurance(projectId);
@@ -98,15 +95,15 @@ export async function saveReviewEvidence(formData: FormData): Promise<void> {
     throw new Error("One document cannot be both baseline and current evidence.");
   }
 
-  const { supabase, membership } =
+  const { user, membership } =
     await requireProjectMembership(projectId);
   assertCanManage(membership.role);
 
-  const { error } = await supabase.rpc("save_assurance_evidence", {
-    p_project_id: projectId, p_review_id: reviewId,
-    p_baseline_ids: baselineIds, p_current_ids: currentIds,
-  });
-  if (error) throw new Error(error.message);
+  await callRpc(
+    "save_assurance_evidence",
+    [projectId, reviewId, baselineIds, currentIds],
+    { actorId: user.id },
+  );
 
   revalidateAssurance(projectId);
 }
@@ -116,13 +113,13 @@ export async function runAssuranceAnalysis(formData: FormData): Promise<void> {
   const reviewId = String(formData.get("reviewId") ?? "");
   if (!projectId || !reviewId) throw new Error("Assurance review is required.");
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   assertCanManage(membership.role);
-  const { data, error } = await supabase.rpc("claim_assurance_analysis", {
-    p_project_id: projectId, p_review_id: reviewId,
-  });
-  if (error) throw new Error(error.message);
-  const claim = data as AssuranceAnalysisClaim | null;
+  const claim = await callRpc<AssuranceAnalysisClaim | null>(
+    "claim_assurance_analysis",
+    [projectId, reviewId],
+    { actorId: user.id },
+  );
   if (!claim?.attempt_id || !Array.isArray(claim.sources)) {
     throw new Error("Analysis claim did not return its versioned source snapshot.");
   }
@@ -132,13 +129,13 @@ export async function runAssuranceAnalysis(formData: FormData): Promise<void> {
     const priorSnapshot = claim.prior_risk_snapshot;
     const reportingPeriod = priorSnapshot?.current_cutoff;
     if (!reportingPeriod || !validRiskCutoff(reportingPeriod)) {
-      await setAnalysisFailure(supabase, projectId, reviewId, attemptId,
+      await setAnalysisFailure(projectId, reviewId, attemptId,
         "The review cut-off is not provable. Set a valid reporting cut-off and run analysis again.");
       return;
     }
 
     if (!sources.length) {
-      await setAnalysisFailure(supabase, projectId, reviewId, attemptId,
+      await setAnalysisFailure(projectId, reviewId, attemptId,
         "Selected evidence has no versioned source observations.");
       return;
     }
@@ -154,13 +151,13 @@ export async function runAssuranceAnalysis(formData: FormData): Promise<void> {
       decisions, sources, currentCostObservations, baselineCostObservations,
     );
     const budgetFinding = await buildProjectBudgetFinding(
-      supabase, projectId, reportingPeriod, costDecisions.current, costDecisions.baseline,
+      projectId, reportingPeriod, costDecisions.current, costDecisions.baseline,
     );
     const wbs = await buildWbsComparison(
-      supabase, projectId, reportingPeriod, costDecisions.baseline, costDecisions.current,
+      projectId, reportingPeriod, costDecisions.baseline, costDecisions.current,
     );
     const schedule = await buildScheduleComparison(
-      supabase, projectId, reportingPeriod, reviewData.extraction, claim.progress_rag_rule ?? null,
+      projectId, reportingPeriod, reviewData.extraction, claim.progress_rag_rule ?? null,
     );
     const risk = buildRiskSnapshotComparison(
       claim.risk_mappings, reviewData.extraction, previousRisk, currentRiskCoverageComplete,
@@ -177,15 +174,15 @@ export async function runAssuranceAnalysis(formData: FormData): Promise<void> {
       decisions,
       sources,
     );
-    const { data: published, error: publicationError } = await supabase.rpc(
+    const published = await callRpc<unknown>(
       "finish_assurance_analysis_with_decision_fingerprint",
-      {
-        p_project_id: projectId,
-        p_review_id: reviewId,
-        p_attempt_id: attemptId,
-        p_findings: findings,
-        p_actions: buildActionRows(findings),
-        p_metadata: {
+      [
+        projectId,
+        reviewId,
+        attemptId,
+        findings,
+        buildActionRows(findings),
+        {
           source_versions: sources.map((source) => ({
             document_id: source.document_id,
             role: source.role,
@@ -234,7 +231,7 @@ export async function runAssuranceAnalysis(formData: FormData): Promise<void> {
             previousGapReason: previousRisk.gapReason,
           },
         },
-        p_result_metadata: {
+        {
           wbs_budget_findings: wbs.findings,
           wbs_scope_candidates: wbs.scopeCandidates,
           schedule_milestone_comparisons: schedule.comparisons,
@@ -249,14 +246,14 @@ export async function runAssuranceAnalysis(formData: FormData): Promise<void> {
           risk_source_ids: risk.sourceIds,
           risk_source_scales: risk.sourceScales,
         },
-      },
+      ],
+      { actorId: user.id },
     );
-    if (publicationError) throw new Error(publicationError.message);
     if (!published) {
       throw new Error("Analysis was not published: evidence or attempt ownership changed. Run analysis again.");
     }
   } catch (error) {
-    await setAnalysisFailure(supabase, projectId, reviewId, attemptId,
+    await setAnalysisFailure(projectId, reviewId, attemptId,
       error instanceof Error ? error.message : "Assurance analysis failed.");
     throw error;
   }
@@ -270,18 +267,15 @@ export async function confirmAssuranceFinding(formData: FormData): Promise<void>
   const findingId = String(formData.get("findingId") ?? "");
   if (!projectId || !reviewId || !findingId) return;
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
   assertCanManage(membership.role);
-  const { error } = await supabase
-    .from("assurance_findings")
-    .update({
-      confirmation_state: "user_confirmed",
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", findingId)
-    .eq("review_id", reviewId)
-    .eq("project_id", projectId);
-  if (error) throw new Error(error.message);
+  await queryOne(
+    `update public.assurance_findings
+        set confirmation_state = 'user_confirmed', updated_at = now()
+      where id = $1::uuid and review_id = $2::uuid and project_id = $3::uuid
+      returning id`,
+    [findingId, reviewId, projectId],
+  );
   revalidateAssurance(projectId);
 }
 
@@ -301,16 +295,14 @@ export async function approveCostBaseline(formData: FormData): Promise<void> {
     throw new Error("Enter the baseline effective date as YYYY-MM-DD.");
   }
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   assertCanApproveBaseline(membership.role);
 
-  const { error } = await supabase.rpc("accept_cost_baseline", {
-    p_project_id: projectId,
-    p_observation_id: observationId,
-    p_effective_date: effectiveDate,
-    p_note: note || null,
-  });
-  if (error) throw new Error(error.message);
+  await callRpc(
+    "accept_cost_baseline",
+    [projectId, observationId, effectiveDate, note || null],
+    { actorId: user.id },
+  );
 
   revalidateAssurance(projectId);
 }
@@ -334,19 +326,7 @@ export async function acceptWbsMapping(formData: FormData): Promise<void> {
     throw new Error("A label mapped to itself is not a mapping; identical labels already match.");
   }
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
-  assertCanApproveBaseline(membership.role);
-
-  const { data: mappingId, error } = await supabase.rpc("replace_assurance_mapping", {
-    p_project_id: projectId,
-    p_mapping_kind: "wbs",
-    p_source_label: sourceLabel,
-    p_canonical_label: canonicalLabel,
-    p_note: note || null,
-  });
-  if (error) throw new Error(error.message);
-  if (!mappingId) throw new Error("The mapping could not be saved.");
-
+  await acceptMapping(projectId, "wbs", sourceLabel, canonicalLabel, note);
   revalidateAssurance(projectId);
 }
 
@@ -359,17 +339,7 @@ export async function removeWbsMapping(formData: FormData): Promise<void> {
   const mappingId = String(formData.get("mappingId") ?? "");
   if (!projectId || !mappingId) throw new Error("Choose a mapping to remove.");
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
-  assertCanApproveBaseline(membership.role);
-
-  const { data: removed, error } = await supabase.rpc("remove_assurance_mapping", {
-    p_project_id: projectId,
-    p_mapping_kind: "wbs",
-    p_mapping_id: mappingId,
-  });
-  if (error) throw new Error(error.message);
-  if (removed === false) return;
-
+  await removeMapping(projectId, "wbs", mappingId);
   revalidateAssurance(projectId);
 }
 
@@ -391,19 +361,7 @@ export async function acceptMilestoneMapping(formData: FormData): Promise<void> 
     throw new Error("A label mapped to itself is not a mapping; identical labels already match.");
   }
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
-  assertCanApproveBaseline(membership.role);
-
-  const { data: mappingId, error } = await supabase.rpc("replace_assurance_mapping", {
-    p_project_id: projectId,
-    p_mapping_kind: "milestone",
-    p_source_label: sourceLabel,
-    p_canonical_label: canonicalLabel,
-    p_note: note || null,
-  });
-  if (error) throw new Error(error.message);
-  if (!mappingId) throw new Error("The mapping could not be saved.");
-
+  await acceptMapping(projectId, "milestone", sourceLabel, canonicalLabel, note);
   revalidateAssurance(projectId);
 }
 
@@ -416,22 +374,51 @@ export async function removeMilestoneMapping(formData: FormData): Promise<void> 
   const mappingId = String(formData.get("mappingId") ?? "");
   if (!projectId || !mappingId) throw new Error("Choose a mapping to remove.");
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
-  assertCanApproveBaseline(membership.role);
-
-  const { data: removed, error } = await supabase.rpc("remove_assurance_mapping", {
-    p_project_id: projectId,
-    p_mapping_kind: "milestone",
-    p_mapping_id: mappingId,
-  });
-  if (error) throw new Error(error.message);
-  if (removed === false) return;
-
+  await removeMapping(projectId, "milestone", mappingId);
   revalidateAssurance(projectId);
 }
 
+async function acceptMapping(
+  projectId: string,
+  mappingKind: "wbs" | "milestone" | "risk_identity" | "risk_scale",
+  sourceLabel: string,
+  canonicalLabel: string,
+  note: string,
+): Promise<void> {
+  const { user, membership } = await requireProjectMembership(projectId);
+  assertCanApproveBaseline(membership.role);
+
+  // One accepted canonical target per source label: the RPC supersedes any
+  // prior mapping and inserts the replacement in one transaction, invalidating
+  // affected analyses on the same commit.
+  const mappingId = await callRpc<string | null>(
+    "replace_assurance_mapping",
+    [projectId, mappingKind, sourceLabel, canonicalLabel, note || null],
+    { actorId: user.id },
+  );
+  if (!mappingId) throw new Error("The mapping could not be saved.");
+}
+
+async function removeMapping(
+  projectId: string,
+  mappingKind: "wbs" | "milestone" | "risk_identity" | "risk_scale",
+  mappingId: string,
+): Promise<void> {
+  const { user, membership } = await requireProjectMembership(projectId);
+  assertCanApproveBaseline(membership.role);
+
+  // Supersede rather than delete: the mapping history and its attribution stay,
+  // and analyses built on it are invalidated on the same commit.
+  const removed = await callRpc<boolean | null>(
+    "remove_assurance_mapping",
+    [projectId, mappingKind, mappingId],
+    { actorId: user.id },
+  );
+  if (removed === false) return;
+}
+
 async function acceptRiskMapping(
-  table: "risk_identity_mappings" | "risk_scale_mappings",
+  mappingKind: "risk_identity" | "risk_scale",
   formData: FormData,
 ): Promise<void> {
   const projectId = String(formData.get("projectId") ?? "");
@@ -446,48 +433,19 @@ async function acceptRiskMapping(
     throw new Error("A label mapped to itself is not a mapping; identical labels already match.");
   }
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
-  assertCanApproveBaseline(membership.role);
-
-  // One accepted canonical target per source label: the RPC supersedes any
-  // prior mapping and inserts the replacement in one transaction, invalidating
-  // affected analyses on the same commit.
-  const mappingKind = table === "risk_identity_mappings" ? "risk_identity" : "risk_scale";
-  const { data: mappingId, error } = await supabase.rpc("replace_assurance_mapping", {
-    p_project_id: projectId,
-    p_mapping_kind: mappingKind,
-    p_source_label: sourceLabel,
-    p_canonical_label: canonicalLabel,
-    p_note: note || null,
-  });
-  if (error) throw new Error(error.message);
-  if (!mappingId) throw new Error("The mapping could not be saved.");
-
+  await acceptMapping(projectId, mappingKind, sourceLabel, canonicalLabel, note);
   revalidateAssurance(projectId);
 }
 
 async function removeRiskMapping(
-  table: "risk_identity_mappings" | "risk_scale_mappings",
+  mappingKind: "risk_identity" | "risk_scale",
   formData: FormData,
 ): Promise<void> {
   const projectId = String(formData.get("projectId") ?? "");
   const mappingId = String(formData.get("mappingId") ?? "");
   if (!projectId || !mappingId) throw new Error("Choose a mapping to remove.");
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
-  assertCanApproveBaseline(membership.role);
-
-  // Supersede rather than delete: the mapping history and its attribution stay,
-  // and analyses built on it are invalidated on the same commit.
-  const mappingKind = table === "risk_identity_mappings" ? "risk_identity" : "risk_scale";
-  const { data: removed, error } = await supabase.rpc("remove_assurance_mapping", {
-    p_project_id: projectId,
-    p_mapping_kind: mappingKind,
-    p_mapping_id: mappingId,
-  });
-  if (error) throw new Error(error.message);
-  if (removed === false) return;
-
+  await removeMapping(projectId, mappingKind, mappingId);
   revalidateAssurance(projectId);
 }
 
@@ -497,11 +455,11 @@ async function removeRiskMapping(
  * group them; identical IDs already match directly. A name alone never maps.
  */
 export async function acceptRiskIdentityMapping(formData: FormData): Promise<void> {
-  await acceptRiskMapping("risk_identity_mappings", formData);
+  await acceptRiskMapping("risk_identity", formData);
 }
 
 export async function removeRiskIdentityMapping(formData: FormData): Promise<void> {
-  await removeRiskMapping("risk_identity_mappings", formData);
+  await removeRiskMapping("risk_identity", formData);
 }
 
 /**
@@ -510,11 +468,11 @@ export async function removeRiskIdentityMapping(formData: FormData): Promise<voi
  * ratings on those scales compared; identical scales already match.
  */
 export async function acceptRiskScaleMapping(formData: FormData): Promise<void> {
-  await acceptRiskMapping("risk_scale_mappings", formData);
+  await acceptRiskMapping("risk_scale", formData);
 }
 
 export async function removeRiskScaleMapping(formData: FormData): Promise<void> {
-  await removeRiskMapping("risk_scale_mappings", formData);
+  await removeRiskMapping("risk_scale", formData);
 }
 
 /**
@@ -536,17 +494,25 @@ export async function correctBudgetFinding(formData: FormData): Promise<void> {
     throw new Error("Enter the corrected currency as a three-letter code.");
   }
 
-  const { supabase, user, membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   assertCanApproveBaseline(membership.role);
 
-  const { data: finding, error: findingError } = await supabase
-    .from("assurance_findings")
-    .select("id, domain, condition, severity, headline, explanation, baseline_value, current_value")
-    .eq("id", findingId)
-    .eq("review_id", reviewId)
-    .eq("project_id", projectId)
-    .maybeSingle();
-  if (findingError) throw new Error(findingError.message);
+  const finding = await queryOne<{
+    id: string;
+    domain: string;
+    condition: string;
+    severity: string;
+    headline: string | null;
+    explanation: string | null;
+    baseline_value: Record<string, unknown> | null;
+    current_value: Record<string, unknown> | null;
+  }>(
+    `select id, domain, condition, severity, headline, explanation, baseline_value, current_value
+       from public.assurance_findings
+      where id = $1::uuid and review_id = $2::uuid and project_id = $3::uuid
+      limit 1`,
+    [findingId, reviewId, projectId],
+  );
   if (!finding) throw new Error("That finding is not part of this review.");
   if (finding.domain !== "budget") {
     throw new Error("Only the Budget finding supports a corrected cost value here.");
@@ -588,15 +554,21 @@ export async function correctBudgetFinding(formData: FormData): Promise<void> {
     separateMeasures: [],
   });
 
-  const { error: updateError } = await supabase
-    .from("assurance_findings")
-    .update({
-      condition: corrected.condition,
-      severity: corrected.severity,
-      headline: corrected.headline,
-      explanation: corrected.explanation,
-      confirmation_state: "user_edited",
-      correction: {
+  await queryOne(
+    `update public.assurance_findings
+        set condition = $1, severity = $2, headline = $3, explanation = $4,
+            confirmation_state = 'user_edited',
+            correction = $5::jsonb,
+            correction_reason = $6,
+            corrected_by = $7::uuid, corrected_at = now(), updated_at = now()
+      where id = $8::uuid and review_id = $9::uuid and project_id = $10::uuid
+      returning id`,
+    [
+      corrected.condition,
+      corrected.severity,
+      corrected.headline,
+      corrected.explanation,
+      JSON.stringify({
         corrected_measure: "eac",
         corrected_amount: amount,
         corrected_currency: currency,
@@ -607,16 +579,14 @@ export async function correctBudgetFinding(formData: FormData): Promise<void> {
           headline: finding.headline,
           explanation: finding.explanation,
         },
-      },
-      correction_reason: reason.slice(0, 1000),
-      corrected_by: user.id,
-      corrected_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", findingId)
-    .eq("review_id", reviewId)
-    .eq("project_id", projectId);
-  if (updateError) throw new Error(updateError.message);
+      }),
+      reason.slice(0, 1000),
+      user.id,
+      findingId,
+      reviewId,
+      projectId,
+    ],
+  );
 
   revalidateAssurance(projectId);
 }
@@ -701,19 +671,22 @@ export async function reviewAssuranceObservation(formData: FormData): Promise<vo
     throw new Error("Enter the corrected value for this observation.");
   }
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   assertCanApproveBaseline(membership.role);
 
-  const { error } = await supabase.rpc("save_assurance_observation_decision", {
-    p_project_id: projectId,
-    p_target_type: targetType,
-    p_observation_id: observationId,
-    p_observation_fingerprint: fingerprint,
-    p_decision: decision,
-    p_reason: reason.slice(0, 1000),
-    p_corrected: decision === "corrected" ? correction : null,
-  });
-  if (error) throw new Error(error.message);
+  await callRpc(
+    "save_assurance_observation_decision",
+    [
+      projectId,
+      targetType,
+      observationId,
+      fingerprint,
+      decision,
+      reason.slice(0, 1000),
+      decision === "corrected" ? correction : null,
+    ],
+    { actorId: user.id },
+  );
 
   revalidateAssurance(projectId);
 }
@@ -730,39 +703,28 @@ export async function updateAssuranceAction(formData: FormData): Promise<void> {
     throw new Error("Invalid action status.");
   }
 
-  const { supabase, membership } = await requireProjectMembership(projectId);
+  const { membership } = await requireProjectMembership(projectId);
   assertCanManage(membership.role);
-  const { error } = await supabase
-    .from("assurance_actions")
-    .update({
-      owner_name: ownerName || null,
-      due_date: /^\d{4}-\d{2}-\d{2}$/.test(dueDate) ? dueDate : null,
-      status,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", actionId)
-    .eq("review_id", reviewId)
-    .eq("project_id", projectId);
-  if (error) throw new Error(error.message);
+  await queryOne(
+    `update public.assurance_actions
+        set owner_name = $1, due_date = $2::date, status = $3::public.action_status, updated_at = now()
+      where id = $4::uuid and review_id = $5::uuid and project_id = $6::uuid
+      returning id`,
+    [ownerName || null, /^\d{4}-\d{2}-\d{2}$/.test(dueDate) ? dueDate : null, status, actionId, reviewId, projectId],
+  );
   revalidateAssurance(projectId);
 }
 
-
-
-
-
 async function setAnalysisFailure(
-  supabase: Awaited<ReturnType<typeof requireProjectMembership>>["supabase"],
   projectId: string,
   reviewId: string,
   attemptId: string,
   message: string,
 ) {
-  const { error } = await supabase.rpc("finish_assurance_analysis", {
-    p_project_id: projectId, p_review_id: reviewId, p_attempt_id: attemptId,
-    p_error: message.slice(0, 1000),
-  });
-  if (error) throw new Error(error.message);
+  await callRpc(
+    "finish_assurance_analysis",
+    [projectId, reviewId, attemptId, null, [], {}, message.slice(0, 1000)],
+  );
   revalidateAssurance(projectId);
 }
 

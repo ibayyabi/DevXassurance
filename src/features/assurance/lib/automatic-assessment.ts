@@ -13,7 +13,7 @@
  * run is in flight, and a changed evidence fingerprint republishes instead of
  * publishing a result that no longer matches its input.
  */
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { callRpc } from "@/lib/db/pool";
 
 import { evaluateAssuranceReview, missingFinding, type EvaluatedFinding } from "./analysis";
 import {
@@ -98,14 +98,13 @@ function isValidCutoff(value: string | null | undefined): value is string {
  * exact production path with a controlled source snapshot and no provider.
  */
 export async function assessClaimedJob(
-  supabase: SupabaseClient,
   claim: AutomaticAssessmentClaim,
 ): Promise<AutomaticAssessmentOutcome> {
   try {
     // A cut-off is explicit or there is no assessment: never borrow the upload
     // date, the file name, or an observation date to place a document.
     if (!isValidCutoff(claim.cutoff)) {
-      return await failClaim(supabase, claim, "The assessment cut-off is not a valid date.", false);
+      return await failClaim(claim, "The assessment cut-off is not a valid date.", false);
     }
 
     const decisions = claim.observation_decisions ?? [];
@@ -127,7 +126,7 @@ export async function assessClaimedJob(
           null,
         ),
       );
-      return await publish(supabase, claim, findings, coverage, null);
+      return await publish(claim, findings, coverage, null);
     }
 
     const reviewData = buildReviewExtraction(sources, decisions);
@@ -140,13 +139,13 @@ export async function assessClaimedJob(
     );
 
     const budgetFinding = await buildProjectBudgetFinding(
-      supabase, claim.project_id, claim.cutoff, costDecisions.current, costDecisions.baseline,
+      claim.project_id, claim.cutoff, costDecisions.current, costDecisions.baseline,
     );
     const wbs = await buildWbsComparison(
-      supabase, claim.project_id, claim.cutoff, costDecisions.baseline, costDecisions.current,
+      claim.project_id, claim.cutoff, costDecisions.baseline, costDecisions.current,
     );
     const schedule = await buildScheduleComparison(
-      supabase, claim.project_id, claim.cutoff, reviewData.extraction,
+      claim.project_id, claim.cutoff, reviewData.extraction,
       claim.progress_rag_rule ?? null,
     );
     const risk = buildRiskSnapshotComparison(
@@ -166,7 +165,7 @@ export async function assessClaimedJob(
       sources,
     );
 
-    return await publish(supabase, claim, findings, coverage, {
+    return await publish(claim, findings, coverage, {
       wbs,
       schedule,
       risk,
@@ -179,28 +178,27 @@ export async function assessClaimedJob(
     const message = error instanceof Error ? error.message : "Automatic assessment failed.";
     // A retry is only useful while the queue still owns this attempt; the RPC
     // decides that under a row lock and reports 'lost' when it does not.
-    return await failClaim(supabase, claim, message, true);
+    return await failClaim(claim, message, true);
   }
 }
 
 async function publish(
-  supabase: SupabaseClient,
   claim: AutomaticAssessmentClaim,
   findings: EvaluatedFinding[],
   coverage: ObservationCoverageSummary,
   publication: AssessmentPublication | null,
 ): Promise<AutomaticAssessmentOutcome> {
-  const { data, error } = await supabase.rpc("publish_assurance_assessment_snapshot", {
-    p_job_id: claim.job_id,
-    p_claim_token: claim.claim_token,
-    p_generation: claim.generation,
-    p_findings: findings,
-    p_actions: buildActionRows(findings),
-    p_metadata: buildMetadata(claim, coverage, publication),
-  });
-  if (error) throw new Error(error.message);
-
-  const result = (data ?? {}) as {
+  const result = (await callRpc(
+    "publish_assurance_assessment_snapshot",
+    [
+      claim.job_id,
+      claim.claim_token,
+      claim.generation,
+      findings,
+      buildActionRows(findings),
+      buildMetadata(claim, coverage, publication),
+    ],
+  ) ?? {}) as {
     status?: string;
     reason?: string;
     snapshot_id?: string;
@@ -301,19 +299,20 @@ function buildMetadata(
 }
 
 async function failClaim(
-  supabase: SupabaseClient,
   claim: AutomaticAssessmentClaim,
   message: string,
   retryable: boolean,
 ): Promise<AutomaticAssessmentOutcome> {
-  const { data, error } = await supabase.rpc("fail_assurance_assessment_job", {
-    p_job_id: claim.job_id,
-    p_claim_token: claim.claim_token,
-    p_error: message.slice(0, 1000),
-    p_retryable: retryable,
-  });
-  if (error) throw new Error(error.message);
-  const status = (data as { status?: string } | null)?.status;
+  const data = (await callRpc(
+    "fail_assurance_assessment_job",
+    [
+      claim.job_id,
+      claim.claim_token,
+      message.slice(0, 1000),
+      retryable,
+    ],
+  )) as { status?: string } | null;
+  const status = data?.status;
   if (status === "failed") {
     return { status: "failed", jobId: claim.job_id, error: message };
   }
@@ -338,25 +337,21 @@ function describeGaps(gaps: Record<string, unknown>[]) {
  * was listening is requeued before the claim decides what to pick up.
  */
 export async function runAutomaticAssessments(
-  supabase: SupabaseClient,
   options: { worker?: string; limit?: number } = {},
 ): Promise<AutomaticAssessmentBatch> {
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? DEFAULT_BATCH_LIMIT), 1), MAX_BATCH_LIMIT);
   const worker = (options.worker ?? "internal_api").slice(0, 100);
 
-  const { data: recovered, error: recoveryError } = await supabase.rpc(
-    "recover_expired_assurance_assessment_jobs",
-  );
-  if (recoveryError) throw new Error(recoveryError.message);
+  const recovered = await callRpc<unknown>("recover_expired_assurance_assessment_jobs");
 
   const outcomes: AutomaticAssessmentOutcome[] = [];
   for (let index = 0; index < limit; index += 1) {
-    const { data, error } = await supabase.rpc("claim_next_assurance_assessment_job", {
-      p_worker: worker,
-    });
-    if (error) throw new Error(error.message);
+    const data = await callRpc<unknown>(
+      "claim_next_assurance_assessment_job",
+      [worker],
+    );
     if (!data) break;
-    outcomes.push(await assessClaimedJob(supabase, data as AutomaticAssessmentClaim));
+    outcomes.push(await assessClaimedJob(data as AutomaticAssessmentClaim));
   }
 
   return {

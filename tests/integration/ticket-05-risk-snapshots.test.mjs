@@ -44,6 +44,7 @@ const analysisPipeline = load("src/features/assurance/lib/analysis-pipeline.ts",
   "./schedule-comparison": scheduleComparison,
   "./wbs-comparison": wbsComparison,
   "./review-period": reviewPeriod,
+  "@/lib/db/pool": { query: async () => [], queryOne: async () => null, callRpc: async () => null },
 });
 const role = parse("src/features/projects/lib/roles.ts");
 const buildRiskComparisonImpl = riskComparison.buildRiskComparison;
@@ -144,50 +145,38 @@ async function runRiskPipeline({
   const queries = [];
   const tables = {};
 
-  const supabase = {
-    rpc: async (name, input) => {
-      calls.push({ name, input });
+  const tableOf = (sql) => /from public\.(\w+)/.exec(sql)?.[1] ?? sql;
+  const pool = {
+    async callRpc(name, args) {
+      calls.push({ name, args });
       if (name === "claim_assurance_analysis") {
-        return { data: {
+        return {
           attempt_id: "attempt-1", sources, observation_decisions: observationDecisions,
           reference_fingerprint: "reference-fingerprint-1",
           reference_versions: { risk_identity_mapping_ids: [], risk_scale_mapping_ids: [] },
           risk_mappings: riskMappings,
           prior_risk_snapshot: priorRiskSnapshot,
-        } };
+        };
       }
-      return { data: true, error: null };
+      return true;
     },
-    from: (table) => {
-      const filters = [];
-      const result = () => (tables[table] ?? []).filter((row) => filters.every(([kind, key, value]) =>
-        kind === "eq" ? row[key] === value : value.includes(row[key])));
-      const record = () => queries.push({ table, filters: [...filters] });
-      const query = {
-        select() { return this; },
-        eq(key, value) { filters.push(["eq", key, value]); return this; },
-        in(key, value) { filters.push(["in", key, value]); return this; },
-        order() { return this; },
-        limit() { return this; },
-        maybeSingle() {
-          record();
-          return Promise.resolve({ data: result()[0] ?? null, error: null });
-        },
-        then(resolve, reject) {
-          record();
-          return Promise.resolve({ data: result(), error: null }).then(resolve, reject);
-        },
-      };
-      return query;
+    async query(sql) {
+      queries.push({ table: tableOf(sql) });
+      return tables[tableOf(sql)] ?? [];
+    },
+    async queryOne(sql) {
+      queries.push({ table: tableOf(sql) });
+      return (tables[tableOf(sql)] ?? [])[0] ?? null;
     },
   };
   const dependencies = {
     "next/cache": { revalidatePath() {} },
     "@/features/projects/lib/queries": {
       requireProjectMembership: async () => ({
-        supabase, user: { id: "user-1" }, membership: { role: "admin", projectName: "Project" },
+        user: { id: "user-1", email: "admin@example.com" }, membership: { role: "admin", projectName: "Project" },
       }),
     },
+    "@/lib/db/pool": pool,
     "@/features/projects/lib/roles": role,
     "@/features/assurance/lib/analysis": analysis,
     "@/features/assurance/lib/cost-evidence": costEvidence,
@@ -542,7 +531,7 @@ test("claim identity and scale mappings absent from chunk text drive the compari
   const result = await runRiskPipeline({ sources, priorRiskSnapshot, riskMappings });
   const publication = result.calls.find((call) =>
     call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const item = publication.input.p_result_metadata.risk_item_findings
+  const item = publication.args[6].risk_item_findings
     .find((entry) => entry.canonicalId === "R-1");
   assert.equal(item.changeType, "increased");
   assert.equal(item.ratingDelta, 2, "the claim scale mapping aligns prior 1to5 with current 1-5");
@@ -590,7 +579,7 @@ test("without the claim mappings a differently-labelled pair stays an identity g
   const unmapped = await runRiskPipeline({ sources, priorRiskSnapshot, riskMappings: claimMappings() });
   const publication = unmapped.calls.find((call) =>
     call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const priorOnly = publication.input.p_result_metadata.risk_item_findings
+  const priorOnly = publication.args[6].risk_item_findings
     .find((entry) => entry.canonicalId === "R-prior only");
   assert.equal(priorOnly.changeType, "identity_not_comparable");
   const mapped = await runRiskPipeline({
@@ -602,7 +591,7 @@ test("without the claim mappings a differently-labelled pair stays an identity g
   });
   const mappedPublication = mapped.calls.find((call) =>
     call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  assert.equal(mappedPublication.input.p_result_metadata.risk_item_findings
+  assert.equal(mappedPublication.args[6].risk_item_findings
     .find((entry) => entry.canonicalId === "R-1").changeType, "increased",
     "the same row flips only when the claim carries the mappings");
 });
@@ -662,7 +651,7 @@ test("prior scale_label absent from chunk text aligns via the claim scale mappin
   });
   const publication = result.calls.find((call) =>
     call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const item = publication.input.p_result_metadata.risk_item_findings
+  const item = publication.args[6].risk_item_findings
     .find((entry) => entry.canonicalId === "R-SB01-001");
   assert.equal(item.changeType, "increased");
   assert.equal(item.ratingDelta, 1, "corrected prior rating_value compares; the claim scale mapping aligns prior structured-only-scale with current Low-Med-High");
@@ -762,7 +751,7 @@ test("analysis uses the prior review's current-role source, version, and reviewe
 
   const publication = result.calls.find((call) =>
     call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const metadata = publication.input.p_result_metadata;
+  const metadata = publication.args[6];
   const alarm = metadata.risk_item_findings.find((item) => item.canonicalId === "R-SB01-001");
   assert.equal(alarm.changeType, "increased");
   assert.equal(alarm.ratingDelta, 1, "the correction is applied; the approved baseline value is not used");
@@ -793,7 +782,7 @@ test("analysis uses the prior review's current-role source, version, and reviewe
   assert.equal(metadata.risk_item_findings.some((item) =>
     item.canonicalId === "R-REJECTED" || item.canonicalId === "R-STALE"), false);
 
-  const provenance = publication.input.p_metadata.risk_comparison_provenance;
+  const provenance = publication.args[5].risk_comparison_provenance;
   assert.equal(provenance.contract, "pmo_risk_comparison_v2");
   assert.equal(provenance.referenceFingerprint, "reference-fingerprint-1");
   assert.equal(provenance.previousReviewId, "review-previous");
@@ -833,8 +822,8 @@ test("approved baseline alone never substitutes for a prior current-role snapsho
   const result = await runRiskPipeline({ sources });
   const publication = result.calls.find((call) =>
     call.name === "finish_assurance_analysis_with_decision_fingerprint");
-  const item = publication.input.p_result_metadata.risk_item_findings[0];
-  const provenance = publication.input.p_metadata.risk_comparison_provenance;
+  const item = publication.args[6].risk_item_findings[0];
+  const provenance = publication.args[5].risk_comparison_provenance;
   assert.equal(item.changeType, "present");
   assert.equal(item.previous, null);
   assert.equal(item.current.sourceRef.documentId, "current-doc");
@@ -845,27 +834,22 @@ test("approved baseline alone never substitutes for a prior current-role snapsho
 
 test("risk mapping accept routes through the atomic replace RPC", async () => {
   const calls = [];
-  const supabase = {
-    rpc: async (name, input) => {
-      calls.push({ name, input });
-      return { data: name === "replace_assurance_mapping" ? "mapping-1" : true, error: null };
+  const pool = {
+    async callRpc(name, args) {
+      calls.push({ name, args });
+      return name === "replace_assurance_mapping" ? "mapping-1" : true;
     },
-    from: () => ({
-      select() { return this; },
-      eq() { return this; },
-      in() { return this; },
-      order() { return this; },
-      limit() { return this; },
-      maybeSingle() { return Promise.resolve({ data: null, error: null }); },
-    }),
+    async query() { return []; },
+    async queryOne() { return null; },
   };
   const dependencies = {
     "next/cache": { revalidatePath() {} },
     "@/features/projects/lib/queries": {
       requireProjectMembership: async () => ({
-        supabase, user: { id: "user-1" }, membership: { role: "admin", projectName: "Project" },
+        user: { id: "user-1", email: "admin@example.com" }, membership: { role: "admin", projectName: "Project" },
       }),
     },
+    "@/lib/db/pool": pool,
     "@/features/projects/lib/roles": role,
     "@/features/assurance/lib/analysis": analysis,
     "@/features/assurance/lib/cost-evidence": costEvidence,
@@ -886,9 +870,9 @@ test("risk mapping accept routes through the atomic replace RPC", async () => {
 
   const call = calls.find((entry) => entry.name === "replace_assurance_mapping");
   assert.ok(call, "the accept goes through the atomic RPC");
-  assert.equal(call.input.p_mapping_kind, "risk_identity");
-  assert.equal(call.input.p_source_label, "R-ALARM-1");
-  assert.equal(call.input.p_canonical_label, "R-SB01-001");
+  assert.equal(call.args[1], "risk_identity");
+  assert.equal(call.args[2], "R-ALARM-1");
+  assert.equal(call.args[3], "R-SB01-001");
 });
 
 // --- Register-local risk IDs ------------------------------------------------
