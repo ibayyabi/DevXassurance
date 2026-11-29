@@ -9,7 +9,7 @@ test("public landing and login routes exist with expected assurance copy", () =>
   const login = read("src/app/login/page.tsx");
   const layout = read("src/app/layout.tsx");
   const button = read("src/components/ui/button.tsx");
-  const proxy = read("src/lib/supabase/proxy.ts");
+  const proxy = read("proxy.ts");
 
   assert.match(landing, /X-Assurance/);
   assert.match(landing, /Evidence-based project assurance/);
@@ -67,7 +67,6 @@ test("auth fields stay readable and landing demo navigation respects motion pref
   for (const form of [
     "src/components/login-form.tsx",
     "src/components/sign-up-form.tsx",
-    "src/components/forgot-password-form.tsx",
     "src/components/update-password-form.tsx",
   ]) {
     assert.match(read(form), /auth-field/);

@@ -7,14 +7,14 @@ import { Button } from "@/components/ui/button";
 export default function Page() {
   return (
     <AuthShell
-      title="Check your inbox"
-      description="Your account is almost ready. Confirm your email address to continue."
+      title="Account created"
+      description="Your X-Assurance account is ready to use."
     >
       <div className="rounded-2xl border border-status-ok bg-status-ok-bg p-6">
         <MailCheck className="h-7 w-7 text-status-ok-text" />
         <p className="mt-5 text-sm leading-6 text-ink-muted">
-          Open the confirmation email from Supabase, then return to X-Assurance
-          and sign in with your new account.
+          If you are not signed in yet, return to sign in and use your new
+          account.
         </p>
       </div>
       <Button
