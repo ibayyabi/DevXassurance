@@ -224,8 +224,9 @@ export async function buildProjectBudgetFinding(
   if (baseline?.observationId) {
     const observation = await queryOne<CostObservationRow>(
       `select ${costObservationColumns}
-         from public.cost_observations
-        where project_id = $1::uuid and id = $2::uuid
+         from public.cost_observations c
+         left join public.documents d on d.id = c.document_id
+        where c.project_id = $1::uuid and c.id = $2::uuid
         limit 1`,
       [projectId, baseline.observationId],
     );

@@ -9,8 +9,11 @@ import type {
 import type { MilestoneMapping } from "@/features/assurance/lib/schedule-comparison";
 import type { RiskMapping } from "@/features/assurance/lib/risk-comparison";
 
+// Pure PostgreSQL: the owning document title is joined in (never the
+// PostgREST embed syntax). Query sites must select from
+// `public.cost_observations c left join public.documents d on d.id = c.document_id`.
 export const costObservationColumns =
-  "id, document_id, measure, source_value, normalized_amount, currency, scope_level, scope_label, scope_source_id, scope_provenance, wbs_code, wbs_parent_code, wbs_name, scope_description, period_label, as_of_date, status_label, evidence_chunk_index, excerpt, page_number, section_label, source_location, documents(title)";
+  "c.id, c.document_id, c.measure, c.source_value, c.normalized_amount, c.currency, c.scope_level, c.scope_label, c.scope_source_id, c.scope_provenance, c.wbs_code, c.wbs_parent_code, c.wbs_name, c.scope_description, c.period_label, c.as_of_date, c.status_label, c.evidence_chunk_index, c.excerpt, c.page_number, c.section_label, c.source_location, jsonb_build_object('title', d.title) as documents";
 
 export const costBaselineColumns =
   "id, scope_level, scope_label, amount, currency, effective_date, state, observation_id, source_document_id, approval_note, approved_at";

@@ -279,7 +279,7 @@ async function fetchObservationEvidenceDocuments(
   return query<ObservationEvidenceDocumentRow>(
     `select ${observationEvidenceDocumentColumns}
        from public.documents
-      where project_id = $1::uuid and processing_status = any($2::text[])`,
+      where project_id = $1::uuid and processing_status = any($2::public.document_processing_status[])`,
     [projectId, ["completed", "needs_review"]],
   );
 }
@@ -595,7 +595,7 @@ type ProgressRagRuleRow = {
 };
 
 export async function getAssuranceWorkspace(projectId: string) {
-  const { membership } = await requireProjectMembership(projectId);
+  const { user, membership } = await requireProjectMembership(projectId);
   const [
     costRows,
     baselineRows,
@@ -608,9 +608,10 @@ export async function getAssuranceWorkspace(projectId: string) {
   ] = await Promise.all([
     query<CostObservationRow>(
       `select ${costObservationColumns}
-         from public.cost_observations
-        where project_id = $1::uuid and scope_level = 'project'
-        order by as_of_date desc nulls last`,
+         from public.cost_observations c
+         left join public.documents d on d.id = c.document_id
+        where c.project_id = $1::uuid and c.scope_level = 'project'
+        order by c.as_of_date desc nulls last`,
       [projectId],
     ),
     query<CostBaselineRow>(
@@ -745,6 +746,7 @@ export async function getAssuranceWorkspace(projectId: string) {
         const data = await callRpc<{ current?: unknown } | null>(
           "get_assurance_analysis_state",
           [projectId, id],
+          { actorId: user.id },
         );
         const current = typeof data === "object" && data !== null && data.current === true;
         return [id, current] as const;
