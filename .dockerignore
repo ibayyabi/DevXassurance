@@ -1,0 +1,40 @@
+# build output and dependencies (reinstalled in the deps stage)
+node_modules
+.next
+out
+/build
+*.tsbuildinfo
+
+# vcs, agent and scratch state
+.git
+.gitattributes
+.agents
+.omp
+.codex
+.zcode
+.scratch
+graphify-out
+implementation-artifacts
+planning-artifacts
+demo-evidence-fixtures
+/tmp
+/test-results
+/coverage
+
+# secrets and local env
+.env
+.env.docker
+.env*.local
+*.pem
+
+# not needed to build or run the app
+# NOTE: worker/ is required — next build traces worker/ocr/ppocr.py into standalone.
+docs
+tests
+supabase
+workflows
+tools
+playwright.config.ts
+DEPLOYMENT_HANDOFF.md
+README.md
+*.md
