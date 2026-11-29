@@ -2337,10 +2337,14 @@ test("deterministic-first ownership: derived rows are never dropped, incomplete 
   const milestoneDates = run1.result.assurance_observations.milestones.map((milestone) => milestone.date);
   assert.ok(milestoneDates.includes("2026-02-03"), JSON.stringify(run1.result.assurance_observations.milestones));
   const coverage1 = Object.fromEntries(run1.result.assurance_observation_coverage.map((row) => [row.domain, row.state]));
-  // The conflicting as-of variants on the same row keep schedule/progress at
-  // ambiguous_conflicting, not processed: reviewers still see both readings.
+  // The ambiguous workbook group keeps the domains it actually speaks for at
+  // ambiguous_conflicting — the group's headers/sheet name carry schedule
+  // ("Milestone", "Due Date") and progress ("Actual %", "Weekly") cues — while
+  // risk, which the workbook has no signal for, stays absent instead of being
+  // blanket-poisoned by the candidate ambiguity.
+  assert.equal(coverage1.schedule, "ambiguous_conflicting");
   assert.equal(coverage1.progress, "ambiguous_conflicting");
-  assert.equal(coverage1.risk, "ambiguous_conflicting");
+  assert.equal(coverage1.risk, "absent");
   // The workbook's structured group told the domain task it owns structured
   // rows (coverage incomplete: formula row + unrecognized milestone row).
   assert.equal(run1DomainPromptHasStructuredRule, true);

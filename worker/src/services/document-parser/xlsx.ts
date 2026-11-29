@@ -985,6 +985,26 @@ const NARRATIVE_COLUMN_WORDS = /\b(?:completed|plan|work|summary|description|act
 const ISO_DATE_OR_TIMESTAMP_LITERAL = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?$/;
 const GANTT_MARKER_VALUE = /^(?:1|0|1\.0|0\.0|■|▪|█|x|✓)$/iu;
 
+// Deterministic PMO layouts that a plain multi-table scan misreads as
+// ambiguous: a Gantt/workplan sheet (task, start/finish, duration, and PIC
+// columns beside a merged month/week calendar grid) and a RAB/BoQ cost sheet
+// (cost headers such as Qty/Harga Satuan/Jumlah, merged section banners,
+// grouped subtotals, and TOTAL rows). When a table matches one of these
+// patterns its structure is provable, so pattern-owned traits — marker and
+// status text inside calendar columns, a TOTAL label in an otherwise numeric
+// column, repeated cost headers in separate pricing blocks, a headerless
+// computed or annotation column — are normalized before the candidate
+// ambiguity indicators fire. Cell values are never invented or rewritten:
+// normalization only stops structural traits from being read as ambiguity.
+// Tables that match no pattern keep every existing trigger (fail closed).
+const GANTT_TASK_CUE = /\b(?:task|activity|aktivitas|kegiatan|deliverable|wbs|pic|penanggung|start|finish|mulai|selesai|due|duration|durasi|status|milestone|target|timeline|pekerjaan|work)\b/i;
+const RAB_MONEY_CUE = /\b(?:harga|price|rate|jumlah|total|subtotal|sub\s*-?total|biaya|cost|amount|hps|anggaran|budget|nilai|pemasukan|pengeluaran|pendapatan|tarif|rab|boq|usd|idr)\b/i;
+const RAB_QTY_CUE = /\b(?:qty|vol|kuantitas|volume|quantity|jml)\b/i;
+const RAB_UNIT_CUE = /\b(?:satuan|unit)\b/i;
+const RAB_ITEM_CUE = /\b(?:nama|item|uraian|deskripsi|description|spec|spesifikasi|barang|paket|kegiatan|aktivitas|material|komponen|hardware|keterangan)\b/i;
+const RAB_TOTAL_ROW_CUE = /^(?:grand\s+total|sub\s*-?total|jumlah|total)(?:\s+\S+){0,3}$/i;
+const RAB_REPEATED_STRUCTURE_CUE = /\b(?:harga|price|total|jumlah|biaya|qty|kuantitas|vol|satuan|unit|link|referensi|reference|url|lampiran|attachment|catatan|note|keterangan|status|tambahan|alternatif|terbaru|ongkir)\b/i;
+
 function isDateLikeCell(cell: WorkbookCell): boolean {
   if (!cell.textual && cell.dateFormat) return true;
   if (cell.textual && ISO_DATE_OR_TIMESTAMP_LITERAL.test(cell.value.trim())) return true;
@@ -1032,6 +1052,60 @@ function diagnoseTableAmbiguity(
   }
   const allColumns = new Set([...headerColumns, ...dataColumns]);
   const sortedAllColumns = [...allColumns].sort((a, b) => a - b);
+
+  // Deterministic PMO pattern recognition, run before any ambiguity reason is
+  // decided. A merged banner row is a section divider (or a Gantt month band):
+  // one text cell merged across the table width, optionally with short
+  // trailing labels. A total row is a subtotal/total record under a cost
+  // header. Neither is a data record, so neither contributes column-role or
+  // type evidence.
+  const isMergedBannerRow = (row: { cells: WorkbookCell[] }): boolean => {
+    const nonEmpty = row.cells.filter((cell) => cell.value.trim());
+    if (!nonEmpty.length) return false;
+    let anchors = 0;
+    for (const cell of nonEmpty) {
+      if (cell.formula || !cell.textual) return false;
+      const merge = merges.find((candidate) => candidate.split(":")[0] === cell.reference);
+      const startColumn = columnNumber(merge?.split(":")[0] ?? "");
+      const endColumn = columnNumber(merge?.split(":")[1] ?? "");
+      if (startColumn !== null && endColumn !== null && endColumn > startColumn) {
+        anchors += 1;
+        continue;
+      }
+      // A short trailing label beside the band anchors (a Gantt month band's
+      // "MILESTONE / TARGET") keeps the row a divider; longer free text or a
+      // bare value does not.
+      if (cell.value.trim().length > 40) return false;
+    }
+    return anchors >= 1;
+  };
+  const bannerRowNumbers = new Set(
+    dataRows.filter((row) => isMergedBannerRow(row)).map((row) => row.number),
+  );
+  const rowHasNumericEvidence = (row: { cells: WorkbookCell[] }): boolean =>
+    row.cells.some((cell) =>
+      (Boolean(cell.formula) && cell.formulaCacheStatus === "cached_value") ||
+      (!cell.textual && Boolean(cell.value.trim()) && Number.isFinite(Number(cell.value))),
+    );
+  const totalRowNumbers = new Set(
+    dataRows
+      .filter((row) =>
+        row.cells.some((cell) => RAB_TOTAL_ROW_CUE.test(cell.value.trim())) &&
+        rowHasNumericEvidence(row),
+      )
+      .map((row) => row.number),
+  );
+  // Section divider rows are computed after the pattern flags below (they need
+  // the RAB proof); see sectionRowNumbers next to the pattern flags.
+  // A block whose every row is a merged divider (title, subtitle, month band)
+  // holds no records: there is no row/column mapping to misattribute, so the
+  // ambiguity diagnostics have nothing to protect and are skipped.
+  if (
+    dataRows.length > 0 &&
+    dataRows.every((row) => bannerRowNumbers.has(row.number))
+  ) {
+    return [];
+  }
   const mergeCovers = (reference: string, merge: string) => {
     const [start, end] = merge.split(":");
     const referenceColumn = columnNumber(reference);
@@ -1077,6 +1151,94 @@ function diagnoseTableAmbiguity(
     tableRows.length <= 15 &&
     firstColLabels.every((cell) => Boolean(cell && isPlainNonDateTextCell(cell))) &&
     new Set(firstColLabels.map((cell) => cell!.value.trim().toLocaleLowerCase())).size === firstColLabels.length;
+
+  // PMO pattern flags (see the pattern constants above): a RAB/BoQ cost table
+  // and a Gantt/timeline table. Recognized patterns own the structural traits
+  // their layouts legitimately contain, so those traits stop being read as
+  // ambiguity below. Unrecognized tables keep every trigger.
+  const distinctHeaderLabels = new Set(
+    headerLabels.map((label) => label.trim()).filter(Boolean),
+  );
+  const headerCueCount = (pattern: RegExp): number =>
+    [...distinctHeaderLabels].filter((label) => pattern.test(label)).length;
+  const numericDominantColumnCount = (columns: Iterable<number>): number => {
+    let count = 0;
+    for (const column of columns) {
+      const values = dataRows.flatMap((row) =>
+        row.cells.filter((cell) =>
+          columnNumber(cell.reference) === column &&
+          Boolean(cell.value.trim()) &&
+          !["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus),
+        ),
+      );
+      const numeric = values.filter((cell) => !cell.textual && Number.isFinite(Number(cell.value)));
+      if (values.length >= 3 && numeric.length / values.length >= 0.8) count += 1;
+    }
+    return count;
+  };
+  const headerDrivenRabTable =
+    headerCueCount(RAB_MONEY_CUE) >= 1 &&
+    headerCueCount(RAB_QTY_CUE) + headerCueCount(RAB_UNIT_CUE) + headerCueCount(RAB_ITEM_CUE) >= 1;
+  const headerlessRabTable =
+    headerIsSingleMergedBanner &&
+    headers.size >= 6 &&
+    dataRows.filter((row) => bannerRowNumbers.has(row.number)).length >= 2 &&
+    numericDominantColumnCount(dataColumns) >= 2;
+  const isRabCostTable = headerDrivenRabTable || headerlessRabTable;
+  // Section divider rows in a recognized RAB/BoQ table: the layout also drops
+  // unmerged section rows (a group name with a side note) between item groups.
+  // A record row carries quantity/price numbers; a row with no numeric or
+  // formula cell at all is a divider, so its text in an otherwise numeric
+  // column is not a type conflict. Values stay raw evidence either way.
+  const sectionRowNumbers = new Set(
+    isRabCostTable
+      ? dataRows
+        .filter((row) =>
+          !rowHasNumericEvidence(row) &&
+          row.cells.some((cell) => cell.textual && Boolean(cell.value.trim())),
+        )
+        .map((row) => row.number)
+      : [],
+  );
+  // Calendar grid columns: headers are date serials, ISO dates, or week/period
+  // labels, at least three of them contiguous. Beside task/schedule columns
+  // this is a Gantt grid whose cells carry positional schedule evidence
+  // (markers, guarded blanks, status words) rather than typed field values.
+  const calendarHeaderColumns = new Set<number>();
+  if (headers.size) {
+    for (const [column, label] of headers) {
+      const trimmed = label.trim();
+      if (!trimmed || column <= 0) continue;
+      if (ISO_DATE_OR_TIMESTAMP_LITERAL.test(trimmed) || WEEK_HEADER_LABEL.test(trimmed)) {
+        calendarHeaderColumns.add(column);
+        continue;
+      }
+      const serial = Number(trimmed);
+      if (Number.isInteger(serial) && serial >= 36526 && serial <= 73050) {
+        calendarHeaderColumns.add(column);
+      }
+    }
+  }
+  const calendarRun = (() => {
+    const sorted = [...calendarHeaderColumns].sort((a, b) => a - b);
+    let longest = 0;
+    let run = 0;
+    for (let index = 0; index < sorted.length; index += 1) {
+      run = index > 0 && sorted[index] === sorted[index - 1] + 1 ? run + 1 : 1;
+      longest = Math.max(longest, run);
+    }
+    return longest;
+  })();
+  const isGanttTable =
+    calendarRun >= 3 &&
+    headerCueCount(GANTT_TASK_CUE) >= 2;
+  const moneyCueColumns = new Set(
+    isRabCostTable
+      ? [...headers.entries()]
+        .filter(([column, label]) => column > 0 && RAB_MONEY_CUE.test(label.trim()))
+        .map(([column]) => column)
+      : [],
+  );
 
   if (headerCount > 1) {
     const firstColumns = new Set(headerRows[0].cells.map((cell) => columnNumber(cell.reference)).filter(Boolean));
@@ -1152,7 +1314,7 @@ function diagnoseTableAmbiguity(
         return !trimmed || GANTT_MARKER_VALUE.test(trimmed);
       }),
     );
-  if (dataRows.length > 0 && uniquePeriodHeaders.size > 1 && !pureGanttPeriodColumns) {
+  if (dataRows.length > 0 && uniquePeriodHeaders.size > 1 && !pureGanttPeriodColumns && !isGanttTable) {
     reasons.add("date_period_columns");
   }
   for (const row of headerRows) {
@@ -1164,12 +1326,17 @@ function diagnoseTableAmbiguity(
       references.push(cell.reference);
       referencesByLabel.set(label, references);
     }
-    const duplicated = [...referencesByLabel.values()].some(
-      (references) =>
+    const duplicated = [...referencesByLabel.entries()].some(
+      ([label, references]) =>
         references.length > 1 &&
         // One merged header legitimately repeats the same value across its own
         // range; repeating it in unrelated columns is an ambiguous mapping.
-        !merges.some((merge) => references.every((reference) => mergeCovers(reference, merge))),
+        !merges.some((merge) => references.every((reference) => mergeCovers(reference, merge))) &&
+        // A RAB/BoQ workbook legitimately repeats cost-structure headers across
+        // separate pricing blocks (main list vs revised quotation); the cells
+        // keep their exact column-letter citations, so the mapping stays
+        // provable. Repeating non-structure labels still triggers.
+        !(isRabCostTable && RAB_REPEATED_STRUCTURE_CUE.test(label)),
     );
     if (duplicated) {
       reasons.add("duplicate_header");
@@ -1177,16 +1344,54 @@ function diagnoseTableAmbiguity(
     }
   }
   if (!isBannerOverTwoColKeyValue && headerColumns.size > 0 && dataColumns.size > 0 && ![...dataColumns].every((column) => headerColumns.has(column))) {
-    reasons.add("non_square_header");
+    const extraColumns = [...dataColumns].filter((column) => !headerColumns.has(column)).sort((a, b) => a - b);
+    const headerMaxColumn = Math.max(...headerColumns);
+    // A narrow annotation/computed band just past the header's last column is
+    // a deterministic PMO trait: cells there render under their column letter,
+    // so no label can be misattributed. It is exempt only when it stays narrow
+    // and either holds computed formula results or is sparse - a second dense
+    // table squeezed beside the first still triggers.
+    const extraIsNarrowBand = extraColumns.length <= 3 &&
+      extraColumns.every((column) => column <= headerMaxColumn + 2);
+    const extraCells = extraIsNarrowBand
+      ? extraColumns.map((column) =>
+        dataRows
+          .filter((row) => !bannerRowNumbers.has(row.number))
+          .flatMap((row) => row.cells.filter((cell) => columnNumber(cell.reference) === column)),
+      )
+      : [];
+    const extraAllFormulaCached = extraCells.every((cells) =>
+      cells.every((cell) => cell.formulaCacheStatus === "cached_value" || cell.formulaCacheStatus === "cached_empty"),
+    );
+    const extraPopulated = extraCells.flat().filter((cell) => Boolean(cell.value.trim()));
+    const extraIsSparse =
+      extraPopulated.length > 0 &&
+      extraPopulated.length < dataRows.length &&
+      extraPopulated.length / dataRows.length <= 0.3;
+    const annotationBand = extraIsNarrowBand && (extraAllFormulaCached || extraIsSparse);
+    if (
+      !annotationBand &&
+      !(headerIsSingleMergedBanner && isRabCostTable && headers.size >= 6)
+    ) {
+      reasons.add("non_square_header");
+    }
   }
   const skipValueColumnTypeCheck = (isTwoColKeyValueBlock || isBannerOverTwoColKeyValue) ? sortedAllColumns[1] : null;
   const dataTypesByColumn = new Map<number, Set<string>>();
   const dateFormattedColumn = new Map<number, boolean>();
   for (const row of dataRows) {
+    // Merged divider rows, section divider rows, and TOTAL rows are not
+    // records: divider text or a total label landing in a numeric column is
+    // the layout's own trait, not a type conflict.
+    if (bannerRowNumbers.has(row.number) || totalRowNumbers.has(row.number) || sectionRowNumbers.has(row.number)) continue;
     for (const cell of row.cells) {
       if (["missing_cache", "cached_empty", "cached_error", "unknown"].includes(cell.formulaCacheStatus)) continue;
       const column = columnNumber(cell.reference);
       if (!column || column === skipValueColumnTypeCheck) continue;
+      // Calendar columns in a recognized Gantt grid and cost columns in a
+      // recognized RAB/BoQ table legitimately hold mixed marker/status/price
+      // content; their column role is declared and the cell values stay raw.
+      if (calendarHeaderColumns.has(column) || moneyCueColumns.has(column)) continue;
       const type = isDateLikeCell(cell)
         ? "date"
         : cell.formulaCacheStatus === "cached_value"
