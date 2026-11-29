@@ -33,7 +33,11 @@
     "react-dom": "^19.0.0",
     "recharts": "^3.8.0",
     "tailwind-merge": "^3.3.0",
-    "tus-js-client": "^4.3.1"
+    "tus-js-client": "^4.3.1",
+    "pg": "^8.16.3",
+    "bcryptjs": "^2.4.3",
+    "@aws-sdk/client-s3": "^3.823.0",
+    "@aws-sdk/s3-request-presigner": "^3.823.0"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
@@ -49,6 +53,8 @@
     "shadcn": "^4.23.1",
     "tailwindcss": "^3.4.1",
     "tailwindcss-animate": "^1.0.7",
-    "typescript": "^5"
+    "typescript": "^5",
+    "@types/pg": "^8.15.5",
+    "@types/bcryptjs": "^2.4.6"
   }
 }
