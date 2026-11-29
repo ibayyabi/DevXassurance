@@ -50,6 +50,7 @@ services:
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-xassadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required (min 8 chars)}
       MINIO_BUCKET: ${MINIO_BUCKET:-project-evidence}
+      MINIO_REPORTS_BUCKET: ${MINIO_REPORTS_BUCKET:-project-reports}
     entrypoint:
       - /bin/sh
       - -c
@@ -58,7 +59,10 @@ services:
         mc alias set local http://minio:9000 "$${MINIO_ACCESS_KEY}" "$${MINIO_SECRET_KEY}"
         mc mb --ignore-existing "local/$${MINIO_BUCKET}"
         mc anonymous set none "local/$${MINIO_BUCKET}"
+        mc mb --ignore-existing "local/$${MINIO_REPORTS_BUCKET}"
+        mc anonymous set none "local/$${MINIO_REPORTS_BUCKET}"
         echo "bucket $${MINIO_BUCKET} ready"
+        echo "bucket $${MINIO_REPORTS_BUCKET} ready"
     restart: "no"
 
   app:

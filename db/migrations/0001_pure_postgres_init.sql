@@ -6107,7 +6107,11 @@ begin
         select 1
         from jsonb_array_elements(coalesce(evidence->'gaps', '[]'::jsonb)) as blocking_gap(entry)
         where coalesce(blocking_gap.entry->>'reason', '') not in
-          ('evidence_role_supporting', 'superseded_by_newer_confirmed_period'))
+          ('evidence_role_supporting', 'superseded_by_newer_confirmed_period')
+          and not (
+            blocking_gap.entry->>'reason' = 'reporting_period_not_confirmed'
+            and blocking_gap.entry->>'role' = 'supporting'
+          ))
       and not exists (
         select 1 from jsonb_array_elements(p_findings) as finding(value)
         where value->>'condition' = 'more_evidence_required')
