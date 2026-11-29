@@ -237,7 +237,7 @@ export async function askAssistant(
       `insert into public.assistant_interactions
          (project_id, assurance_review_id, conversation_id, user_id, question, answer,
           insufficient_evidence, evidence_links, inferred_claims, recommended_action_ids)
-       values ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8::jsonb, $9::jsonb, $10::uuid[])
+       values ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8::jsonb, $9::text[], $10::uuid[])
        returning id`,
       [
         projectId,
@@ -248,7 +248,9 @@ export async function askAssistant(
         answer.answer,
         answer.insufficientEvidence,
         JSON.stringify(answer.sources),
-        JSON.stringify(answer.inferredClaims),
+        // inferred_claims is a text[] column: pass the string array as-is
+        // (JSON.stringify would send an invalid array literal).
+        answer.inferredClaims,
         answer.recommendations
           .map((recommendation) => recommendation.id)
           .filter(isUuid),
