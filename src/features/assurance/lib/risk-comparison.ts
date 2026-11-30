@@ -45,7 +45,10 @@ export function canonicalRiskScale(scaleLabel: string | null, mappings: readonly
  */
 export function riskStatusIsOpen(status: string | null): boolean | null {
   if (!status) return null;
-  const normalized = status.toLocaleLowerCase();
+  // A register annotates a status in parentheses, e.g. "Closed (datasheet
+  // diterima 29-Okt)". The annotation is context, not a second status.
+  const normalized = (status.replace(/\([^)]*\)|\[[^\]]*\]/gu, " ").trim() || status)
+    .toLocaleLowerCase();
   if (/\b(?:not|no longer|never)\s+(?:closed|resolved|mitigated)\b/iu.test(normalized)) return null;
   const closed = /\b(?:not|no longer|never)\s+open\b|\b(?:closed|resolved|mitigated|complete|completed|cancelled|inactive|ditutup|selesai|teratasi)\b/iu.test(normalized);
   const open = /\b(?:open|active|ongoing|unmitigated|terbuka|aktif|berjalan)\b/iu.test(normalized);
@@ -58,12 +61,26 @@ export function riskStatusIsOpen(status: string | null): boolean | null {
  */
 export function riskRatingClass(label: string | null): "critical" | "high" | "other" | "unknown" {
   if (!label) return "unknown";
-  const normalized = label.toLocaleLowerCase();
+  const normalized = (label.replace(/\([^)]*\)|\[[^\]]*\]/gu, " ").trim() || label)
+    .toLocaleLowerCase();
   if (/\b(?:not|non|below)\s+(?:high|critical)\b/iu.test(normalized)) return "other";
   if (/\b(?:critical|extreme|very high|kritis|sangat tinggi)\b/iu.test(normalized)) return "critical";
   if (/\b(?:high|tinggi)\b/iu.test(normalized)) return "high";
   if (/\b(?:medium|moderate|low|sedang|rendah)\b/iu.test(normalized)) return "other";
   return "unknown";
+}
+
+/**
+ * Whether a snapshot states a structured register row — an explicit risk ID or
+ * a rating — rather than a free-text issue/blocker note. A weekly report's
+ * "Critical Issue / Blocker" narrative has neither by design, so it is tracked
+ * visibility but never votes on register completeness.
+ */
+export function isStructuredRiskSnapshot(snapshot: RiskSnapshot): boolean {
+  return snapshot.sourceId !== null ||
+    snapshot.ratingLabel !== null ||
+    snapshot.ratingValue !== null ||
+    snapshot.scaleLabel !== null;
 }
 
 export type RiskChangeType =

@@ -42,6 +42,7 @@ import {
 } from "./cost-queries";
 import {
   buildRiskComparison,
+  isStructuredRiskSnapshot,
   riskRatingClass,
   riskSourceIds,
   riskSourceScales,
@@ -862,7 +863,12 @@ export function buildRiskAssessment(
   const openCritical = openRiskSnapshots.filter((snapshot) => riskRatingClass(snapshot.ratingLabel) === "critical");
   const openHigh = openRiskSnapshots.filter((snapshot) => riskRatingClass(snapshot.ratingLabel) === "high");
   const contradictions = explicitlyNoOpenHighRisk && openCritical.length + openHigh.length > 0;
-  const snapshotsComplete = currentSnapshots.length > 0 && currentSnapshots.every((snapshot) => {
+  // A free-text issue/blocker note (no risk ID, rating, or scale) is not a
+  // register row: it cannot prove the register complete, but it also must not
+  // make a complete register look incomplete. Completeness still requires at
+  // least one structured row, so status-less notes alone fail closed.
+  const registerSnapshots = currentSnapshots.filter(isStructuredRiskSnapshot);
+  const snapshotsComplete = registerSnapshots.length > 0 && registerSnapshots.every((snapshot) => {
     const open = riskStatusIsOpen(snapshot.status);
     return open !== null && (!open || riskRatingClass(snapshot.ratingLabel) !== "unknown");
   });
