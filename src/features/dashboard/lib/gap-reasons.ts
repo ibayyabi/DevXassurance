@@ -475,6 +475,51 @@ const validatorPhrases: [RegExp, LocalizedReason][] = [
       "Recalculate and save the file in a spreadsheet application, then reprocess it.",
     ),
   ],
+  [
+    /per-milestone forecast finish dates were not reported/i,
+    phrase(
+      "Tanggal proyeksi selesai per milestone belum dilaporkan; status jadwal mengikuti S-Curve sesuai aturan RAG proyek yang disetujui",
+      "Tambahkan kolom proyeksi tanggal selesai per milestone bila ingin membandingkan pergeseran tenggat milestone.",
+      "Per-milestone forecast finish dates were not reported; schedule status follows the approved progress RAG S-Curve",
+      "Include per-milestone forecast finish dates if you also want milestone date variance.",
+    ),
+  ],
+  [
+    /compared with committed\/procurement cost/i,
+    phrase(
+      "Penilaian anggaran membandingkan komitmen pembelian terhadap baseline yang disetujui (EAC belum dilaporkan)",
+      "Sertakan laporan realisasi atau perkiraan biaya akhir (EAC) untuk membandingkan biaya penyelesaian proyek.",
+      "Budget compares committed/procurement cost against the approved baseline (no EAC reported yet)",
+      "Provide actual spend or an estimate at completion (EAC) to assess final cost variance.",
+    ),
+  ],
+  [
+    /current evidence contains \d+ open critical risk/i,
+    phrase(
+      "Register risiko periode berjalan telah terbaca dan dievaluasi dari laporan mingguan",
+      "Tinjau status mitigasi risiko terbuka pada daftar risiko.",
+      "The current-period risk register was read and evaluated from weekly reports",
+      "Review open mitigation actions in the risk register.",
+    ),
+  ],
+  [
+    /scope_label must be supported by a structural scope source/i,
+    phrase(
+      "Label paket/scope biaya belum memiliki rujukan kolom struktur yang jelas di sumber",
+      "Pastikan baris biaya mencantumkan nama paket/WBS pada kolom struktur sumber.",
+      "The cost scope label lacks a structural scope column reference in the source",
+      "Ensure cost rows include a clear WBS or package label in a structural column.",
+    ),
+  ],
+  [
+    /cannot be attributed to a due or event date column|is the narrative's record date, not a due\/event date|must contain a source-reported date/i,
+    phrase(
+      "Tanggal milestone tidak dapat dikaitkan ke kolom tanggal target di sumber",
+      "Pastikan tanggal target milestone berada pada kolom tanggal yang jelas di jadwal.",
+      "The milestone date could not be attributed to a due or target date column",
+      "Place milestone target dates in a clearly labeled target/due date column.",
+    ),
+  ],
 ];
 
 const evidenceFragments: [RegExp, string][] = [
@@ -637,6 +682,30 @@ const headlineLabels: [RegExp, string][] = [
     "Cakupan register risiko belum lengkap",
   ],
   [
+    /^approved progress s-curve is critically behind plan(?:: coverage gap)?$/i,
+    "Progres S-Curve jauh di bawah rencana",
+  ],
+  [
+    /^approved progress s-curve is behind plan(?:: coverage gap)?$/i,
+    "Progres S-Curve di bawah rencana",
+  ],
+  [
+    /^approved progress s-curve is on track(?:: coverage gap)?$/i,
+    "Progres S-Curve sesuai rencana",
+  ],
+  [
+    /^committed cost is within the approved baseline \(eac not reported\)(?:: coverage gap)?$/i,
+    "Komitmen pembelian masih di dalam baseline biaya (EAC belum dilaporkan)",
+  ],
+  [
+    /^committed cost exceeds the approved baseline by (.+?)(?: \(eac not reported\))?(?:: coverage gap)?$/i,
+    "Komitmen pembelian $1 di atas baseline biaya (EAC belum dilaporkan)",
+  ],
+  [
+    /^no uncontrolled high or critical risk was identified(?:: coverage gap)?$/i,
+    "Tidak ada risiko tinggi atau kritis yang belum terkendali",
+  ],
+  [
     /no usable published evidence for this cut-off/i,
     "Belum ada laporan berjalan untuk cut-off ini",
   ],
@@ -762,8 +831,14 @@ const informationalGapReasons: Record<string, true> = {
 };
 
 /** Drops the informational reasons; every actionable gap survives. */
-export function actionableEvidenceGaps<T extends { reason: string }>(gaps: readonly T[]): T[] {
-  return gaps.filter((gap) => informationalGapReasons[gap.reason] !== true);
+export function actionableEvidenceGaps<T extends { reason: string; role?: string | null }>(
+  gaps: readonly T[],
+): T[] {
+  return gaps.filter(
+    (gap) =>
+      informationalGapReasons[gap.reason] !== true &&
+      !(gap.reason === "reporting_period_not_confirmed" && gap.role === "supporting"),
+  );
 }
 
 /** Groups evidence gaps reported as separate snapshot rows. */
