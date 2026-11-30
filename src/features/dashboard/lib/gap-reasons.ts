@@ -146,6 +146,10 @@ const reasonCopy: Record<string, ReasonCopy> = {
     label: "Ada beberapa perkiraan biaya akhir yang berbeda",
     action: "Periksa perkiraan mana yang berlaku untuk periode ini.",
   },
+  committed_conflicting: {
+    label: "Ada beberapa nilai biaya komitmen yang berbeda",
+    action: "Periksa nilai komitmen mana yang berlaku untuk periode ini.",
+  },
   eac_not_reported: {
     label: "Perkiraan biaya akhir belum dilaporkan",
     action: "Periksa apakah laporan periode ini mencantumkan estimasinya.",
@@ -299,6 +303,10 @@ const reasonCopyEn: Record<string, ReasonCopy> = {
   eac_conflicting: {
     label: "The final cost estimates disagree",
     action: "Check which estimate applies to this period.",
+  },
+  committed_conflicting: {
+    label: "The committed costs disagree",
+    action: "Check which committed value applies to this period.",
   },
   eac_not_reported: {
     label: "No final cost estimate was reported",

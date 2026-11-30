@@ -86,6 +86,7 @@ export type CostGapReason =
   | "baseline_not_accepted"
   | "eac_not_reported"
   | "eac_conflicting"
+  | "committed_conflicting"
   | "currency_mismatch"
   | "baseline_not_positive";
 
@@ -346,6 +347,36 @@ export type ReportedEac =
   | { state: "reported"; amount: number; currency: string; observations: CostObservation[] }
   | { state: "conflicting"; observations: CostObservation[] };
 
+type CommittedCost =
+  | { state: "missing"; observations: CostObservation[] }
+  | { state: "reported"; amount: number; currency: string; observations: CostObservation[] }
+  | { state: "conflicting"; observations: CostObservation[] };
+
+/**
+ * The current committed/procurement cost for the scope. It is read only when no
+ * EAC exists, and only for an explicitly labelled committed observation; a
+ * conflicting total stays a gap for review.
+ */
+function selectCommittedCost(observations: readonly CostObservation[]): CommittedCost {
+  const scoped = observations.filter((observation) => observation.measure === "committed");
+  const comparable = scoped.filter(
+    (observation) => observation.normalizedAmount !== null && observation.currency !== null,
+  );
+  if (comparable.length === 0) return { state: "missing", observations: scoped };
+
+  const distinct = [
+    ...new Set(comparable.map((observation) => `${observation.normalizedAmount}\0${observation.currency}`)),
+  ];
+  if (distinct.length > 1) return { state: "conflicting", observations: comparable };
+
+  return {
+    state: "reported",
+    amount: comparable[0].normalizedAmount as number,
+    currency: comparable[0].currency as string,
+    observations: comparable,
+  };
+}
+
 /**
  * An explicitly reported EAC for the scope. Actual and committed costs are
  * never read here; differing reported totals stay a conflict for review.
@@ -438,6 +469,102 @@ export function evaluateProjectBudget(input: ProjectBudgetInput): EvaluatedFindi
   const citations = [...(baselineCitation ? [baselineCitation] : []), ...eacCitations];
 
   if (eac.state === "missing") {
+    const committed = selectCommittedCost(separateMeasures);
+    if (committed.state === "conflicting") {
+      return budgetGap({
+        reason: "committed_conflicting",
+        headline: "Reported committed costs conflict",
+        explanation: `No estimate at completion (EAC) has been reported, and the selected current evidence reports more than one committed project cost: ${[
+          ...new Set(
+            committed.observations.map((observation) =>
+              formatAmount(observation.normalizedAmount as number, observation.currency as string),
+            ),
+          ),
+        ].join(", ")}. A reviewer must resolve which committed total applies before comparing it with the approved baseline.${separateSummary}`,
+        requiredEvidence: [
+          "Reviewer decision on which committed cost applies to this period",
+          "Explicitly reported estimate at completion (EAC) for the project total",
+        ],
+        baselineValue,
+        sourceExcerpts: citations,
+      });
+    }
+    if (committed.state === "reported") {
+      const committedCitations = committed.observations.map((observation) =>
+        costObservationCitation("current", observation),
+      );
+      const committedValue = {
+        measure: "committed",
+        amount: committed.amount,
+        currency: committed.currency,
+        source_value: committed.observations[0].sourceValue,
+        period_label: committed.observations[0].periodLabel,
+        as_of_date: committed.observations[0].asOfDate,
+      };
+      const comparedCitations = [
+        ...(baselineCitation ? [baselineCitation] : []),
+        ...committedCitations,
+      ];
+      if (committed.currency !== baseline.currency) {
+        return budgetGap({
+          reason: "currency_mismatch",
+          headline: "Baseline and committed cost use different currencies",
+          explanation: `No estimate at completion (EAC) has been reported. The accepted baseline is ${formatAmount(baseline.amount, baseline.currency)} and the current committed/procurement cost is ${formatAmount(committed.amount, committed.currency)}. Both remain source values; no conversion is applied and no variance is calculated.${separateSummary}`,
+          requiredEvidence: [
+            `Committed cost stated in ${baseline.currency}, or an accepted baseline in ${committed.currency}`,
+          ],
+          baselineValue,
+          currentValue: { ...committedValue, measure: "committed" },
+          variance: { comparable: false, reason: "currency_mismatch" },
+          sourceExcerpts: comparedCitations,
+        });
+      }
+      if (!(baseline.amount > 0)) {
+        return budgetGap({
+          reason: "baseline_not_positive",
+          headline: "Budget variance needs a positive accepted baseline",
+          explanation: `No estimate at completion (EAC) has been reported. The accepted baseline is ${formatAmount(baseline.amount, baseline.currency)}, so a percentage variance against the committed cost of ${formatAmount(committed.amount, committed.currency)} cannot be calculated.${separateSummary}`,
+          requiredEvidence: ["Accepted baseline amount greater than zero"],
+          baselineValue,
+          currentValue: committedValue,
+          sourceExcerpts: comparedCitations,
+        });
+      }
+
+      // No EAC exists, so the only honest comparison is the current
+      // committed/procurement cost against the approved project baseline. It
+      // never pretends committed cost is a forecast of final cost.
+      const varianceAmount = committed.amount - baseline.amount;
+      const variancePercent = (varianceAmount / baseline.amount) * 100;
+      const condition =
+        variancePercent > 5 ? "critical" : variancePercent > 0 ? "needs_attention" : "on_track";
+      const remainingMeasures = separateMeasures.filter(
+        (observation) => !committed.observations.includes(observation),
+      );
+      return {
+        domain: "budget",
+        condition,
+        severity: condition === "critical" ? "critical" : condition === "needs_attention" ? "high" : "information",
+        headline:
+          condition === "on_track"
+            ? "Committed cost is within the approved baseline (EAC not reported)"
+            : condition === "needs_attention"
+              ? `Committed cost is ${formatPercent(variancePercent)} above the approved baseline (EAC not reported)`
+              : `Committed cost exceeds the approved baseline by ${formatPercent(variancePercent)} (EAC not reported)`,
+        explanation: `Approved baseline ${formatAmount(baseline.amount, baseline.currency)} (effective ${baseline.effectiveDate}) compared with committed/procurement cost ${formatAmount(committed.amount, committed.currency)}. No estimate at completion (EAC) has been reported, so this assesses committed cost against the approved baseline and is not an EAC forecast. The committed variance is ${formatAmount(varianceAmount, baseline.currency)} (${formatPercent(variancePercent)}).${summarizeSeparateMeasures(remainingMeasures)}`,
+        baselineValue,
+        currentValue: committedValue,
+        variance: {
+          comparable: true,
+          basis: "committed_vs_approved_baseline",
+          amount: varianceAmount,
+          percent: variancePercent,
+        },
+        requiredEvidence: [],
+        sourceExcerpts: comparedCitations,
+        confidence: null,
+      };
+    }
     return budgetGap({
       reason: "eac_not_reported",
       headline: "Budget comparison needs a reported estimate at completion",
