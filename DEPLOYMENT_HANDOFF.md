@@ -1,12 +1,91 @@
 # Project Assurance VPS Deployment Handoff
 
-## Purpose and scope
+## Deployment Options (Choose One Branch)
 
-Provider-neutral preparation guide for a Linux VPS. It does not assume a specific VPS provider, IP address, domain, or existing server state. The baseline runs Next.js under PM2, n8n and its PostgreSQL database with Docker Compose, and uses the existing hosted Supabase project.
+This repository maintains **two independent, production-ready deployment tracks**. Choose the branch that matches your target infrastructure before starting:
 
-This deployment assumes Supabase migrations have already been applied by the project owner. The deployer needs the environment values below; **do not run Supabase migrations or `supabase db push` as part of this runbook**. If a future application release introduces a migration, stop and have the Supabase owner handle it before deploying that release.
+| Aspect | Option A: Supabase (`development`) | Option B: Pure PostgreSQL + MinIO (`deploy/postgres-minio`) |
+|---|---|---|
+| **Git branch** | `development` (or approved release tag from it) | `deploy/postgres-minio` (or approved release tag from it) |
+| **Database** | Hosted or self-hosted Supabase (`supabase/migrations/`) | Stock `postgres:16-alpine` (`db/migrations/0001`–`0003`, auto-run via `db/migrate.mjs`) |
+| **Auth** | Supabase Auth (GoTrue) | Built-in email/password (`bcryptjs`) + HTTP-only cookie (`xass_session`) in PostgreSQL |
+| **Object Storage** | Supabase Storage | MinIO / S3-compatible (`project-evidence` & `project-reports` buckets, path-style) |
+| **Runtime & Footprint** | Next.js under PM2 + n8n Docker (+ 11–12 containers if self-hosting Supabase) | **Single root `docker-compose.yml`**: `postgres`, `minio` (+ `minio-init`), `app` (Next.js standalone), `n8n` (~250–400 MB idle infra RAM) |
+| **Best for** | Teams already running Supabase Cloud / self-hosted Supabase | Lean single-VPS / on-prem Docker deployment with zero Supabase bloat |
+
+> **LLM Gateway Tip (Both Options):** If using an OpenAI-compatible gateway behind Cloudflare (e.g. `https://llama.sccic.org/v1`, ~100 s request timeout), set `XASS_EXTRACTION_MAX_GROUP_CHARACTERS=4500` (never below `4000`) and `XASS_LLM_DISABLE_THINKING=1` to avoid `HTTP 524` timeouts.
 
 Never commit or send secrets in Git, screenshots, or public chat. Transfer them through a password manager or another approved secret channel.
+
+---
+
+## Option B — Pure PostgreSQL 16 + MinIO + Docker Compose (`deploy/postgres-minio`)
+
+Use this track for a self-contained, lightweight Docker deployment with **no Supabase dependency**. Full reference and backup/hardening notes are also in `docs/deployment-docker.md` on the `deploy/postgres-minio` branch.
+
+### B.1 Prerequisites
+- Linux VPS with **Docker Engine + Docker Compose v2.24.4+**, Git, and a TLS reverse proxy (Nginx or Caddy).
+- Reverse proxy routes:
+  - App domain (e.g. `https://app.example.com`) → `http://127.0.0.1:3000`
+  - Public S3/MinIO upload endpoint (e.g. `https://s3.example.com`) → `http://127.0.0.1:9000` *(must be reachable from user browsers for direct presigned PUT uploads!)*
+  - n8n domain (e.g. `https://n8n.example.com`) → `http://127.0.0.1:5678`
+
+### B.2 Checkout & Environment Setup
+
+```bash
+mkdir -p ~/apps && cd ~/apps
+git clone REPOSITORY_URL x-assurance
+cd x-assurance
+git checkout deploy/postgres-minio
+
+cp .env.docker.example .env.docker
+chmod 600 .env.docker
+```
+
+Configure these key values in `.env.docker`:
+- `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (app derives `DATABASE_URL` automatically in `docker-compose.yml`).
+- `AUTH_SESSION_SECRET` (generate with `openssl rand -hex 32`) and `AUTH_SESSION_TTL_DAYS=7`.
+- `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` (and matching `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY`).
+- `MINIO_PUBLIC_ENDPOINT`: the browser-reachable HTTPS URL of MinIO/S3 (e.g. `https://s3.example.com` or `http://localhost:9000` for local testing). **Ensure CORS on MinIO/S3 allows `PUT` and `GET` from your app origin** so browser presigned uploads succeed.
+- `XASS_WORKER_SECRET` and `INTERNAL_ASSESSMENT_TOKEN` (strong random secrets; Compose wires `INTERNAL_ASSESSMENT_TOKEN` to both the app and n8n).
+- LLM provider vars (`XASS_LLM_PROVIDER`, `XASS_CLOUD_LLM_BASE_URL`, `XASS_CLOUD_LLM_MODEL`, `XASS_CLOUD_LLM_API_KEY`, etc.).
+
+### B.3 Start Stack & Verify
+
+```bash
+docker compose --env-file .env.docker config --quiet
+docker compose --env-file .env.docker up -d --build
+docker compose --env-file .env.docker ps
+```
+
+On startup:
+1. `postgres` (`postgres:16-alpine`) boots with persistent `pgdata` volume.
+2. `minio` boots with persistent `miniodata` volume, and `minio-init` automatically creates both required buckets: `project-evidence` and `project-reports`.
+3. `app` runs `docker/entrypoint.sh` → executes idempotent `node db/migrate.mjs` (`db/migrations/0001`–`0003`) → starts `node server.js` as non-root `nextjs` (`uid 1001`).
+4. `n8n` boots on `:5678` with internal app URL `http://app:3000`.
+
+Quick health & smoke checks:
+```bash
+curl -I http://127.0.0.1:3000/login
+docker compose --env-file .env.docker logs --tail=50 app
+```
+Then open the app URL → Sign Up → Create Project → upload a test `.xlsx`/`.docx` → confirm metadata → verify Dashboard S-Curve, Reports PDF export (`project-reports`), and AI Assistant.
+
+### B.4 Backup & Updates (`deploy/postgres-minio`)
+- **Database backup:** `docker compose --env-file .env.docker exec -T postgres pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > backup.sql`
+- **Object storage backup:** mirror `miniodata` volume or use `mc mirror` on `project-evidence` and `project-reports`.
+- **Update:** `git pull && docker compose --env-file .env.docker up -d --build` (migrations run idempotently on boot; never run `docker compose down -v`).
+- **OCR note:** the slim Alpine app image supports PDF (text), DOCX, XLSX, PPTX, CSV, and TXT out of the box; scanned-PDF OCR requires Python/ONNX + Ghostscript as documented in `docs/deployment-docker.md`.
+
+---
+
+## Option A — Supabase + PM2 + n8n (`development`)
+
+### Purpose and scope
+
+Provider-neutral preparation guide for a Linux VPS using the `development` branch. The baseline runs Next.js under PM2, n8n and its PostgreSQL database with Docker Compose, and uses the existing hosted or self-hosted Supabase project.
+
+This deployment assumes Supabase migrations have already been applied by the project owner. The deployer needs the environment values below; **do not run Supabase migrations or `supabase db push` as part of this runbook**. If a future application release introduces a migration, stop and have the Supabase owner handle it before deploying that release.
 
 ## What must be prepared
 
