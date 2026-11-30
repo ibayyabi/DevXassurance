@@ -254,9 +254,17 @@ export function advisorSearchFilters(question: string) {
   ].filter(({ pattern }) => pattern.test(normalized));
   const periods = [...question.matchAll(/\b(20\d{2})-(0[1-9]|1[0-2])(?:-\d{2})?\b/gu)];
 
+  // Reporting periods are the evidence cut-off dates this product confirms
+  // (weekly sessions), so an exact day in the question is the period. Only a
+  // bare YYYY-MM falls back to the first day of that month.
+  const exactPeriod = periods.length === 1 && /^20\d{2}-(0[1-9]|1[0-2])-\d{2}$/u.test(periods[0][0])
+    ? periods[0][0]
+    : null;
+
   return {
     evidenceRole: roleMatches.length === 1 ? roleMatches[0].role : null,
-    reportingPeriod: periods.length === 1 ? `${periods[0][1]}-${periods[0][2]}-01` : null,
+    reportingPeriod: exactPeriod
+      ?? (periods.length === 1 ? `${periods[0][1]}-${periods[0][2]}-01` : null),
   };
 }
 

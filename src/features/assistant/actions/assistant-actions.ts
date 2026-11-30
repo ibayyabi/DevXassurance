@@ -198,6 +198,7 @@ export async function askAssistant(
             retrievalQuery,
             retrievalReviewId,
             filters,
+            user.id,
           ),
           loadLatestPublishedSnapshot(projectId, filters.reportingPeriod),
         ]);
@@ -292,6 +293,7 @@ async function retrieveSources(
   question: string,
   reviewId: string | null,
   filters: ReturnType<typeof advisorSearchFilters>,
+  actorId: string,
 ) {
   let rows: RankedChunkRow[];
   try {
@@ -305,6 +307,9 @@ async function retrieveSources(
         reviewId,
         MAX_RETRIEVED_SOURCES,
       ],
+      // The RPC guards on public.current_app_user_id(), which is only set when
+      // the transaction carries the acting user.
+      { actorId },
     );
   } catch {
     return { error: true as const, sources: [] as AssistantSource[] };
