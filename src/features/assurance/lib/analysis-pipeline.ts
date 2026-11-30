@@ -912,7 +912,13 @@ export function applyCoverageGaps(
 ) {
   return findings.map((finding) => {
     const rows = (["baseline", "current"] as const)
-      .map((role) => ({ role, ...coverage[role][finding.domain] }));
+      .map((role) => ({ role, ...coverage[role][finding.domain] }))
+      // Risk is assessed from the current risk register; a baseline workbook
+      // (RAB/Gantt) that carries no risk content — `absent`, or no coverage
+      // record at all — must not downgrade a risk finding the current period
+      // already supports. Missing/unsupported *current* risk coverage still
+      // fails closed below.
+      .filter((row) => !(finding.domain === "risk" && row.role === "baseline"));
     // Hard gaps: this role has no usable evidence at all for the domain, so
     // the finding cannot stand on its own and must fall back to
     // more_evidence_required.
