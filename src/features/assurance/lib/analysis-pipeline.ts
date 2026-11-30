@@ -354,18 +354,24 @@ export async function buildScheduleComparison(
     mappings: milestoneMappings,
     wbsMappings,
   });
-  const finding = buildScheduleFinding(comparisons, extraction.schedule.confidence);
   const progress = buildProgressComparison({
     observations: extraction.progress.observations,
     wbsMappings,
     cutoffDate,
   });
+  // Computed before the finding: an approved S-Curve condition is the
+  // Schedule assessment when no comparable milestone forecast date exists.
   const progressComputedStatuses = buildProgressComputedStatuses({
     observations: extraction.progress.observations,
     wbsMappings,
     cutoffDate,
     rule: ragRule,
   });
+  const finding = buildScheduleFinding(
+    comparisons,
+    extraction.schedule.confidence,
+    progressComputedStatuses,
+  );
   const milestoneLabels = milestoneSourceLabels({
     baselineMilestones: extraction.schedule.baselineMilestones,
     currentMilestones: extraction.schedule.currentMilestones,

@@ -132,6 +132,11 @@ export type ExtractedCostObservation = {
   evidence_chunk_index: number;
   excerpt: string;
   source_location?: ParsedSourceReference["sourceLocation"];
+  // Provenance of the measure wording when the cited row only shows a bare
+  // total label: `document_title` means the artifact's own title names the
+  // role (a purchase request's total is committed cost). Persisted with the
+  // validated group result so a cached group keeps proving it.
+  measure_provenance?: "document_title";
 };
 
 export type AssuranceObservationDomain = "budget" | "schedule" | "progress" | "risk";
@@ -1541,8 +1546,10 @@ async function extractGroupAttempts(
   // model task, which must still process the complete group.
   const derivedDeterministic = adjudicateDeterministicObservations(group);
   const deterministicCoverage = deterministicCoverageComplete(group, derivedDeterministic);
-  const derivedObservations: DeterministicObservations = derivedDeterministic?.observations ??
-    { progress: [], milestones: [], risk_snapshots: [] };
+  const derivedObservations: DeterministicObservations = {
+    ...(derivedDeterministic?.observations ?? { progress: [], milestones: [], risk_snapshots: [] }),
+    cost_observations: deterministicCostClaims(group),
+  };
 
   // A validator correction is addressed to whichever task owns the failing
   // field; sending it to the other task would ask it to fix fields it does not
@@ -1722,6 +1729,23 @@ async function extractGroupAttempts(
           return !derivedIds.has(`${JSON.stringify(ref.sourceLocation ?? null)}\0${id}`);
         });
       };
+      // A derived total row that the model also re-reported would otherwise
+      // double-count the same amount; keep the deterministic row and drop the
+      // model's version of that row/measure.
+      const derivedCostRows = new Set(
+        derivedObservations.cost_observations.map(
+          (row) => `${row.measure}\0${row.source_location?.sheetName ?? ""}\0${row.source_location?.rowStart ?? ""}`,
+        ),
+      );
+      const modelCostRows = Array.isArray(domainFields.cost_observations)
+        ? domainFields.cost_observations.filter((row) =>
+            !isRecord(row) ||
+            typeof row.source_location !== "object" || row.source_location === null ||
+            typeof (row.source_location as Record<string, unknown>).sheetName !== "string" ||
+            !derivedCostRows.has(
+              `${String(row.measure)}\0${String((row.source_location as Record<string, unknown>).sheetName)}\0${String((row.source_location as Record<string, unknown>).rowStart ?? "")}`,
+            ))
+        : domainFields.cost_observations;
       const merged: Record<string, unknown> = {
         facts: analysis.facts,
         summary: analysis.summary,
@@ -1730,7 +1754,9 @@ async function extractGroupAttempts(
         actions: analysis.actions,
         group_metadata_suggestions: analysis.group_metadata_suggestions,
         sheet_interpretation: analysis.sheet_interpretation,
-        cost_observations: domainFields.cost_observations,
+        cost_observations: Array.isArray(modelCostRows)
+          ? [...derivedObservations.cost_observations, ...modelCostRows]
+          : modelCostRows,
         assurance_observations: !isRecord(domainFields.assurance_observations)
           ? domainFields.assurance_observations
           : {
@@ -1908,7 +1934,8 @@ async function extractGroupAttempts(
   if (
     !capRejectionSplittable &&
     firstDerivedReference &&
-    (derivedObservations.progress.length || derivedObservations.milestones.length || derivedObservations.risk_snapshots.length)
+    (derivedObservations.progress.length || derivedObservations.milestones.length ||
+      derivedObservations.risk_snapshots.length || derivedObservations.cost_observations.length)
   ) {
     const partialNote = "The AI analysis of this group failed; only deterministic structured rows are kept.";
     const partial = validateGroupExtraction({
@@ -1922,7 +1949,7 @@ async function extractGroupAttempts(
       health_snapshots: [],
       alerts: [],
       actions: [],
-      cost_observations: [],
+      cost_observations: derivedObservations.cost_observations,
       assurance_observations: {
         milestones: derivedObservations.milestones,
         progress: derivedObservations.progress,
@@ -2426,6 +2453,23 @@ function citedFormulaCacheStatusForValue(
 
 function sourceValueNeedsFormulaReview(status: string | null): boolean {
   return status === "cached_value" || status === "cached_value_recompute_mismatch";
+}
+
+// A formula cell renders its cached result as
+// `SUM(E5:E9) (stored cached result: 62000000; freshness not established)`.
+// The cached result is the value the workbook itself states; the review flag
+// concerns freshness, not which number the source reports. Extracting it here
+// keeps amount normalization independent of the formula text (whose cell
+// references would otherwise read as several numbers) without relaxing any
+// freshness warning.
+const FORMULA_RESULT_TEXT =
+  /\((?:stored cached result|computed from source cells):\s*([^;)]+)/iu;
+
+function formulaCachedResultText(sourceValue: string): string | null {
+  const match = FORMULA_RESULT_TEXT.exec(sourceValue);
+  const candidate = match?.[1]?.trim();
+  if (!candidate || /^(?:blank|empty|unknown|no cached value)/iu.test(candidate)) return null;
+  return normalizeCostAmount(candidate) === null ? null : candidate;
 }
 
 const formulaVerificationCache = new WeakMap<ChunkGroup, Map<string, string>>();
@@ -3687,7 +3731,12 @@ ${wantsSheetInterpretation ? `sheet_interpretation is candidate-only and may app
 function buildDomainEvidencePrompt(
   group: ChunkGroup,
   corrections: string[],
-  deterministicObservations: DeterministicObservations = { progress: [], milestones: [], risk_snapshots: [] },
+  deterministicObservations: DeterministicObservations = {
+    progress: [],
+    milestones: [],
+    risk_snapshots: [],
+    cost_observations: [],
+  },
   deterministicComplete = false,
 ) {
   const derivedMilestones = deterministicObservations.milestones.length;
@@ -4085,6 +4134,7 @@ type DeterministicObservations = {
   progress: ExtractedProgressObservation[];
   milestones: ExtractedMilestoneObservation[];
   risk_snapshots: ExtractedRiskSnapshot[];
+  cost_observations: ExtractedDeterministicCostObservation[];
 };
 
 // Per-claim adjudication result: the derived rows the UNCHANGED fail-closed
@@ -4529,6 +4579,73 @@ function structuredRowReferences(group: ChunkGroup): ParsedSourceReference[] {
 
 const cellKey = (cell: ParsedSourceCell) => `${cell.sheetName}\0${cell.cell}`;
 
+// A workbook's own total row is a single, unambiguously labelled amount with
+// exact cell provenance, so a budget comparison must not depend on a model
+// reporting it. Only explicit totals are derived, and only from artifacts
+// whose own title says what the total means: a RAB/BoQ baseline's GRAND TOTAL
+// is the approved baseline, and a purchase request's sheet TOTAL is committed
+// cost. Everything else (item rows, subtotals of an unrelated recap) stays on
+// the model route.
+type ExtractedDeterministicCostObservation = ExtractedCostObservation & { source_id: string };
+
+function deterministicCostClaims(group: ChunkGroup): ExtractedDeterministicCostObservation[] {
+  const documentName = `${group.taskJob.fileName ?? ""} ${group.taskJob.title ?? ""}`;
+  const rabBaseline = /\b(?:perhitungan|spesifikasi\s+teknis)\b/iu.test(documentName);
+  const purchaseRequest = /\bpengajuan\s+pembelian\b/iu.test(documentName);
+  if (!rabBaseline && !purchaseRequest) return [];
+  const claims: ExtractedDeterministicCostObservation[] = [];
+  for (const reference of structuredRowReferences(group)) {
+    const rowCells = reference.rowCells ?? [];
+    const grandTotalCell = rowCells.find((cell) => /^grand\s+total$/iu.test(cell.value.trim()));
+    const sheetTotalCell = grandTotalCell
+      ? null
+      : rowCells.find((cell) => /^(?:total|jumlah)$/iu.test(cell.value.trim()));
+    const labelCell = grandTotalCell ?? sheetTotalCell;
+    if (!labelCell) continue;
+    const isGrandTotal = Boolean(grandTotalCell);
+    // A plain TOTAL row is only committed cost on a purchase request; on a
+    // RAB baseline it may be an unrelated recap subtotal.
+    if (!isGrandTotal && !purchaseRequest) continue;
+    const amounts = rowCells
+      .filter((cell) => cell !== labelCell)
+      .map((cell) => ({ cell, text: formulaCachedResultText(cell.value) ?? cell.value }))
+      .filter((entry) => normalizeCostAmount(entry.text) !== null)
+      .filter((entry) =>
+        Boolean(entry.cell.currencyHint) ||
+        currencyFromNumberFormat(entry.cell.numberFormat) !== null ||
+        /\b(?:total|jumlah|harga|amount|nilai|biaya|hps|price|cost|anggaran)\b/iu.test(entry.cell.label ?? ""),
+      );
+    // Several monetary cells in one total row do not identify the total.
+    if (amounts.length !== 1) continue;
+    const anchored = deterministicCitationForCell(group, amounts[0].cell);
+    if (!anchored) continue;
+    const claim: ExtractedDeterministicCostObservation = {
+      measure: isGrandTotal ? "approved_baseline" : "committed",
+      source_value: amounts[0].cell.value,
+      normalized_amount: null,
+      currency: null,
+      scope_level: "project",
+      scope_label: null,
+      wbs_code: null,
+      wbs_parent_code: null,
+      wbs_name: null,
+      scope_description: null,
+      period_label: null,
+      as_of_date: null,
+      status_label: null,
+      evidence_chunk_index: anchored.citation.evidence_chunk_index,
+      excerpt: anchored.citation.excerpt,
+      source_location: anchored.citation.source_location,
+      source_id: anchored.citation.source_id,
+      // The total row itself may only say "TOTAL"; the artifact's title is the
+      // evidence that names the measure.
+      measure_provenance: "document_title",
+    };
+    claims.push(claim);
+  }
+  return claims;
+}
+
 
 
 // Only claim completeness when all model-visible sources can be accounted for.
@@ -4560,7 +4677,7 @@ function adjudicateDeterministicObservations(
 ): DeterministicOutcome | null {
   const derived = deterministicCellClaims(group);
   const coveredCells = new Set<string>();
-  let observations: DeterministicObservations = { progress: [], milestones: [], risk_snapshots: [] };
+  let observations: DeterministicObservations = { progress: [], milestones: [], risk_snapshots: [], cost_observations: [] };
   if (derived.progress.length || derived.milestones.length || derived.risk_snapshots.length) {
     // The gate payload needs a schema-valid summary; its citation must resolve
     // to a real source reference of this group.
@@ -4607,6 +4724,7 @@ function adjudicateDeterministicObservations(
       validation.value.assurance_observations.risk_snapshots.map(riskSnapshotClaimKey),
     );
     observations = {
+      cost_observations: [],
       progress: derived.progress.filter((row) => acceptedProgress.has(progressClaimKey(row))),
       milestones: derived.milestones.filter((row) => acceptedMilestones.has(milestoneClaimKey(row))),
       risk_snapshots: derived.risk_snapshots.filter((row) =>
@@ -4648,6 +4766,8 @@ function adjudicateDeterministicObservations(
 
 const CANDIDATE_AMBIGUITY_COVERAGE_REASON =
   "This group contains a candidate-only ambiguous worksheet interpretation.";
+const FORMULA_UNAVAILABLE_COVERAGE_REASON =
+  "A formula result in this source group is unavailable; this group cannot prove that the domain has no value.";
 
 const DOMAIN_HEADER_RELEVANCE: Record<AssuranceObservationDomain, RegExp> = {
   budget: /\b(?:budget|cost|biaya|harga|rab|eac|bac|actual\s*cost|spend|procurement|hardware|pembelian|estimasi|total|idr|usd|rp)\b/i,
@@ -5819,11 +5939,21 @@ function validateGroupExtraction(
           : null;
         const explicitTextScope = scopeLabel ? hasExplicitTextScope(citation, scopeLabel, sourceValue) : false;
         const measureCue = COST_MEASURE_SOURCE_CUES[measure as ExtractedCostObservation["measure"]];
+        // A total row may prove its measure from the artifact's own title (a
+        // purchase request's TOTAL is committed cost). The claim must still
+        // say so explicitly, and the title must actually contain the cue.
+        const measureContext = observation.measure_provenance === "document_title"
+          ? `${group.taskJob.fileName ?? ""} ${group.taskJob.title ?? ""} | `
+          : "";
         if (
           citation &&
           sourceValue &&
           measureCue &&
-          !costMeasureMatchesCitation(measure as ExtractedCostObservation["measure"], sourceValue, citation.excerpt)
+          !costMeasureMatchesCitation(
+            measure as ExtractedCostObservation["measure"],
+            sourceValue,
+            `${measureContext}${citation.excerpt}`,
+          )
         ) {
           rowErrors.push(`${path}.measure does not match its cited source`);
         }
@@ -5894,16 +6024,22 @@ function validateGroupExtraction(
           warnObservationInvalidRow("budget", path, rowErrors);
           return;
         }
-        const citedCurrency = !costNeedsFormulaReview && citation
+        // The amount normalizes from the value the source itself states: a
+        // rendered formula contributes its cached result, and the freshness
+        // warning above still marks the observation for review. A formula
+        // whose cached result is unusable leaves no amount (fail closed).
+        const amountText = formulaCachedResultText(sourceValue!) ??
+          (costNeedsFormulaReview ? null : sourceValue!);
+        const citedCurrency = citation
           ? currencyFromSourceReferenceFormat(referenceForCitation(citation), sourceValue!)
           : null;
         costObservations.push({
           measure: measure as ExtractedCostObservation["measure"],
           source_value: sourceValue!,
-          normalized_amount: costNeedsFormulaReview ? null : normalizeCostAmount(sourceValue!),
-          currency: costNeedsFormulaReview || citedCurrency === false
+          normalized_amount: amountText === null ? null : normalizeCostAmount(amountText),
+          currency: amountText === null || citedCurrency === false
             ? null
-            : costCurrencyWithCitedFormat(resolveCostCurrency(sourceValue!), citedCurrency),
+            : costCurrencyWithCitedFormat(resolveCostCurrency(amountText), citedCurrency),
           scope_level: scopeLevel as ExtractedCostObservation["scope_level"],
           // A project total has one scope, so a label and any work-package
           // identity there carry no comparison meaning and are dropped to keep
@@ -5926,6 +6062,11 @@ function validateGroupExtraction(
           evidence_chunk_index: citation!.evidence_chunk_index,
           source_location: citation!.source_location,
           excerpt: costExcerpt(citation!.excerpt, sourceValue!),
+          // Kept on the validated row so a cached group result still proves
+          // its measure against the artifact title on re-validation.
+          ...(observation.measure_provenance === "document_title"
+            ? { measure_provenance: "document_title" as const }
+            : {}),
         });
       });
     }
@@ -6421,11 +6562,16 @@ function validateGroupExtraction(
             : observationCounts[domain] > 0
               ? "processed"
               : "absent";
-      const reason = warnings.length
-        ? warnings.join(" ").slice(0, 1000)
-        : unavailableFormula
-          ? "A formula result in this source group is unavailable; this group cannot prove that the domain has no value."
-          : conflicts.length
+      // An unavailable formula always states itself in the reason, even when
+      // row exclusions also occurred, so a document-level roll-up can tell a
+      // minor row exclusion (processed elsewhere is enough) from a group that
+      // genuinely could not prove the domain.
+      const reason = warnings.length || unavailableFormula
+        ? uniqueText([
+            ...(unavailableFormula ? [FORMULA_UNAVAILABLE_COVERAGE_REASON] : []),
+            ...warnings,
+          ]).join(" ").slice(0, 1000)
+        : conflicts.length
             ? conflicts.join(" ").slice(0, 1000)
             : domainCandidateAmbiguity
               ? CANDIDATE_AMBIGUITY_COVERAGE_REASON
@@ -7003,7 +7149,20 @@ function aggregateGroups(
         );
         return sharesProcessedSheet || groupPotentiallyRelevantToDomain(chunkGroup, domain);
       });
-      const state: AssuranceCoverageState = states.includes("unprocessed")
+      // A provenance-verified risk snapshot already proves the document's risk
+      // evidence. Minor model risk rows excluded in another group of the same
+      // document must not downgrade that back to `unprocessed`; the exclusion
+      // still shows in the reason. A group whose formula result was
+      // unavailable still blocks, because it could not prove the domain at
+      // all (fail closed).
+      const riskRowExclusionsOnly =
+        domain === "risk" &&
+        assuranceObservations.risk_snapshots.length > 0 &&
+        states.includes("processed") &&
+        domainCoverage.every((item) =>
+          item.state !== "unprocessed" ||
+          !(item.reason ?? "").includes(FORMULA_UNAVAILABLE_COVERAGE_REASON));
+      const state: AssuranceCoverageState = states.includes("unprocessed") && !riskRowExclusionsOnly
         ? "unprocessed"
         : hasBlockingAmbiguity
           ? "ambiguous_conflicting"

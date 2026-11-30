@@ -152,10 +152,17 @@ export function buildMilestoneComparisons(input: {
  * The single Schedule finding for the review: the worst comparable milestone
  * delay against the agreed thresholds, or a named evidence gap when no
  * milestone has both a baseline and a reported forecast date.
+ *
+ * When no comparable milestone date exists but an approved project progress
+ * rule assessed a computed S-Curve condition, that condition assesses the
+ * domain instead: the review then states transparently that per-milestone
+ * forecast finish dates were not reported. Neither source leaves the finding
+ * at `more_evidence_required`.
  */
 export function buildScheduleFinding(
   comparisons: readonly MilestoneComparison[],
   scheduleConfidence: number | null,
+  progressStatuses: readonly ProgressComputedStatus[] = [],
 ): EvaluatedFinding {
   const comparable = comparisons.filter(
     (comparison): comparison is MilestoneComparison & { delayDays: number } =>
@@ -163,6 +170,81 @@ export function buildScheduleFinding(
   );
 
   if (comparable.length === 0) {
+    // Only an approved project rule (never the system default) and a computed
+    // condition can assess the domain. A threshold default is not an approval,
+    // so without one the finding stays an evidence gap.
+    type AssessedProgress = ProgressComputedStatus & {
+      condition: "on_track" | "needs_attention" | "critical";
+      variancePercentPoints: number;
+    };
+    const assessed = progressStatuses.filter(
+      (status): status is AssessedProgress =>
+        status.condition !== "unassessed" &&
+        typeof status.variancePercentPoints === "number" &&
+        status.thresholdSource === "project_rule" &&
+        Boolean(status.ruleVersion),
+    );
+    if (assessed.length) {
+      const severityRank: Record<AssessedProgress["condition"], number> = {
+        on_track: 0,
+        needs_attention: 1,
+        critical: 2,
+      };
+      const worst = assessed.reduce((current, candidate) =>
+        severityRank[candidate.condition] > severityRank[current.condition] ? candidate : current,
+      );
+      const scope = worst.scopeLevel === "wbs" && worst.scopeLabel
+        ? `WBS ${worst.scopeLabel}`
+        : worst.scopeLevel === "project"
+          ? "project"
+          : "the reported scope";
+      const varianceText = `${Math.abs(worst.variancePercentPoints)} percentage point${
+        Math.abs(worst.variancePercentPoints) === 1 ? "" : "s"
+      } ${worst.variancePercentPoints < 0 ? "below" : "above"} plan`;
+      return {
+        domain: "schedule",
+        condition: worst.condition,
+        severity: severityFor(worst.condition),
+        headline:
+          worst.condition === "on_track"
+            ? "Approved progress S-Curve is on track"
+            : `Approved progress S-Curve is ${
+                worst.condition === "critical" ? "critically behind plan" : "behind plan"
+              }`,
+        explanation: `Per-milestone forecast finish dates were not reported, so the Schedule condition follows the approved progress rule ${
+          worst.ruleVersion
+        }: actual progress is ${varianceText} for ${scope}.`,
+        baselineValue: {
+          measure: "planned_progress_percent",
+          percent: worst.planned?.percent ?? null,
+          period_label: worst.planned?.periodLabel ?? null,
+          as_of_date: worst.asOfDate,
+          scope_level: worst.scopeLevel,
+          scope_label: worst.scopeLabel,
+          rule_version: worst.ruleVersion,
+        },
+        currentValue: {
+          measure: "actual_progress_percent",
+          percent: worst.actual?.percent ?? null,
+          period_label: worst.actual?.periodLabel ?? null,
+          as_of_date: worst.asOfDate,
+          scope_level: worst.scopeLevel,
+          scope_label: worst.scopeLabel,
+          rule_version: worst.ruleVersion,
+        },
+        variance: { variance_percent_points: worst.variancePercentPoints },
+        requiredEvidence: [],
+        sourceExcerpts: [
+          ...(worst.planned?.excerpt
+            ? [{ ...(worst.planned.sourceRef ?? {}), role: "baseline" as const, excerpt: worst.planned.excerpt.slice(0, 500) }]
+            : []),
+          ...(worst.actual?.excerpt
+            ? [{ ...(worst.actual.sourceRef ?? {}), role: "current" as const, excerpt: worst.actual.excerpt.slice(0, 500) }]
+            : []),
+        ],
+        confidence: scheduleConfidence,
+      };
+    }
     const gapLabels = comparisons.map((comparison) =>
       comparison.scopeLabel
         ? `${comparison.canonicalLabel} (WBS ${comparison.scopeLabel})`
