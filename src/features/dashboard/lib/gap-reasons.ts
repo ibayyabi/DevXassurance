@@ -415,6 +415,24 @@ const validatorPhrases: [RegExp, LocalizedReason][] = [
       "Check the cost section of the report.",
     ),
   ],
+  [
+    /no explicitly reported eac was found in the selected current evidence/i,
+    phrase(
+      "Perkiraan biaya akhir (EAC) belum ditemukan pada dokumen periode berjalan",
+      "Sertakan laporan realisasi biaya atau perkiraan biaya penyelesaian (EAC).",
+      "No explicitly reported EAC was found in the current-period evidence",
+      "Include a cost realization report or an estimate at completion (EAC).",
+    ),
+  ],
+  [
+    /no validated observation coverage exists for this source version/i,
+    phrase(
+      "Belum ada cakupan observasi tervalidasi untuk versi berkas ini",
+      "Proses ulang berkas ini agar cakupan observasinya tercatat.",
+      "No validated observation coverage exists for this version of the file",
+      "Reprocess this file so its observation coverage is recorded.",
+    ),
+  ],
   // The five exclusion shapes that recur most often in real documents. Each
   // names exactly what failed and the one step that closes it; a scope_label
   // exclusion (`scope_label is not present in`) never matches the label row
@@ -746,8 +764,11 @@ export type EvidenceExplanationSummary = {
 };
 
 const singleTokenDocument = /([A-Za-z0-9_\-]+\.(?:xlsx|xls|csv|pdf|docx|doc)):/gi;
-const multiWordDocument = /((?:[A-Z0-9_\-]+\s+)+[A-Z0-9_\-]+\.(?:xlsx|xls|csv|pdf|docx|doc)):/g;
+const multiWordDocument = /((?:[A-Z0-9_\-]+\s+)+[A-Z0-9_\-]+\.(?:xlsx|xls|csv|pdf|docx|doc)):/gi;
 const coverageEntry = /Source chunks? \d+\s*[-–]\s*\d+\s*:\s*([^.]*\.)/gi;
+// A document prefix may state its reason directly instead of listing source
+// chunks: `Document.xlsx: No validated observation coverage ...`.
+const documentReasonEntry = /^\s*([^.:][^.]*\.)/;
 
 function addGroup(
   counts: Map<string, EvidenceGapGroup>,
@@ -778,7 +799,16 @@ export function summarizeEvidenceExplanation(
   locale: GapLocale = "id",
 ): EvidenceExplanationSummary {
   if (!explanation) return { summary: null, groups: [] };
-  const coverageIndex = explanation.search(/coverage gap:/i);
+  const coverageMarker = explanation.search(/coverage gap:/i);
+  const firstDocument = Math.min(
+    ...[/[A-Za-z0-9_\-]+\.(?:xlsx|xls|csv|pdf|docx|doc):/i,
+      /(?:[A-Z0-9_\-]+\s+)+[A-Z0-9_\-]+\.(?:xlsx|xls|csv|pdf|docx|doc):/i]
+      .map((pattern) => explanation.search(pattern))
+      .filter((index) => index >= 0),
+  );
+  const coverageIndexes = [coverageMarker, Number.isFinite(firstDocument) ? firstDocument : -1]
+    .filter((index) => index >= 0);
+  const coverageIndex = coverageIndexes.length ? Math.min(...coverageIndexes) : -1;
   const leadText = coverageIndex >= 0 ? explanation.slice(0, coverageIndex) : explanation;
   const coverageText = coverageIndex >= 0 ? explanation.slice(coverageIndex) : "";
   const summary = leadText.trim()
@@ -808,6 +838,17 @@ export function summarizeEvidenceExplanation(
     const index = match.index ?? 0;
     const owner = documents.filter((document) => document.index < index).pop();
     addGroup(counts, owner?.title ?? null, match[1], locale);
+  }
+  for (let index = 0; index < documents.length; index += 1) {
+    const segment = coverageText.slice(
+      documents[index].end,
+      documents[index + 1]?.index ?? coverageText.length,
+    );
+    // `Source chunks N-M:` entries belong to the loop above; only a reason
+    // stated directly after the document prefix is read here.
+    if (/^\s*Source chunks? \d/i.test(segment)) continue;
+    const match = documentReasonEntry.exec(segment);
+    if (match) addGroup(counts, documents[index].title, match[1], locale);
   }
 
   return {
