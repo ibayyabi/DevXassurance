@@ -90,6 +90,9 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required (min 8 chars)}
       MINIO_BUCKET: ${MINIO_BUCKET:-project-evidence}
       INTERNAL_ASSESSMENT_TOKEN: ${INTERNAL_ASSESSMENT_TOKEN:?INTERNAL_ASSESSMENT_TOKEN is required}
+      # Internal worker/assessment routes authenticate with these headers.
+      XASS_WORKER_SECRET: ${XASS_WORKER_SECRET:?XASS_WORKER_SECRET is required}
+      XASS_ASSESSMENT_SECRET: ${INTERNAL_ASSESSMENT_TOKEN:?INTERNAL_ASSESSMENT_TOKEN is required}
       # AI provider selection (see .env.docker.example; no analysis fallback)
       XASS_LLM_PROVIDER: ${XASS_LLM_PROVIDER:-ollama_cloud}
       XASS_LLM_TIMEOUT_MS: ${XASS_LLM_TIMEOUT_MS:-120000}
@@ -120,8 +123,9 @@ services:
       TZ: ${TZ:-Asia/Jakarta}
       N8N_DIAGNOSTICS_ENABLED: "false"
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "false" # workflow Code nodes read $env
-      # Automatic assessment calls the app over the compose network.
+      # Automatic assessment and document polling call the app over the compose network.
       XASS_APP_URL: http://app:3000
+      XASS_WORKER_SECRET: ${XASS_WORKER_SECRET:?XASS_WORKER_SECRET is required}
       XASS_ASSESSMENT_SECRET: ${INTERNAL_ASSESSMENT_TOKEN:?INTERNAL_ASSESSMENT_TOKEN is required}
       XASS_ASSESSMENT_WEBHOOK_SECRET: ${XASS_ASSESSMENT_WEBHOOK_SECRET:-}
     volumes:

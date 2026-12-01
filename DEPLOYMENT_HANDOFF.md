@@ -63,6 +63,11 @@ On startup:
 2. `minio` boots with persistent `miniodata` volume, and `minio-init` automatically creates both required buckets: `project-evidence` and `project-reports`.
 3. `app` runs `docker/entrypoint.sh` → executes idempotent `node db/migrate.mjs` (`db/migrations/0001`–`0003`) → starts `node server.js` as non-root `nextjs` (`uid 1001`).
 4. `n8n` boots on `:5678` with internal app URL `http://app:3000`.
+5. In n8n, import and **activate both** workflows from `workflows/n8n/`:
+   - `x-assurance-document-polling.json` — every minute, claims one queued document job and runs the parse-document worker (`POST /api/internal/workers/drain`).
+   - `x-assurance-automatic-assessment.json` — drains the assessment queue after publication.
+
+   Do **not** import the legacy `x-assurance-supabase-document-*.json` workflows: they require `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` and belong to the Supabase track (Option A) only.
 
 Quick health & smoke checks:
 ```bash
