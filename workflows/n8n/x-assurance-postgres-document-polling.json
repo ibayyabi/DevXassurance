@@ -1,0 +1,307 @@
+{
+  "name": "X-Assurance PostgreSQL Document Polling (No-Redeploy)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "pg-poll-schedule",
+      "name": "Poll Document Queue (1 min)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select * from public.claim_next_available_document_job();",
+        "options": {}
+      },
+      "id": "pg-claim-job",
+      "name": "Claim Next Document Job (Postgres)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        300
+      ],
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-claimed-job",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-has-job",
+      "name": "Has Claimed Job?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ (($env.XASS_APP_URL || 'http://app:3000').replace(/\\/$/, '')) + '/api/workers/parse-document' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-xass-worker-secret",
+              "value": "={{ $env.XASS_WORKER_SECRET || 'REPLACE_WITH_YOUR_XASS_WORKER_SECRET' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.id, claim_token: $json.claim_token, project_id: $json.project_id, document_id: $json.document_id }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 1800000
+        }
+      },
+      "id": "call-parse-worker",
+      "name": "Call Document Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $('Claim Next Document Job (Postgres)').first().json;\nconst res = $input.first().json;\nconst statusCode = Number(res.statusCode ?? 0);\nconst rawBody = res.body;\nconst body = typeof rawBody === 'string'\n  ? (() => { try { return JSON.parse(rawBody); } catch { return { errorMessage: rawBody.slice(0, 500) }; } })()\n  : (rawBody && typeof rawBody === 'object' ? rawBody : {});\n\nlet outcome = 'failed';\nif (statusCode === 200 && body.ok === true) {\n  outcome = 'completed';\n} else if (body.status === 'retrying') {\n  outcome = 'retrying';\n}\n\nreturn [{\n  json: {\n    outcome,\n    statusCode,\n    job_id: job.id,\n    claim_token: job.claim_token,\n    project_id: job.project_id,\n    document_id: job.document_id,\n    result_json: JSON.stringify(body),\n    error_code: String(body.errorCode || `worker_http_${statusCode || 0}`),\n    error_message: String(body.errorMessage || body.message || `Worker returned HTTP ${statusCode}`)\n  }\n}];"
+      },
+      "id": "normalize-worker-outcome",
+      "name": "Normalize Worker Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.outcome }}",
+                    "rightValue": "completed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "completed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.outcome }}",
+                    "rightValue": "failed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "failed"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none"
+        }
+      },
+      "id": "route-outcome",
+      "name": "Route Outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1400,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select public.complete_document_job($1::uuid, $2::uuid, $3::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id, $json.claim_token, $json.result_json] }}"
+        }
+      },
+      "id": "pg-complete-job",
+      "name": "Complete Document Job (Postgres)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1660,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select public.fail_document_job_attempt($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::text, $6::text);",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id, $json.project_id, $json.document_id, $json.claim_token, $json.error_code, $json.error_message] }}"
+        }
+      },
+      "id": "pg-fail-job",
+      "name": "Fail Document Job Attempt (Postgres)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1660,
+        340
+      ]
+    }
+  ],
+  "connections": {
+    "Poll Document Queue (1 min)": {
+      "main": [
+        [
+          {
+            "node": "Claim Next Document Job (Postgres)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Next Document Job (Postgres)": {
+      "main": [
+        [
+          {
+            "node": "Has Claimed Job?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Claimed Job?": {
+      "main": [
+        [
+          {
+            "node": "Call Document Worker",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Call Document Worker": {
+      "main": [
+        [
+          {
+            "node": "Normalize Worker Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Worker Outcome": {
+      "main": [
+        [
+          {
+            "node": "Route Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Outcome": {
+      "main": [
+        [
+          {
+            "node": "Complete Document Job (Postgres)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fail Document Job Attempt (Postgres)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "xass-pg-doc-polling-v1",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
