@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canManageProject } from "@/features/projects/lib/roles";
+import { assuranceReportFileName } from "@/features/reports/lib/filename";
 import { renderReportDocx, renderReportPdf } from "@/features/reports/lib/render-report";
 import { audiences, detailLevels, type ReportType } from "@/features/reports/lib/constants";
 import { buildReportSections } from "@/features/reports/lib/snapshot";
@@ -270,7 +271,11 @@ export async function exportReport(formData: FormData) {
       report_fingerprint: reportFingerprint,
       format: extension,
       storage_path: storagePath,
-      file_name: `project-assurance-${preview.report_type}-${generatedStamp}.${extension}`,
+      file_name: assuranceReportFileName(
+        membership.projectName,
+        preview.reporting_period,
+        extension,
+      ),
       file_size: reportBytes.byteLength,
     },
   });

@@ -104,6 +104,7 @@ function fixture(options = {}) {
     '@/features/assurance/lib/review-period':reviewPeriod,
     '@/features/assurance/lib/analysis-pipeline':analysisPipeline,
     '@/features/reports/lib/constants':parse('src/features/reports/lib/constants.ts'),
+    '@/features/reports/lib/filename':parse('src/features/reports/lib/filename.ts'),
     '@/features/reports/lib/snapshot':load('src/features/reports/lib/snapshot.ts', {'@/features/assurance/lib/review-period':reviewPeriod}),
     '@/features/reports/lib/snapshot-source':load('src/features/reports/lib/snapshot-source.ts', {'@/features/assurance/lib/review-period':reviewPeriod,'./snapshot':parse('src/features/reports/lib/snapshot.ts')}),
     '@/features/reports/lib/render-report':{renderReportPdf:async(input)=>{renders.push(input);return Buffer.from('PDF')},
@@ -353,7 +354,21 @@ test('an automatic draft is approved and exported through the automatic action o
   assert.deepEqual(e.calls.map(call=>[call.name,call.input.p_operation]),[
     ['automatic_report_operation','export_check'],['automatic_report_operation','export_finish']]);
   assert.equal(e.calls[1].input.p_payload.report_fingerprint,'content-1');
+  assert.equal(e.calls[1].input.p_payload.file_name,'laporan-assurance-project-october-2026.docx');
+  assert.equal(e.uploads[0],'project-1/preview-1-fixture-uuid.docx','the storage key stays unique');
   assert.equal(e.uploads.length,1);assert.deepEqual(e.removals,[]);
+});
+test('export filenames are ASCII-safe and fall back to a plain report name',()=>{
+  const {assuranceReportFileName}=parse('src/features/reports/lib/filename.ts');
+  assert.equal(assuranceReportFileName('Proyek Gardu Induk','2026-10','pdf'),'laporan-assurance-proyek-gardu-induk-2026-10.pdf');
+  assert.equal(assuranceReportFileName('!!!','', 'pdf'),'laporan-assurance.pdf');
+  assert.equal(assuranceReportFileName('Café Déjà','2026-10-16','docx'),'laporan-assurance-cafe-deja-2026-10-16.docx');
+});
+test('a PDF export carries the human-readable download name, not the raw UUID pair',async()=>{
+  const f=fixture({legacy:true});
+  await f.automatic.exportAutomaticReport(form({previewId:'preview-1',format:'pdf'}));
+  assert.equal(f.calls[1].input.p_payload.file_name,'laporan-assurance-project-october-2026.pdf');
+  assert.equal(f.uploads[0],'project-1/preview-1-fixture-uuid.pdf');
 });
 test('a missing report draft is rejected before any RPC',async()=>{
   const f=fixture({missingPreview:true});

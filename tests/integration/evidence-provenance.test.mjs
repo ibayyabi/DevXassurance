@@ -3404,6 +3404,64 @@ test("missing domain fields fail closed even when analysis echoes stray placehol
   assert.equal(row.result, null);
 });
 
+test("top-level assurance arrays are normalized and retried with the required shape", async () => {
+  const text = "Progress: 42% over W4.";
+  const chunks = [{ chunkIndex: 0, chunkText: text, sectionLabel: "Weekly" }];
+  const store = memoryGroupStore();
+  let domainTaskCalls = 0;
+  const domainPrompts = [];
+  const mock = async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[1].content;
+    if (isExecutiveSummaryPrompt(prompt)) {
+      const input = JSON.parse(prompt.match(/^EXECUTIVE_SUMMARY_INPUT_JSON=(.+)$/m)[1]);
+      return modelResponse(executiveSummaryOutput(input));
+    }
+    const references = documentContextFromPrompt(prompt);
+    if (isClassificationPrompt(prompt)) return modelResponse(classificationOutput(references));
+    if (prompt.includes("Task: collect every source-backed cost")) {
+      domainTaskCalls += 1;
+      domainPrompts.push(prompt);
+      // First answer omits both owning keys and must fail closed. The retry
+      // nests nothing and puts every assurance array at the top level, which
+      // the worker normalizes without dropping the progress entry.
+      if (domainTaskCalls === 1) return modelResponse({});
+      return modelResponse({
+        cost_observations: [],
+        milestones: [],
+        progress: [{
+          raw_value: "42%",
+          percent: 42,
+          scope_level: "project",
+          scope_label: null,
+          period_label: null,
+          as_of_date: null,
+          excerpt: references[0].text,
+          source_id: references[0].source_id,
+        }],
+        risk_snapshots: [],
+        risk_register_statements: [],
+      });
+    }
+    return modelResponse(baseGroupOutput(references));
+  };
+  const outcome = await withLocalOllama(mock, async () =>
+    await extractDocumentGroups(
+      job(text, { fileName: "top-level-assurance-arrays.txt" }),
+      chunks,
+      { parserVersion: "top-level-assurance-arrays-v1" },
+      store,
+    ),
+  );
+  assert.equal(outcome.ok, true, outcome.ok ? undefined : outcome.errorMessage);
+  assert.equal(domainTaskCalls, 2, "the missing shape earns one correction retry");
+  assert.match(domainPrompts[1], /"assurance_observations".*all four arrays/);
+  assert.deepEqual(
+    outcome.extraction.assurance_observations.progress.map((item) => item.percent),
+    [42],
+    "the top-level entry is moved into assurance_observations, not discarded",
+  );
+});
+
 test("missing nested assurance arrays do not become completed empty evidence", async () => {
   const text = "Progress: 42% over W4.";
   const chunks = [{ chunkIndex: 0, chunkText: text, sectionLabel: "Weekly" }];

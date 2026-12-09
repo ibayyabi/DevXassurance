@@ -1,7 +1,8 @@
 "use client";
 
 import { Check, ChevronDown, RefreshCw } from "lucide-react";
-import { useFormStatus } from "react-dom";
+import { useRouter } from "next/navigation";
+import { useTransition } from "react";
 
 import { recalculateAutomaticAssessment } from "@/features/dashboard/actions/assessment-actions";
 
@@ -111,12 +112,31 @@ export function AssessmentPeriodSelect({
   );
 }
 
-/** Submit state lives inside the form so the button can disable itself. */
-function RecalculateButton() {
-  const { pending } = useFormStatus();
+/**
+ * The server action is awaited by the transition itself, so the pending label
+ * always clears when the action resolves or rejects, then the dashboard data is
+ * refreshed without waiting for a manual reload.
+ */
+function RecalculateButton({ projectId }: { projectId: string }) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const recalculate = () => {
+    if (pending) return;
+    startTransition(async () => {
+      const data = new FormData();
+      data.set("projectId", projectId);
+      try {
+        await recalculateAutomaticAssessment(data);
+        router.refresh();
+      } catch (error) {
+        console.error("Automatic assessment recalculation failed", error);
+      }
+    });
+  };
   return (
     <button
-      type="submit"
+      type="button"
+      onClick={recalculate}
       disabled={pending}
       aria-busy={pending}
       className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-ui-border bg-surface px-2.5 text-xs font-medium text-ink transition-colors hover:bg-plan-track focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-base disabled:cursor-not-allowed disabled:opacity-60"
@@ -185,12 +205,7 @@ export function DashboardHeader({
         ) : null}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2 justify-self-start sm:justify-self-end">
-        {canManage ? (
-          <form action={recalculateAutomaticAssessment}>
-            <input type="hidden" name="projectId" value={projectId} />
-            <RecalculateButton />
-          </form>
-        ) : null}
+        {canManage ? <RecalculateButton projectId={projectId} /> : null}
         <AssessmentPeriodSelect
           projectId={projectId}
           selectedCutoff={cutoff}
