@@ -354,8 +354,8 @@ test('an automatic draft is approved and exported through the automatic action o
   assert.deepEqual(e.calls.map(call=>[call.name,call.input.p_operation]),[
     ['automatic_report_operation','export_check'],['automatic_report_operation','export_finish']]);
   assert.equal(e.calls[1].input.p_payload.report_fingerprint,'content-1');
-  assert.equal(e.calls[1].input.p_payload.file_name,'laporan-assurance-project-october-2026.docx');
-  assert.equal(e.uploads[0],'project-1/preview-1-fixture-uuid.docx','the storage key stays unique');
+  assert.equal(e.calls[1].input.p_payload.file_name,'preview-1-fixture-uuid.docx');
+  assert.equal(e.uploads[0],'project-1/preview-1-fixture-uuid.docx','the storage key matches DB RPC invariant');
   assert.equal(e.uploads.length,1);assert.deepEqual(e.removals,[]);
 });
 test('export filenames are ASCII-safe and fall back to a plain report name',()=>{
@@ -364,10 +364,10 @@ test('export filenames are ASCII-safe and fall back to a plain report name',()=>
   assert.equal(assuranceReportFileName('!!!','', 'pdf'),'laporan-assurance.pdf');
   assert.equal(assuranceReportFileName('Café Déjà','2026-10-16','docx'),'laporan-assurance-cafe-deja-2026-10-16.docx');
 });
-test('a PDF export carries the human-readable download name, not the raw UUID pair',async()=>{
+test('a PDF export persists the RPC-required storage filename while signed downloads use the friendly name',async()=>{
   const f=fixture({legacy:true});
   await f.automatic.exportAutomaticReport(form({previewId:'preview-1',format:'pdf'}));
-  assert.equal(f.calls[1].input.p_payload.file_name,'laporan-assurance-project-october-2026.pdf');
+  assert.equal(f.calls[1].input.p_payload.file_name,'preview-1-fixture-uuid.pdf');
   assert.equal(f.uploads[0],'project-1/preview-1-fixture-uuid.pdf');
 });
 test('a missing report draft is rejected before any RPC',async()=>{

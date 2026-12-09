@@ -6,7 +6,6 @@ import { revalidatePath } from "next/cache";
 import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canManageProject } from "@/features/projects/lib/roles";
 import type { ReportType } from "@/features/reports/lib/constants";
-import { assuranceReportFileName } from "@/features/reports/lib/filename";
 import { renderReportDocx, renderReportPdf } from "@/features/reports/lib/render-report";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
 
@@ -60,12 +59,8 @@ export async function exportAutomaticReport(formData: FormData) {
     sections: preview.edited_sections ?? preview.original_sections,
     evidenceCounts: preview.included_evidence_counts,
   });
-  const fileName = assuranceReportFileName(
-    membership.projectName,
-    preview.reporting_period,
-    format,
-  );
-  const path = `${projectId}/${preview.id}-${randomUUID()}.${format}`;
+  const fileName = `${preview.id}-${randomUUID()}.${format}`;
+  const path = `${projectId}/${fileName}`;
   const { error: uploadError } = await supabase.storage.from("project-reports").upload(path, bytes, {
     upsert: false,
     contentType: format === "pdf"

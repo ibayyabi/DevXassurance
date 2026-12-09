@@ -6,6 +6,7 @@ import type {
   ReportSnapshotRef,
   ReportSnapshotSource,
 } from "@/features/reports/lib/snapshot";
+import { assuranceReportFileName } from "@/features/reports/lib/filename";
 import { listPublishedSnapshots } from "@/features/reports/lib/snapshot-source";
 
 export type ReportPreview = {
@@ -118,13 +119,18 @@ export async function getReportsWorkspace(projectId: string, selectedPreviewId?:
   // Storage is signed per row; only the visible history is signed.
   const [exports] = await Promise.all([Promise.all(
     ((exportsData ?? []) as unknown as ReportExportRow[]).map(async (row) => {
+      const downloadName = assuranceReportFileName(
+        membership.projectName,
+        preview?.reportingPeriod,
+        row.export_format,
+      );
       const { data: signed } = await supabase.storage
         .from(row.storage_bucket)
         .createSignedUrl(row.storage_path, 60 * 10, {
-          download: row.file_name,
+          download: downloadName,
         });
 
-      return mapExport(row, signed?.signedUrl ?? null);
+      return mapExport({ ...row, file_name: downloadName }, signed?.signedUrl ?? null);
     }),
   ), loadManifest()]);
 

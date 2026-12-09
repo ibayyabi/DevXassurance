@@ -4,7 +4,6 @@ import { revalidatePath } from "next/cache";
 
 import { requireProjectMembership } from "@/features/projects/lib/queries";
 import { canManageProject } from "@/features/projects/lib/roles";
-import { assuranceReportFileName } from "@/features/reports/lib/filename";
 import { renderReportDocx, renderReportPdf } from "@/features/reports/lib/render-report";
 import { audiences, detailLevels, type ReportType } from "@/features/reports/lib/constants";
 import { buildReportSections } from "@/features/reports/lib/snapshot";
@@ -243,7 +242,8 @@ export async function exportReport(formData: FormData) {
           evidenceCounts: evidenceAppendix,
         });
 
-  const storagePath = `${projectId}/${previewId}-${generatedStamp}.${extension}`;
+  const fileName = `${previewId}-${generatedStamp}.${extension}`;
+  const storagePath = `${projectId}/${fileName}`;
   const uploadBytes = new ArrayBuffer(reportBytes.byteLength);
   new Uint8Array(uploadBytes).set(reportBytes);
   const file = new Blob([uploadBytes], {
@@ -271,11 +271,7 @@ export async function exportReport(formData: FormData) {
       report_fingerprint: reportFingerprint,
       format: extension,
       storage_path: storagePath,
-      file_name: assuranceReportFileName(
-        membership.projectName,
-        preview.reporting_period,
-        extension,
-      ),
+      file_name: fileName,
       file_size: reportBytes.byteLength,
     },
   });
