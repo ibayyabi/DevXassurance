@@ -58,6 +58,7 @@ export function UploadDocumentForm({
   const router = useRouter();
   const [items, setItems] = useState<UploadItem[]>([]);
   const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
   const [mode, setMode] = useState<UploadMode>("bulk");
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -193,6 +194,11 @@ export function UploadDocumentForm({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pendingRef.current) {
+      setSubmissionError("Menunggu unggahan sebelumnya selesai didaftarkan…");
+      return;
+    }
+
     const form = event.currentTarget;
     const input = form.elements.namedItem("file");
     const files = input instanceof HTMLInputElement ? Array.from(input.files ?? []) : [];
@@ -205,6 +211,7 @@ export function UploadDocumentForm({
       workstream: String(formData.get("workstream") ?? "") || undefined,
     } : {};
     setSubmissionError(null);
+    pendingRef.current = true;
     setPending(true);
     try {
       const { needsRegularBatch, needsZipRow } = planSubmissionRows(files.map((file) => file.name));
@@ -240,15 +247,23 @@ export function UploadDocumentForm({
     } catch (error) {
       setSubmissionError(error instanceof Error ? error.message : "Tidak dapat memulai unggahan. Coba lagi.");
     } finally {
+      pendingRef.current = false;
       setPending(false);
     }
   }
 
   async function retry(item: UploadItem) {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
     setPending(true);
-    await uploadFile(item);
-    setPending(false);
+    try {
+      await uploadFile(item);
+    } finally {
+      pendingRef.current = false;
+      setPending(false);
+    }
   }
+
 
   function summarizeFiles(files: FileList | null) {
     setFileSummary(files?.length ? (files.length === 1 ? files[0].name : `${files.length} file dipilih`) : null);
@@ -257,6 +272,10 @@ export function UploadDocumentForm({
   function handleDrop(event: DragEvent<HTMLLabelElement>) {
     event.preventDefault();
     setDragActive(false);
+    if (pendingRef.current) {
+      setSubmissionError("Menunggu unggahan sebelumnya selesai didaftarkan…");
+      return;
+    }
     const input = fileInputRef.current;
     const dropped = event.dataTransfer.files;
     if (!input || dropped.length === 0) return;
@@ -320,6 +339,7 @@ export function UploadDocumentForm({
               accept={evidenceFileAccept}
               multiple={mode === "bulk"}
               required
+              disabled={pending}
               className="sr-only"
               onChange={(event) => summarizeFiles(event.target.files)}
             />
@@ -353,6 +373,11 @@ export function UploadDocumentForm({
           </div>
         )}
       </div>
+      {pending && (
+        <p role="status" className="mt-3 text-sm text-ink-muted">
+          Menunggu unggahan sebelumnya selesai didaftarkan…
+        </p>
+      )}
       {submissionError && <p className="mt-3 text-sm text-status-critical-text" role="alert">{submissionError}</p>}
       {items.length > 0 && (
         <ul className="mt-4 divide-y divide-ui-border" aria-label="Status unggahan">

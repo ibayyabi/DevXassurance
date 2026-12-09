@@ -139,12 +139,14 @@ export async function resolveReportSnapshot(
         "The assessment snapshot changed while the report was prepared. Generate the report again.",
       );
     }
+    const cutoff = payload.snapshotCutoff || ref.cutoff;
+
     return {
       snapshotId: payload.snapshotVersion,
       reviewId: payload.reviewId,
-      cutoff: payload.snapshotCutoff,
+      cutoff,
       version: payload.snapshotVersion,
-      reportingPeriod: payload.cutoffLabel || formatReportPeriod(payload.snapshotCutoff),
+      reportingPeriod: payload.cutoffLabel || formatReportPeriod(cutoff),
       publishedAt: ref.publishedAt,
       evidenceCount: payload.evidenceCount,
       values: payload.values ?? [],

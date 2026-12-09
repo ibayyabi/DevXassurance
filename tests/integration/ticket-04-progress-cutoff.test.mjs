@@ -431,6 +431,41 @@ test("default thresholds are green at -5 pp, amber at -10 pp, red below -10 pp",
   assert.equal(statusAt(-10.01).condition, "critical");
 });
 
+test("a period-dated subsystem suppresses its phantom undated duplicate at the cut-off", () => {
+  const statuses = buildProgressComputedStatuses({
+    observations: [
+      progress({
+        scopeLevel: "wbs", scopeLabel: "Alarm Kebencanaan", measureKind: "planned",
+        percent: 18.13, asOfDate: "2026-10-16", periodLabel: "W5",
+      }),
+      progress({
+        scopeLevel: "wbs", scopeLabel: "Alarm Kebencanaan", measureKind: "actual",
+        percent: 20.4, asOfDate: "2026-10-16", periodLabel: "W5",
+      }),
+      // Same subsystem under a case/whitespace variant, with no period label.
+      progress({
+        scopeLevel: "wbs", scopeLabel: "  alarm   kebencanaan ", measureKind: "actual",
+        percent: 20.4, asOfDate: "2026-10-16", periodLabel: null,
+      }),
+      // A subsystem with no dated observation at all keeps its undated row.
+      progress({
+        scopeLevel: "wbs", scopeLabel: "Kamera", measureKind: "actual",
+        percent: 10, asOfDate: "2026-10-16", periodLabel: null,
+      }),
+    ],
+    wbsMappings: [],
+    cutoffDate: "2026-10-16",
+    rule: null,
+  });
+  const alarmRows = statuses.filter((status) => /alarm kebencanaan/i.test(status.scopeLabel ?? ""));
+  assert.equal(alarmRows.length, 1, "one row per subsystem, not a dated plus phantom pair");
+  assert.equal(alarmRows[0].periodLabel, "W5");
+  assert.ok(
+    statuses.some((status) => status.scopeLabel === "Kamera" && status.periodLabel === null),
+    "a subsystem with no dated observation still shows its undated row",
+  );
+});
+
 test("missing evidence stays a gap under the default rule, never green or 0%", () => {
   const statuses = buildProgressComputedStatuses({
     observations: [

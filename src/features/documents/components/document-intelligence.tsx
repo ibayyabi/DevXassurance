@@ -810,12 +810,12 @@ function DocumentRow({
           <MetadataConfirmationForm projectId={projectId} document={document} />
         )}
       </div>
-      <dialog ref={panelRef} data-document-details id={`document-panel-${document.id}`} aria-labelledby={`document-title-${document.id}`} className="fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-2xl overflow-y-auto overscroll-contain border-l border-ui-border bg-surface p-0 text-ink shadow-xl backdrop:bg-ink/20">
-        <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-ui-border bg-surface p-5">
+      <dialog ref={panelRef} data-document-details id={`document-panel-${document.id}`} aria-labelledby={`document-title-${document.id}`} className="fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-2xl flex-col overflow-hidden border-l border-ui-border bg-surface p-0 text-ink shadow-xl open:flex backdrop:bg-ink/20">
+        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-ui-border bg-surface p-5">
           <div className="min-w-0"><h3 id={`document-title-${document.id}`} className="text-base font-semibold text-ink [overflow-wrap:anywhere]">{document.fileName}</h3><div className="mt-2 flex flex-wrap items-center gap-2"><StatusBadge status={document.processingStatus} />{versionInfo && <StatusPill tone={versionBadgeTone(versionInfo)}>{versionBadgeLabel(versionInfo, true)}</StatusPill>}</div><ProcessingStatusNote status={document.processingStatus} diagnostic={document.jobDiagnostic} processingError={document.processingError} /></div>
           <Button type="button" variant="outline" size="sm" className="shrink-0" aria-label="Tutup detail dokumen" onClick={() => panelRef.current?.close()}>Tutup</Button>
         </header>
-        <div className="p-5 [overflow-wrap:anywhere]">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5 pb-12 [overflow-wrap:anywhere]">
           {needsMetadataConfirmation(document) && (
             <MetadataConfirmationForm projectId={projectId} document={document} describe />
           )}
@@ -1002,7 +1002,21 @@ function DocumentRow({
       )}
 
 
-      <details className="mt-3 text-sm">
+      <details
+        className="mt-3 text-sm"
+        onToggle={(event) => {
+          if (!event.currentTarget.open) return;
+          const details = event.currentTarget;
+          // The drawer body is the scroll container; bring the submit button
+          // into view once the expanded form has laid out.
+          requestAnimationFrame(() =>
+            details.querySelector('button[type="submit"]')?.scrollIntoView({
+              block: "nearest",
+              behavior: "smooth",
+            }),
+          );
+        }}
+      >
         <summary className="cursor-pointer font-medium text-ink">
           {document.confirmedAt ? "Ubah metadata terkonfirmasi" : "Periksa metadata"}
         </summary>

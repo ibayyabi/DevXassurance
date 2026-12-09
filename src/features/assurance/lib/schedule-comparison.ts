@@ -729,6 +729,45 @@ function sameProgressVarianceFormulaRow(
   );
 }
 
+/** Case/whitespace-insensitive identity for the same reported subsystem. */
+function normalizedScopeLabel(label: string): string {
+  return label.normalize("NFKC").toLocaleLowerCase().replace(/\s+/gu, " ").trim();
+}
+
+/**
+ * A subsystem already shown with a period-dated observation at the selected
+ * cut-off must not also produce a second, phantom row whose period label is
+ * missing (rendered as "Periode tidak tercatat"). Suppress only that duplicate;
+ * a subsystem with no dated observation keeps its undated row.
+ */
+function dedupeUndatedWbsStatuses(
+  statuses: ProgressComputedStatus[],
+  cutoffDate: string | null,
+): ProgressComputedStatus[] {
+  const datedLabels = new Set(
+    statuses
+      .filter(
+        (status) =>
+          status.scopeLevel === "wbs" &&
+          status.scopeLabel &&
+          status.periodLabel &&
+          (!cutoffDate || status.asOfDate === cutoffDate),
+      )
+      .map((status) => normalizedScopeLabel(status.scopeLabel as string)),
+  );
+  if (datedLabels.size === 0) return statuses;
+  return statuses.filter(
+    (status) =>
+      !(
+        status.scopeLevel === "wbs" &&
+        status.scopeLabel &&
+        !status.periodLabel &&
+        (!cutoffDate || status.asOfDate === cutoffDate) &&
+        datedLabels.has(normalizedScopeLabel(status.scopeLabel))
+      ),
+  );
+}
+
 /**
  * Computed progress RAG is an actual-minus-planned variance for one proven
  * scope, exact current cut-off, equal source period labels, and matching proven
@@ -795,7 +834,7 @@ export function buildProgressComputedStatuses(input: {
     entries.set(key, entry);
   });
 
-  return [...entries.values()].map((entry) => {
+  const statuses = [...entries.values()].map((entry): ProgressComputedStatus => {
     const plannedConflict = entry.planned.length > 1;
     const actualConflict = entry.actual.length > 1;
     const planned = entry.planned.length === 1 ? entry.planned[0] : null;
@@ -869,4 +908,5 @@ export function buildProgressComputedStatuses(input: {
       reason,
     };
   });
+  return dedupeUndatedWbsStatuses(statuses, input.cutoffDate);
 }

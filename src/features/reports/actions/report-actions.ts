@@ -240,7 +240,8 @@ export async function exportReport(formData: FormData) {
           evidenceCounts: evidenceAppendix,
         });
 
-  const storagePath = `${projectId}/${previewId}-${generatedStamp}.${extension}`;
+  const fileName = `${previewId}-${generatedStamp}.${extension}`;
+  const storagePath = `${projectId}/${fileName}`;
   const contentType =
     extension === "pdf"
       ? "application/pdf"
@@ -262,7 +263,7 @@ export async function exportReport(formData: FormData) {
         report_fingerprint: reportFingerprint,
         format: extension,
         storage_path: storagePath,
-        file_name: `project-assurance-${preview.report_type}-${generatedStamp}.${extension}`,
+        file_name: fileName,
         file_size: reportBytes.byteLength,
       },
     ], { actorId: user.id });

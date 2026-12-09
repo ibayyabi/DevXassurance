@@ -254,9 +254,15 @@ test("a Critical register risk is stated even when no domain is assessed critica
 
 test("PDF and DOCX keep the pinned automatic findings, milestones, progress and risks", async () => {
   const constants = new URL("../../src/features/reports/lib/constants.ts", import.meta.url).href;
+  const snapshotModule = new URL("../../src/features/reports/lib/snapshot.ts", import.meta.url).href;
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
-      return nextResolve(specifier === "@/features/reports/lib/constants" ? constants : specifier, context);
+      const resolved = specifier === "@/features/reports/lib/constants"
+        ? constants
+        : specifier === "@/features/reports/lib/snapshot"
+          ? snapshotModule
+          : specifier;
+      return nextResolve(resolved, context);
     },
   });
   const { renderReportDocx, renderReportPdf } = await import("../../src/features/reports/lib/render-report.ts")
@@ -312,6 +318,7 @@ test("PDF and DOCX keep the pinned automatic findings, milestones, progress and 
   }
   for (const content of [docx, pdfText.join(" ").replace(/\s+/g, " ")]) {
     assert.match(content, /Kondisi Proyek[\s\S]+Temuan Utama/);
+    assert.match(content, /Periode pelaporan: Oktober 2026/);
     assert.match(content, /Handover sign-off: target tidak tercatat; realisasi\/proyeksi 2026-10-20/);
     assert.match(content, /Electrical \(2026-10-16\): rencana 85%; realisasi 0%; status Belum dinilai/);
     assert.match(content, /2026-10-16\): Amber/);

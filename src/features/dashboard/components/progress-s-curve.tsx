@@ -6,6 +6,7 @@ import { useState } from "react";
 import { documentDisplayName } from "@/features/dashboard/lib/document-display-name";
 import {
   computeSCurveAxis,
+  getSCurvePosition,
   type SCurvePackageSeries,
 } from "@/features/dashboard/lib/progress-s-curve";
 
@@ -50,11 +51,13 @@ function clampPercent(value: number): number {
 export function ProgressSCurve({
   series,
   projectId,
+  selectedCutoff = null,
   showTrendsLink = false,
   embedded = false,
 }: {
   series: SCurvePackageSeries[];
   projectId?: string;
+  selectedCutoff?: string | null;
   showTrendsLink?: boolean;
   /** Rendered inside another surface: no extra card border or outer padding. */
   embedded?: boolean;
@@ -66,6 +69,7 @@ export function ProgressSCurve({
     "";
   const active = series.find((item) => item.key === activeKey) ?? null;
   const points = active?.points ?? [];
+  const position = active ? getSCurvePosition(active, selectedCutoff) : null;
   const axis = computeSCurveAxis(points);
   const multipleCutoffs =
     new Set(series.map((item) => item.latestCutoff).filter(Boolean)).size > 1;
@@ -88,7 +92,9 @@ export function ProgressSCurve({
     );
   }
   if (plannedSegment.length > 0) plannedSegments.push(plannedSegment.join(" "));
-  const actualPoints = points.filter((point) => point.actual !== null);
+  const actualPoints = points.filter(
+    (point) => point.actual !== null && (!selectedCutoff || point.date <= selectedCutoff),
+  );
 
   return (
     <section
@@ -163,16 +169,20 @@ export function ProgressSCurve({
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <h3 className="text-sm font-semibold text-ink">
                   Posisi per{" "}
-                  {active.latestCutoff ? (
-                    <time dateTime={active.latestCutoff}>
-                      {dateFormat.format(parseDay(active.latestCutoff))}
+                  {position?.latestCutoff ? (
+                    <time dateTime={position.latestCutoff}>
+                      {dateFormat.format(parseDay(position.latestCutoff))}
                     </time>
                   ) : (
                     "tanggal pelaporan terakhir"
                   )}
                 </h3>
                 <p className="text-xs tabular-nums text-ink-muted">
-                  {actualPoints.length} dari {points.length} tanggal memiliki angka aktual
+                  {actualPoints.length} dari{" "}
+                  {selectedCutoff
+                    ? points.filter((point) => point.date <= selectedCutoff).length
+                    : points.length}{" "}
+                  tanggal memiliki angka aktual
                 </p>
               </div>
               <dl className="mt-3 grid grid-cols-3 gap-3 tabular-nums sm:gap-6">
@@ -181,7 +191,7 @@ export function ProgressSCurve({
                     Rencana
                   </dt>
                   <dd className="mt-0.5 text-lg font-semibold leading-7 text-ink sm:text-xl">
-                    {percentLabel(active.latestPlanned)}
+                    {percentLabel(position?.latestPlanned ?? null)}
                   </dd>
                 </div>
                 <div>
@@ -189,7 +199,7 @@ export function ProgressSCurve({
                     Aktual
                   </dt>
                   <dd className="mt-0.5 text-lg font-semibold leading-7 text-ink sm:text-xl">
-                    {percentLabel(active.latestActual)}
+                    {percentLabel(position?.latestActual ?? null)}
                   </dd>
                 </div>
                 <div>
@@ -197,7 +207,7 @@ export function ProgressSCurve({
                     Selisih
                   </dt>
                   <dd className="mt-0.5 text-lg font-semibold leading-7 text-ink sm:text-xl">
-                    {varianceText(active.latestVariancePp)}
+                    {varianceText(position?.latestVariancePp ?? null)}
                   </dd>
                 </div>
               </dl>
@@ -330,30 +340,34 @@ export function ProgressSCurve({
                   </tr>
                 </thead>
                 <tbody>
-                  {points.map((point) => (
-                    <tr
-                      key={point.date}
-                      className="border-b border-ui-border last:border-0"
-                    >
-                      <th scope="row" className="py-2 pr-2 font-normal">
-                        <time dateTime={point.date}>
-                          {dateFormat.format(parseDay(point.date))}
-                        </time>
-                      </th>
-                      <td className="pr-2 text-right">
-                        {point.planned === null
-                          ? "—"
-                          : `${decimalFormat.format(point.planned)}%`}
-                      </td>
-                      <td className="text-right">
-                        {point.actual === null ? (
-                          <span aria-label="Tidak dilaporkan">—</span>
-                        ) : (
-                          `${decimalFormat.format(point.actual)}%`
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {points.map((point) => {
+                    const actual =
+                      selectedCutoff && point.date > selectedCutoff ? null : point.actual;
+                    return (
+                      <tr
+                        key={point.date}
+                        className="border-b border-ui-border last:border-0"
+                      >
+                        <th scope="row" className="py-2 pr-2 font-normal">
+                          <time dateTime={point.date}>
+                            {dateFormat.format(parseDay(point.date))}
+                          </time>
+                        </th>
+                        <td className="pr-2 text-right">
+                          {point.planned === null
+                            ? "—"
+                            : `${decimalFormat.format(point.planned)}%`}
+                        </td>
+                        <td className="text-right">
+                          {actual === null ? (
+                            <span aria-label="Tidak dilaporkan">—</span>
+                          ) : (
+                            `${decimalFormat.format(actual)}%`
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </details>

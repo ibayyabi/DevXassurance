@@ -160,6 +160,42 @@ export function formatReportPeriodId(cutoff: string) {
   }).format(date);
 }
 
+const englishMonths = [
+  "january", "february", "march", "april", "may", "june",
+  "july", "august", "september", "october", "november", "december",
+];
+
+/** Localize a stored English month label or an ISO date for Indonesian copy. */
+export function localizeReportPeriod(value: string | null | undefined) {
+  if (!value) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatReportPeriodId(value);
+
+  const match = /^(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})$/i.exec(value);
+  const month = match ? englishMonths.indexOf(match[1].toLowerCase()) : -1;
+  if (!match || month < 0) return value;
+  return new Intl.DateTimeFormat("id-ID", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(Number(match[2]), month, 1)));
+}
+
+/** Draft snapshot label falls back to the stored month when the cutoff is absent. */
+export function reportSnapshotDateLabel(
+  cutoff: string | null | undefined,
+  reportingPeriod: string | null | undefined,
+) {
+  if (cutoff && /^\d{4}-\d{2}-\d{2}$/.test(cutoff)) {
+    return new Intl.DateTimeFormat("id-ID", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(new Date(`${cutoff}T00:00:00Z`));
+  }
+  return localizeReportPeriod(reportingPeriod) ?? "tidak tercatat";
+}
+
 /**
  * A percentage rounded to two decimals before it is rendered, so accumulated
  * arithmetic never prints IEEE-754 noise such as 78.33333333333334%.

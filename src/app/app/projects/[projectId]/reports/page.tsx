@@ -34,6 +34,7 @@ async function ReportsContent({
     previews,
     exports,
     snapshots,
+    superseded,
     latestSnapshotId,
     newerSnapshotAvailable,
   } = await getReportsWorkspace(projectId, previewParam);
@@ -58,6 +59,7 @@ async function ReportsContent({
         previews={previews}
         exports={exports}
         snapshots={snapshots}
+        superseded={superseded}
         latestSnapshotId={latestSnapshotId}
         newerSnapshotAvailable={newerSnapshotAvailable}
       />

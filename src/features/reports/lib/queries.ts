@@ -6,6 +6,7 @@ import type {
   ReportSnapshotRef,
   ReportSnapshotSource,
 } from "@/features/reports/lib/snapshot";
+import { assuranceReportFileName } from "@/features/reports/lib/filename";
 import { listPublishedSnapshots } from "@/features/reports/lib/snapshot-source";
 import { query, queryOne } from "@/lib/db/pool";
 import { createPresignedGetUrl } from "@/lib/storage/minio";
@@ -118,18 +119,23 @@ export async function getReportsWorkspace(projectId: string, selectedPreviewId?:
   // Storage is signed per row; only the visible history is signed.
   const [exports] = await Promise.all([Promise.all(
     exportRows.map(async (row) => {
+      const downloadName = assuranceReportFileName(
+        membership.projectName,
+        preview?.reportingPeriod,
+        row.export_format,
+      );
       let downloadUrl: string | null = null;
       try {
         downloadUrl = await createPresignedGetUrl(
           row.storage_path,
           60 * 10,
           row.storage_bucket,
-          row.file_name,
+          downloadName,
         );
       } catch {
         downloadUrl = null;
       }
-      return mapExport(row, downloadUrl);
+      return mapExport({ ...row, file_name: downloadName }, downloadUrl);
     }),
   ), loadManifest()]);
 
@@ -154,6 +160,7 @@ export async function getReportsWorkspace(projectId: string, selectedPreviewId?:
     previews,
     exports,
     snapshots,
+    superseded,
     latestSnapshotId: snapshots[0]?.snapshotId ?? null,
     newerSnapshotAvailable: superseded || newerCutoff,
   };

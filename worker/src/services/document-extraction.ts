@@ -613,6 +613,34 @@ const GROUP_TASK_REQUIRED_FIELDS: Array<keyof typeof GROUP_TASK_OWNED_BY> = [
   "assurance_observations",
 ];
 
+// Providers occasionally return the four assurance arrays at the top level
+// instead of nesting them under assurance_observations. Move them into the
+// required object so a structurally valid answer is not discarded, while an
+// object that genuinely omits every required field still fails closed.
+const ASSURANCE_OBSERVATION_KEYS = [
+  "milestones",
+  "progress",
+  "risk_snapshots",
+  "risk_register_statements",
+] as const;
+
+function normalizeDomainEvidenceOutput(
+  output: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!output) return output;
+  const nested = isRecord(output.assurance_observations)
+    ? { ...output.assurance_observations }
+    : {};
+  let moved = false;
+  for (const key of ASSURANCE_OBSERVATION_KEYS) {
+    if (!Array.isArray(nested[key]) && Array.isArray(output[key])) {
+      nested[key] = output[key];
+      moved = true;
+    }
+  }
+  return moved ? { ...output, assurance_observations: nested } : output;
+}
+
 const MAX_EXECUTIVE_SUMMARY_WORDS = 150;
 const MAX_EXECUTIVE_SUMMARY_BULLETS = 6;
 const MAX_EXECUTIVE_SUMMARY_SOURCES = 6;
@@ -1575,7 +1603,8 @@ async function extractGroupAttempts(
     // after prompt construction and again before the fetch, and the ownership
     // signal aborts an in-flight request when the lease is lost mid-run.
     const raw = await requestProviderModel(job, provider, prompt, canStartRequest);
-    return parseModelObject(raw);
+    const parsed = parseModelObject(raw);
+    return task === "domain" ? normalizeDomainEvidenceOutput(parsed) : parsed;
   };
 
   // Per-task reuse: a task whose cached output parsed and satisfied its owned
@@ -1689,7 +1718,9 @@ async function extractGroupAttempts(
           domain: missing.some((field) => GROUP_TASK_OWNED_BY[field] === "domain"),
         };
         corrections = missing.map((field) =>
-          `The ${GROUP_TASK_OWNED_BY[field]} task must return "${field}"; use [] (or null fields) when the group has none.`,
+          field === "assurance_observations"
+            ? 'The domain task must return "assurance_observations" as an object with all four arrays, even when empty: {"milestones":[],"progress":[],"risk_snapshots":[],"risk_register_statements":[]}. Never omit this key and never place those arrays at the top level.'
+            : `The ${GROUP_TASK_OWNED_BY[field]} task must return "${field}"; use [] (or null fields) when the group has none.`,
         );
         lastError = `The ${GROUP_TASK_OWNED_BY[missing[0]]} task did not return ${missing.join(", ")}.`;
         errorCode = "llm_group_extraction_failed";
@@ -3825,6 +3856,7 @@ Required JSON schema:
 Use at most ${MAX_COST_OBSERVATIONS_PER_GROUP} cost observations and ${MAX_ASSURANCE_OBSERVATIONS_PER_GROUP} entries in each assurance observation array.
 For cost observations, source_value must be text present in the cited source. WBS scope requires a parser-labelled scope column in the cited row, an explicitly marked WBS/work-package scope in the cited text, or the unique declared-subject context; a task mention alone is not scope proof. For a project-level total (GRAND TOTAL, project-wide recap totals) set scope_level to "project", scope_label to null, and scope_source_id to null. When the scope is stated by a column of the cited row (Nama Barang/Paket, Paket, Nama Komponen, Kode Komponen), set scope_level to "wbs", copy that cell's text verbatim into scope_label, and leave scope_source_id null: the cited row itself proves the column. Set scope_source_id only when the scope comes from a declared_subject value cell listed in DOCUMENT_CONTEXT_REFERENCES_JSON, using that cell's source_id. Also capture the work package's stated identity from the source: wbs_code (its own code), wbs_parent_code (its parent's code), wbs_name (its name), and scope_description (its stated deliverable or scope). Leave any of these null when the source does not state it, and never invent a code or canonical identity. For a project-total value leave all four null. Report as_of_date as YYYY-MM-DD and leave period_label as the source's own wording. Return [] when these sources state no cost value.
 - Every assurance observation requires an excerpt and citation source_id from this group. Each non-null raw value, label, status, rating, owner, mitigation, WBS, and normalized date/number must be supported by that excerpt. Use null rather than interpreting a formula without a stored cache. Return all four arrays even when empty.
+- Always return both top-level keys cost_observations and assurance_observations, even when the group has no cost or assurance evidence. If there is none, return exactly {"cost_observations":[],"assurance_observations":{"milestones":[],"progress":[],"risk_snapshots":[],"risk_register_statements":[]}}. Never omit either key and never place milestones, progress, risk_snapshots, or risk_register_statements at the top level.
 ${DOCUMENT_CONTEXT_BLOCK(group)}${GROUP_SCOPE_BLOCK(group)}${SOURCE_BLOCKS(group, references)}${group.chunks.some((chunk) => sourceReferencesForChunk(chunk).some((reference) => reference.layoutDrift)) ? `\n- A source reference marked "layout_drift" comes from a spreadsheet row whose layout no longer matches its declared header, so its cells carry no column-role labels. Cite its values only as unattributed evidence; for such a row leave as_of_date, period_label, milestone and progress dates, scope_label and scope_source_id, and source_rag_claim null, set measure_kind to unspecified, and never guess which column a drifted value belongs to.` : ""}${group.contextSources.length ? "\n- DOCUMENT_CONTEXT_REFERENCES_JSON exposes parser-authored key and value cells separately, each with its own source_id, exact cell, and verbatim model-visible text. Their reciprocal paired_source_id fields link only the parser-authored key/value pair. Use them only to establish a work-package scope. For a declared subject, set scope_source_id to the declared_subject value-cell source_id; the paired declared_subject_key cell and the cited sheet_title cell prove the association. Never concatenate key/value text into a citation or use context references for values, dates, facts, or summaries." : ""}
 ${milestoneRule}
 ${progressRule}${deterministicComplete ? "\nStructured progress and milestone rows in this group were already derived deterministically and validated; do not duplicate them, and you must NOT return milestones or progress whose date, label, or percentage comes from a spreadsheet cell. Your milestone and progress arrays must contain only non-spreadsheet (narrative) observations this group may still hold." : "\nStructured (spreadsheet) progress and milestone rows are yours to report alongside narrative ones; report every row-backed observation the sources state."}${correction}`;

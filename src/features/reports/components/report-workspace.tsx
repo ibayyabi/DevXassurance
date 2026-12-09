@@ -1,5 +1,7 @@
 "use client";
 
+import { useState, type FormEvent } from "react";
+
 import Link from "next/link";
 import { CheckCircle2, FileDown, Lock, Sparkles } from "lucide-react";
 
@@ -21,6 +23,7 @@ import {
 import {
   conditionLabel,
   reportDomainLabel,
+  reportSnapshotDateLabel,
   snapshotFromManifest,
   type ReportSectionKey,
 } from "@/features/reports/lib/snapshot";
@@ -61,6 +64,7 @@ export function ReportWorkspace({
   previews,
   exports,
   snapshots,
+  superseded,
   latestSnapshotId,
   newerSnapshotAvailable,
 }: {
@@ -71,6 +75,7 @@ export function ReportWorkspace({
   previews: ReportPreview[];
   exports: ReportExport[];
   snapshots: ReportSnapshotRef[];
+  superseded: boolean;
   latestSnapshotId: string | null;
   newerSnapshotAvailable: boolean;
 }) {
@@ -196,7 +201,7 @@ export function ReportWorkspace({
                     {snapshots.map((snapshot) => (
                       <option key={snapshot.snapshotId} value={snapshot.snapshotId}>
                         {[
-                          snapshotDateLabel(snapshot.cutoff),
+                          reportSnapshotDateLabel(snapshot.cutoff, snapshot.reportingPeriod),
                           snapshot.reviewId ? "Tinjauan" : "Asesmen otomatis",
                         ].join(" · ")}
                       </option>
@@ -248,6 +253,12 @@ export function ReportWorkspace({
                 Setujui redaksi, buat format yang diminta, lalu unduh dari
                 Unduhan terbaru.
               </p>
+              {superseded && (
+                <p role="status" className="mt-2 rounded-md bg-status-warn-bg px-3 py-2 text-sm text-status-warn-text">
+                  Snapshot yang mengikat draf ini telah digantikan. Snapshot yang lebih baru tersedia.
+                </p>
+              )}
+
               <div className="mt-4 grid min-w-0 gap-2">
                 <form action={automatic ? approveAutomaticReport : markReportReviewed}>
                   <input type="hidden" name="projectId" value={projectId} />
@@ -307,7 +318,7 @@ function SnapshotIdentity({
           Snapshot draf
         </dt>
         <dd className="mt-0.5 font-medium tabular-nums text-ink">
-          {snapshotDateLabel(preview.snapshotCutoff)}
+          {reportSnapshotDateLabel(preview.snapshotCutoff, preview.reportingPeriod)}
         </dd>
         <dd className="text-xs text-ink-muted">
           {preview.snapshotId?.startsWith("assessment:") ? "Asesmen otomatis" : "Tinjauan"}
@@ -336,7 +347,7 @@ function SnapshotIdentity({
       </div>
       {!isLatest && latestCutoff ? (
         <div className="text-pretty text-xs leading-5 text-ink-muted sm:col-span-3">
-          Snapshot terbaru tersedia untuk cut-off {snapshotDateLabel(latestCutoff)}. Draf
+          Snapshot terbaru tersedia untuk cut-off {reportSnapshotDateLabel(latestCutoff, null)}. Draf
           ini tetap memakai snapshot saat dibuat.
         </div>
       ) : null}
@@ -385,21 +396,54 @@ function ExportButton({
   const enabled = Boolean(
     preview && ["reviewed", "exported"].includes(preview.reviewState),
   );
+  const [pending, setPending] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!enabled || pending) return;
+    const form = event.currentTarget;
+    const action = preview?.snapshotId?.startsWith("assessment:")
+      ? exportAutomaticReport
+      : exportReport;
+    setErrorMessage(null);
+    setPending(true);
+    try {
+      await action(new FormData(form));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      setErrorMessage(
+        /stale|changed|invalid|snapshot|not current/i.test(message)
+          ? "Draf ini terikat pada snapshot lama atau konten telah berubah. Buat draf baru dari snapshot terbaru lalu setujui sebelum mengekspor."
+          : "Berkas tidak dapat dibuat. Periksa status draf dan coba lagi.",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
   return (
-    <form action={preview?.snapshotId?.startsWith("assessment:") ? exportAutomaticReport : exportReport}>
-      <input type="hidden" name="projectId" value={projectId} />
-      <input type="hidden" name="previewId" value={preview?.id ?? ""} />
-      <input type="hidden" name="format" value={format} />
-      <Button
-        type="submit"
-        variant="outline"
-        className="w-full border-ui-border bg-surface text-ink hover:bg-plan-track disabled:bg-ui-border disabled:text-ink-muted"
-        disabled={!enabled}
-      >
-        <FileDown className="h-4 w-4" />
-        {label}
-      </Button>
-    </form>
+    <>
+      <form onSubmit={handleSubmit} aria-busy={pending}>
+        <input type="hidden" name="projectId" value={projectId} />
+        <input type="hidden" name="previewId" value={preview?.id ?? ""} />
+        <input type="hidden" name="format" value={format} />
+        <Button
+          type="submit"
+          variant="outline"
+          className="w-full border-ui-border bg-surface text-ink hover:bg-plan-track disabled:bg-ui-border disabled:text-ink-muted"
+          disabled={!enabled || pending}
+        >
+          <FileDown className="h-4 w-4" />
+          {pending ? "Membuat berkas..." : label}
+        </Button>
+      </form>
+      {errorMessage && (
+        <p role="alert" className="mt-2 text-sm leading-5 text-status-critical-text">
+          {errorMessage}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -525,7 +569,7 @@ function DraftHistory({
             >
               <span className="min-w-0">
                 <span className="block font-medium text-ink">
-                  {snapshotDateLabel(item.snapshotCutoff)} ·{" "}
+                  {reportSnapshotDateLabel(item.snapshotCutoff, item.reportingPeriod)} ·{" "}
                   {item.snapshotId?.startsWith("assessment:") ? "Asesmen otomatis" : "Tinjauan"}
                 </span>
                 <span
@@ -584,17 +628,6 @@ function ExportHistory({ exports }: { exports: ReportExport[] }) {
   );
 }
 
-const snapshotDateFormatter = new Intl.DateTimeFormat("id-ID", {
-  day: "numeric",
-  month: "short",
-  timeZone: "UTC",
-  year: "numeric",
-});
-
-function snapshotDateLabel(value: string | null) {
-  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "tidak tercatat";
-  return snapshotDateFormatter.format(new Date(`${value}T00:00:00Z`));
-}
 
 function snapshotVersionLabel(value: string | null) {
   if (!value) return "tidak tercatat";
