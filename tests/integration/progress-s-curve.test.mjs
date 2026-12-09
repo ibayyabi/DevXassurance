@@ -19,7 +19,7 @@ function load(path) {
 }
 
 const read = (path) => readFileSync(path, "utf8");
-const { buildProgressSCurveSeries, buildProjectOutlook, computeSCurveAxis } = load(
+const { buildProgressSCurveSeries, buildProjectOutlook, computeSCurveAxis, getSCurvePosition } = load(
   "src/features/dashboard/lib/progress-s-curve.ts",
 );
 
@@ -351,6 +351,47 @@ test("future weekly planned dates stay on the curve without hijacking the cut-of
   assert.equal(plannedOnly.latestPlanned, 18.13);
   assert.equal(plannedOnly.latestActual, null);
   assert.equal(plannedOnly.latestVariancePp, null);
+});
+
+test("selected cut-off keeps the S-curve position before later actual dates", () => {
+  const series = buildProgressSCurveSeries([
+    {
+      cutoff: "2026-10-30",
+      progress: [
+        row({
+          scopeLevel: "wbs",
+          scopeLabel: "Selected package",
+          asOfDate: "2026-10-30",
+          plannedPercent: 30,
+          actualPercent: 28,
+        }),
+      ],
+    },
+    {
+      cutoff: "2026-10-16",
+      progress: [
+        row({
+          scopeLevel: "wbs",
+          scopeLabel: "Selected package",
+          asOfDate: "2026-10-16",
+          plannedPercent: 20,
+          actualPercent: 18,
+        }),
+      ],
+    },
+  ]);
+  const active = series[0];
+  assert.equal(active.latestCutoff, "2026-10-30");
+
+  const position = getSCurvePosition(active, "2026-10-16");
+  assert.equal(position.latestCutoff, "2026-10-16");
+  assert.equal(position.latestPlanned, 20);
+  assert.equal(position.latestActual, 18);
+  assert.notEqual(position.latestCutoff, "2026-10-30");
+  assert.match(
+    read("src/features/dashboard/components/progress-s-curve.tsx"),
+    /getSCurvePosition\(active, selectedCutoff\)/,
+  );
 });
 
 test("whole-project outlook counts reporting subsystems and never sums their percentages", () => {

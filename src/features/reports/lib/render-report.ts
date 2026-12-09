@@ -11,6 +11,7 @@ import {
 } from "docx";
 import PDFDocument from "pdfkit";
 
+import { localizeReportPeriod } from "@/features/reports/lib/snapshot";
 import { reportTypeLabels, type ReportType } from "@/features/reports/lib/constants";
 
 export type RenderReportInput = {
@@ -73,7 +74,7 @@ function metadataLines(input: RenderReportInput) {
   return [
     ["Proyek", input.projectName],
     ["Jenis laporan", reportTypeLabels[input.reportType]],
-    ["Periode pelaporan", input.reportingPeriod],
+    ["Periode pelaporan", localizeReportPeriod(input.reportingPeriod) ?? input.reportingPeriod],
     ["Dibuat pada", generatedLabel(input.generatedAt)],
   ] as const;
 }

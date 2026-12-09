@@ -223,6 +223,38 @@ export function buildProgressSCurveSeries(
     return first.label.localeCompare(second.label);
   });
 }
+/** Summary values as of a selected cut-off, without trimming planned context. */
+export function getSCurvePosition(
+  series: SCurvePackageSeries,
+  selectedCutoff?: string | null,
+) {
+  if (!selectedCutoff) {
+    return {
+      latestCutoff: series.latestCutoff,
+      latestPlanned: series.latestPlanned,
+      latestActual: series.latestActual,
+      latestVariancePp: series.latestVariancePp,
+    };
+  }
+
+  const points = series.points.filter((point) => point.date <= selectedCutoff);
+  const latestCutoff =
+    [...points].reverse().find((point) => point.actual !== null)?.date ??
+    points.at(-1)?.date ??
+    null;
+  const position = points.find((point) => point.date === latestCutoff);
+  const latestPlanned = position?.planned ?? null;
+  const latestActual = position?.actual ?? null;
+  return {
+    latestCutoff,
+    latestPlanned,
+    latestActual,
+    latestVariancePp:
+      latestPlanned !== null && latestActual !== null
+        ? roundTo2(latestActual - latestPlanned)
+        : null,
+  };
+}
 
 /** One reporting date in the whole-project reporting coverage. */
 export type ProjectOutlookCoveragePoint = {

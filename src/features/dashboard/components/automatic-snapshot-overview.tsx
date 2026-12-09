@@ -424,7 +424,13 @@ export function AutomaticSnapshotOverview({
 
         {curves.length > 0 && (
           <section className="min-w-0 rounded-xl border border-ui-border bg-surface p-4 sm:p-5">
-            <ProgressSCurve series={curves} projectId={projectId} showTrendsLink embedded />
+            <ProgressSCurve
+              series={curves}
+              projectId={projectId}
+              selectedCutoff={assessment.cutoff}
+              showTrendsLink
+              embedded
+            />
           </section>
         )}
 

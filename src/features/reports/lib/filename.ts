@@ -1,3 +1,5 @@
+import { localizeReportPeriod } from "./snapshot";
+
 /**
  * Download filename for an exported report. Storage keys stay UUID-based; this
  * human-readable, ASCII-safe name is what the signed URL serves as
@@ -18,7 +20,12 @@ export function assuranceReportFileName(
       .toLowerCase()
       .slice(0, 60);
   const project = slug(projectName);
-  const cutoff = slug(reportingPeriod);
+  const period = reportingPeriod ?? "";
+  const cutoff = slug(
+    /^\d{4}-\d{2}-\d{2}$/.test(period)
+      ? period
+      : localizeReportPeriod(period) ?? reportingPeriod,
+  );
   const suffix = [project, cutoff].filter(Boolean).join("-");
   return suffix
     ? `laporan-assurance-${suffix}.${extension}`

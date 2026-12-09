@@ -104,7 +104,7 @@ function fixture(options = {}) {
     '@/features/assurance/lib/review-period':reviewPeriod,
     '@/features/assurance/lib/analysis-pipeline':analysisPipeline,
     '@/features/reports/lib/constants':parse('src/features/reports/lib/constants.ts'),
-    '@/features/reports/lib/filename':parse('src/features/reports/lib/filename.ts'),
+    '@/features/reports/lib/filename':load('src/features/reports/lib/filename.ts', {'./snapshot':parse('src/features/reports/lib/snapshot.ts')}),
     '@/features/reports/lib/snapshot':load('src/features/reports/lib/snapshot.ts', {'@/features/assurance/lib/review-period':reviewPeriod}),
     '@/features/reports/lib/snapshot-source':load('src/features/reports/lib/snapshot-source.ts', {'@/features/assurance/lib/review-period':reviewPeriod,'./snapshot':parse('src/features/reports/lib/snapshot.ts')}),
     '@/features/reports/lib/render-report':{renderReportPdf:async(input)=>{renders.push(input);return Buffer.from('PDF')},
@@ -358,9 +358,11 @@ test('an automatic draft is approved and exported through the automatic action o
   assert.equal(e.uploads[0],'project-1/preview-1-fixture-uuid.docx','the storage key matches DB RPC invariant');
   assert.equal(e.uploads.length,1);assert.deepEqual(e.removals,[]);
 });
-test('export filenames are ASCII-safe and fall back to a plain report name',()=>{
-  const {assuranceReportFileName}=parse('src/features/reports/lib/filename.ts');
+test('export filenames are ASCII-safe, Indonesian, and fall back to a plain report name',()=>{
+  const snapshot = parse('src/features/reports/lib/snapshot.ts');
+  const {assuranceReportFileName}=load('src/features/reports/lib/filename.ts', {'./snapshot':snapshot});
   assert.equal(assuranceReportFileName('Proyek Gardu Induk','2026-10','pdf'),'laporan-assurance-proyek-gardu-induk-2026-10.pdf');
+  assert.equal(assuranceReportFileName('Proyek','October 2026','pdf'),'laporan-assurance-proyek-oktober-2026.pdf');
   assert.equal(assuranceReportFileName('!!!','', 'pdf'),'laporan-assurance.pdf');
   assert.equal(assuranceReportFileName('Café Déjà','2026-10-16','docx'),'laporan-assurance-cafe-deja-2026-10-16.docx');
 });

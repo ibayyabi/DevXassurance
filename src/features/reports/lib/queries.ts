@@ -155,6 +155,7 @@ export async function getReportsWorkspace(projectId: string, selectedPreviewId?:
     previews,
     exports,
     snapshots,
+    superseded,
     latestSnapshotId: snapshots[0]?.snapshotId ?? null,
     newerSnapshotAvailable: superseded || newerCutoff,
   };
