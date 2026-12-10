@@ -310,9 +310,47 @@ export function AutomaticSnapshotOverview({
               // Only claim missing forecasts when the domain truly reports none.
               const isScheduleMissingForecast = isScheduleWithMilestones && !scheduleHasForecast;
 
+              const budgetBaselineAmount =
+                finding.domain === "budget" && typeof finding.baselineValue?.amount === "number" && Number.isFinite(finding.baselineValue.amount)
+                  ? finding.baselineValue.amount
+                  : null;
+              const budgetCurrentAmount =
+                finding.domain === "budget" && typeof finding.currentValue?.amount === "number" && Number.isFinite(finding.currentValue.amount)
+                  ? finding.currentValue.amount
+                  : null;
+              const budgetCurrency =
+                finding.currentValue?.currency ?? finding.baselineValue?.currency ?? null;
+              const budgetCurrentMeasure = finding.currentValue?.measure ?? null;
+              const budgetBasis = finding.variance?.basis ?? null;
+              const hasComparableBudgetFigures =
+                finding.domain === "budget" &&
+                budgetBaselineAmount !== null &&
+                budgetCurrentAmount !== null &&
+                budgetBaselineAmount > 0;
+              const isCommittedBudgetBasis =
+                hasComparableBudgetFigures &&
+                (budgetBasis === "committed_vs_approved_baseline" || budgetCurrentMeasure === "committed");
+              const budgetVarianceAmount =
+                hasComparableBudgetFigures
+                  ? (typeof finding.variance?.amount === "number" && Number.isFinite(finding.variance.amount)
+                    ? finding.variance.amount
+                    : budgetCurrentAmount - budgetBaselineAmount)
+                  : null;
+              const budgetVariancePercent =
+                hasComparableBudgetFigures
+                  ? (typeof finding.variance?.percent === "number" && Number.isFinite(finding.variance.percent)
+                    ? finding.variance.percent
+                    : ((budgetCurrentAmount - budgetBaselineAmount) / budgetBaselineAmount) * 100)
+                  : null;
+              const budgetUtilizationPercent =
+                hasComparableBudgetFigures
+                  ? Math.max(0, (budgetCurrentAmount / budgetBaselineAmount) * 100)
+                  : null;
+
               const isBudgetWithCandidates =
                 finding.domain === "budget" &&
                 finding.condition === "more_evidence_required" &&
+                !hasComparableBudgetFigures &&
                 Boolean(snapshot.budgetSummary && snapshot.budgetSummary.baselineItems.length > 0);
               // Baseline items exist but no current-period cost/EAC figures yet.
               const budgetMissingCurrent =
@@ -330,28 +368,32 @@ export function AutomaticSnapshotOverview({
                   ? "Laporan mingguan belum mencantumkan proyeksi tanggal selesai"
                   : isScheduleWithMilestones
                     ? "Belum bisa dinilai dari bukti periode ini"
-                    : isBudgetWithCandidates
-                      ? budgetMissingCurrent
-                        ? `${snapshot.budgetSummary!.baselineItems.length} pos acuan biaya tercatat — belum ada laporan realisasi/EAC`
-                        : `${snapshot.budgetSummary!.baselineItems.length} pos acuan biaya tercatat — belum dapat dibandingkan`
-                      : (findingHeadlineLabel(finding.headline) ??
-                        "Belum bisa dinilai dari bukti periode ini");
+                    : isCommittedBudgetBasis
+                      ? "Komitmen pengadaan dalam batas acuan (EAC belum dilaporkan)"
+                      : isBudgetWithCandidates
+                        ? budgetMissingCurrent
+                          ? `${snapshot.budgetSummary!.baselineItems.length} pos acuan biaya tercatat — belum ada laporan realisasi/EAC`
+                          : `${snapshot.budgetSummary!.baselineItems.length} pos acuan biaya tercatat — belum dapat dibandingkan`
+                        : (findingHeadlineLabel(finding.headline) ??
+                          "Belum bisa dinilai dari bukti periode ini");
 
               const limitation = isRiskWithExtracted
                 ? "Daftar risiko dari laporan mingguan telah terbaca; beberapa dokumen atau paket lain masih memiliki catatan cakupan."
                 : isScheduleMissingForecast && scheduleHasBaseline
                   ? "Target jadwal baseline sudah tercatat, namun belum ada tanggal proyeksi selesai untuk dibandingkan."
-                  : isBudgetWithCandidates
-                    ? budgetMissingCurrent
-                      ? "Rincian acuan biaya dari dokumen baseline sudah terbaca, namun laporan periode berjalan belum mencantumkan angka realisasi atau estimasi biaya penyelesaian (EAC) untuk dibandingkan."
-                      : "Pastikan dokumen baseline mencantumkan total acuan biaya proyek beserta mata uangnya dan laporan berjalan memuat EAC dengan mata uang yang sama, lalu klik Hitung ulang."
-                    : isScheduleWithMilestones
-                      ? null
-                      : explanation.summary && explanation.summary !== headline
-                        ? explanation.summary
-                        : finding.condition === "more_evidence_required"
-                          ? missingEvidenceLabel(finding.domain)
-                          : null;
+                  : isCommittedBudgetBasis
+                    ? "Angka acuan baseline dan komitmen pengadaan sudah terbaca dari bukti. Status akhir tetap ditahan sampai estimasi biaya penyelesaian (EAC) dilaporkan dan catatan cakupan diselesaikan."
+                    : isBudgetWithCandidates
+                      ? budgetMissingCurrent
+                        ? "Rincian acuan biaya dari dokumen baseline sudah terbaca, namun laporan periode berjalan belum mencantumkan angka realisasi atau estimasi biaya penyelesaian (EAC) untuk dibandingkan."
+                        : "Pastikan dokumen baseline mencantumkan total acuan biaya proyek beserta mata uangnya dan laporan berjalan memuat EAC dengan mata uang yang sama, lalu klik Hitung ulang."
+                      : isScheduleWithMilestones
+                        ? null
+                        : explanation.summary && explanation.summary !== headline
+                          ? explanation.summary
+                          : finding.condition === "more_evidence_required"
+                            ? missingEvidenceLabel(finding.domain)
+                            : null;
 
               // One line per distinct source reason, then the documents it applies to.
               const basisReasons = new Map<string, string[]>();
@@ -383,6 +425,58 @@ export function AutomaticSnapshotOverview({
                   <p className="text-sm font-medium leading-snug text-ink tabular-nums">
                     {headline}
                   </p>
+                  {hasComparableBudgetFigures && budgetBaselineAmount !== null && budgetCurrentAmount !== null && (
+                    <div className="space-y-2.5 rounded-lg border border-ui-border bg-base p-3">
+                      <dl className="grid gap-2.5 text-xs tabular-nums sm:grid-cols-3">
+                        <div className="min-w-0">
+                          <dt className="text-ink-muted">Acuan baseline</dt>
+                          <dd className="mt-0.5 text-sm font-semibold text-ink">
+                            {formatBudgetMoney(budgetBaselineAmount, budgetCurrency, "—")}
+                          </dd>
+                        </div>
+                        <div className="min-w-0">
+                          <dt className="text-ink-muted">
+                            {(budgetCurrentMeasure && budgetMeasureLabels[budgetCurrentMeasure]) ?? "Biaya tercatat"}
+                          </dt>
+                          <dd className="mt-0.5 text-sm font-semibold text-ink">
+                            {formatBudgetMoney(budgetCurrentAmount, budgetCurrency, "—")}
+                          </dd>
+                        </div>
+                        <div className="min-w-0">
+                          <dt className="text-ink-muted">Selisih terhadap acuan</dt>
+                          <dd className="mt-0.5 text-sm font-semibold text-ink">
+                            {budgetVarianceAmount !== null
+                              ? `${budgetVarianceAmount < 0 ? "−" : budgetVarianceAmount > 0 ? "+" : ""}${formatBudgetMoney(Math.abs(budgetVarianceAmount), budgetCurrency, "—")}`
+                              : "—"}
+                            {budgetVariancePercent !== null && (
+                              <span className="ml-1 text-xs font-normal text-ink-muted">
+                                ({budgetVariancePercent > 0 ? "+" : ""}{budgetVariancePercent.toFixed(1).replace(".", ",")}%)
+                              </span>
+                            )}
+                          </dd>
+                        </div>
+                      </dl>
+                      {budgetUtilizationPercent !== null && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-ink-muted">
+                            <span>
+                              {budgetUtilizationPercent.toFixed(1).replace(".", ",")}%{" "}
+                              {isCommittedBudgetBasis ? "terkomitmen dari acuan" : "dari acuan baseline"}
+                            </span>
+                            {isCommittedBudgetBasis && (
+                              <span className="font-medium text-status-warn-text">EAC belum dilaporkan</span>
+                            )}
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-ui-border/60">
+                            <div
+                              className={`h-full rounded-full ${budgetUtilizationPercent > 100 ? "bg-status-critical" : "bg-brand"}`}
+                              style={{ width: `${Math.min(100, Math.max(2, budgetUtilizationPercent))}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {limitation ? (
                     <p className="text-pretty text-sm leading-5 text-ink-muted">{limitation}</p>
                   ) : null}
