@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
 
 import Link from "next/link";
 import { CheckCircle2, FileDown, Lock, Sparkles } from "lucide-react";
@@ -393,23 +394,27 @@ function ExportButton({
   format: "pdf" | "docx";
   label: string;
 }) {
+  const router = useRouter();
   const enabled = Boolean(
     preview && ["reviewed", "exported"].includes(preview.reviewState),
   );
   const [pending, setPending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!enabled || pending) return;
-    const form = event.currentTarget;
-    const action = preview?.snapshotId?.startsWith("assessment:")
+  async function handleExport() {
+    if (!enabled || pending || !preview) return;
+    const action = preview.snapshotId?.startsWith("assessment:")
       ? exportAutomaticReport
       : exportReport;
+    const formData = new FormData();
+    formData.set("projectId", projectId);
+    formData.set("previewId", preview.id);
+    formData.set("format", format);
     setErrorMessage(null);
     setPending(true);
     try {
-      await action(new FormData(form));
+      await action(formData);
+      router.refresh();
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       setErrorMessage(
@@ -423,27 +428,23 @@ function ExportButton({
   }
 
   return (
-    <>
-      <form onSubmit={handleSubmit} aria-busy={pending}>
-        <input type="hidden" name="projectId" value={projectId} />
-        <input type="hidden" name="previewId" value={preview?.id ?? ""} />
-        <input type="hidden" name="format" value={format} />
-        <Button
-          type="submit"
-          variant="outline"
-          className="w-full border-ui-border bg-surface text-ink hover:bg-plan-track disabled:bg-ui-border disabled:text-ink-muted"
-          disabled={!enabled || pending}
-        >
-          <FileDown className="h-4 w-4" />
-          {pending ? "Membuat berkas..." : label}
-        </Button>
-      </form>
+    <div aria-busy={pending}>
+      <Button
+        type="button"
+        onClick={handleExport}
+        variant="outline"
+        className="w-full border-ui-border bg-surface text-ink hover:bg-plan-track disabled:bg-ui-border disabled:text-ink-muted"
+        disabled={!enabled || pending}
+      >
+        <FileDown className="h-4 w-4" />
+        {pending ? "Membuat berkas..." : label}
+      </Button>
       {errorMessage && (
         <p role="alert" className="mt-2 text-sm leading-5 text-status-critical-text">
           {errorMessage}
         </p>
       )}
-    </>
+    </div>
   );
 }
 
