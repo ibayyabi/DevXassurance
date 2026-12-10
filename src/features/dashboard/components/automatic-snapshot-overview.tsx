@@ -356,11 +356,16 @@ export function AutomaticSnapshotOverview({
               const budgetMissingCurrent =
                 isBudgetWithCandidates && snapshot.budgetSummary!.currentObservationCount === 0;
 
-              // A condition pill survives only when it adds severity the headline does not state.
+              // Show the domain's evaluated status pill on every card (ok / warn / critical),
+              // plus a transparent "Perlu EAC" indicator when budget is committed-only.
               const condition =
-                finding.condition === "needs_attention" || finding.condition === "critical"
+                finding.condition === "on_track" ||
+                finding.condition === "needs_attention" ||
+                finding.condition === "critical"
                   ? findingConditionLabels[finding.condition]
-                  : null;
+                  : isCommittedBudgetBasis
+                    ? { label: "Perlu EAC", tone: "warn" as StatusTone }
+                    : null;
 
               const headline = isRiskWithExtracted
                 ? `${snapshot.riskSummary!.total} risiko tercatat (${riskCriticalCount} kritis, ${riskHighCount} tinggi)`
@@ -427,29 +432,29 @@ export function AutomaticSnapshotOverview({
                   </p>
                   {hasComparableBudgetFigures && budgetBaselineAmount !== null && budgetCurrentAmount !== null && (
                     <div className="space-y-2.5 rounded-lg border border-ui-border bg-base p-3">
-                      <dl className="grid gap-2.5 text-xs tabular-nums sm:grid-cols-3">
-                        <div className="min-w-0">
-                          <dt className="text-ink-muted">Acuan baseline</dt>
-                          <dd className="mt-0.5 text-sm font-semibold text-ink">
+                      <dl className="space-y-1.5 text-xs tabular-nums">
+                        <div className="flex items-baseline justify-between gap-3">
+                          <dt className="shrink-0 text-ink-muted">Acuan baseline</dt>
+                          <dd className="text-right font-semibold text-ink">
                             {formatBudgetMoney(budgetBaselineAmount, budgetCurrency, "—")}
                           </dd>
                         </div>
-                        <div className="min-w-0">
-                          <dt className="text-ink-muted">
+                        <div className="flex items-baseline justify-between gap-3">
+                          <dt className="shrink-0 text-ink-muted">
                             {(budgetCurrentMeasure && budgetMeasureLabels[budgetCurrentMeasure]) ?? "Biaya tercatat"}
                           </dt>
-                          <dd className="mt-0.5 text-sm font-semibold text-ink">
+                          <dd className="text-right font-semibold text-ink">
                             {formatBudgetMoney(budgetCurrentAmount, budgetCurrency, "—")}
                           </dd>
                         </div>
-                        <div className="min-w-0">
-                          <dt className="text-ink-muted">Selisih terhadap acuan</dt>
-                          <dd className="mt-0.5 text-sm font-semibold text-ink">
+                        <div className="flex items-baseline justify-between gap-3 border-t border-ui-border/60 pt-1.5">
+                          <dt className="shrink-0 text-ink-muted">Selisih acuan</dt>
+                          <dd className="text-right font-semibold text-ink">
                             {budgetVarianceAmount !== null
                               ? `${budgetVarianceAmount < 0 ? "−" : budgetVarianceAmount > 0 ? "+" : ""}${formatBudgetMoney(Math.abs(budgetVarianceAmount), budgetCurrency, "—")}`
                               : "—"}
                             {budgetVariancePercent !== null && (
-                              <span className="ml-1 text-xs font-normal text-ink-muted">
+                              <span className="ml-1 font-normal text-ink-muted">
                                 ({budgetVariancePercent > 0 ? "+" : ""}{budgetVariancePercent.toFixed(1).replace(".", ",")}%)
                               </span>
                             )}
