@@ -61,6 +61,24 @@ export type AutomaticSnapshotState = {
       headline: string;
       explanation: string | null;
       severity: string | null;
+      baselineValue?: {
+        amount?: number | null;
+        currency?: string | null;
+        measure?: string | null;
+        effective_date?: string | null;
+      } | null;
+      currentValue?: {
+        amount?: number | null;
+        currency?: string | null;
+        measure?: string | null;
+        as_of_date?: string | null;
+      } | null;
+      variance?: {
+        basis?: string | null;
+        amount?: number | null;
+        percent?: number | null;
+        comparable?: boolean | null;
+      } | null;
     }[];
     /** Planned/actual reported progress per document scope for this cut-off. */
     progress: {
